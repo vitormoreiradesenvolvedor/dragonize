@@ -264,6 +264,7 @@ fn main() {
         .arg(clap::Arg::new("dongle-dump").long("dongle-dump").action(clap::ArgAction::SetTrue).help("Print the blocks a device on its 2.4 GHz dongle answers with (their layout is not decoded yet)"))
         .arg(clap::Arg::new("compx-probe").long("compx-probe").action(clap::ArgAction::SetTrue).help("Ask a CompX mouse the same harmless question several ways and print every reply raw (reads only, writes nothing)"))
         .arg(clap::Arg::new("kbd-dump").long("kbd-dump").action(clap::ArgAction::SetTrue).help("Print the blocks a CDevG5KB keyboard answers with on the cable, with the lighting decoded"))
+        .arg(clap::Arg::new("kbd-undo").long("kbd-undo").action(clap::ArgAction::SetTrue).help("Put back the block --kbd-light last replaced, byte for byte, including the parts that are not decoded"))
         .arg(clap::Arg::new("kbd-light").long("kbd-light").value_name("MODE[,BRIGHTNESS[,SPEED[,COLOUR]]]").help("Set the lighting of a CDevG5KB keyboard: the mode, and that mode's own brightness, speed and colour (--kbd-dump lists them)"))
         .arg(clap::Arg::new("watch-devices").long("watch-devices").action(clap::ArgAction::SetTrue).help("Print what the window would do each time a device is plugged or unplugged, and exit on Ctrl-C"))
         .arg(clap::Arg::new("diagnose").long("diagnose").action(clap::ArgAction::SetTrue).help("Report why the mouse can or cannot be used on this machine"))
@@ -312,6 +313,20 @@ fn main() {
         Ok(d)
     };
 
+    // the keyboard, its command report, and the products its password names: which they are
+    // decides both the modes it has and where each one keeps its settings, so neither the
+    // writing flags nor the undo go ahead without them
+    let open_g5 = || -> Result<(device::Device, u8, Vec<&'static models::Model>), String> {
+        let d = open_kind(|f| f.g5().is_some()).map_err(|e| e.to_string())?;
+        let id = d.found.g5().ok_or_else(|| format!("{} does not speak the CDevG5KB protocol", d.found.model.name))?;
+        let psd = g5::psd(&d).ok_or("the keyboard did not answer the password it is identified by")?;
+        let models = models::identify_kbds(d.found.model.vid, d.found.model.pid, psd);
+        match models.is_empty() {
+            true => Err("no product of the registry answers this keyboard's password".into()),
+            false => Ok((d, id, models)),
+        }
+    };
+
     if args.get_flag("daemon") {
         daemon::run();
         return;
@@ -357,6 +372,48 @@ fn main() {
         }
         return;
     }
+    if args.get_flag("kbd-undo") {
+        let (d, id, models) = match open_g5() {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        };
+        let keep = g5::kept_block(models[0]);
+        let block = match std::fs::read(&keep) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("nothing was written: no block kept at {} ({e})", keep.display());
+                std::process::exit(1);
+            }
+        };
+        match g5::restore(&d, id, &block) {
+            Ok((was, back)) => {
+                let off: Vec<usize> = (0..block.len().min(back.len())).filter(|&i| block[i] != back[i]).collect();
+                for (i, (a, b)) in was.iter().zip(&back).enumerate() {
+                    if a != b {
+                        println!("byte {i}: {a:02x} -> {b:02x}");
+                    }
+                }
+                match off.is_empty() && block.len() == back.len() {
+                    true => println!("put back {}, and every byte of it is what the keyboard now holds", keep.display()),
+                    false => {
+                        println!("the keyboard holds something else");
+                        for i in off {
+                            println!("  byte {i}: put back {:02x}, holds {:02x}", block[i], back[i]);
+                        }
+                    }
+                }
+                print!("{}", g5::light(&back, &g5::mode_names(&models)));
+            }
+            Err(e) => {
+                eprintln!("nothing was written: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if let Some(spec) = args.get_one::<String>("kbd-light") {
         let want = match parse_light(spec) {
             Ok(w) => w,
@@ -365,24 +422,13 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        let d = match open_kind(|f| f.g5().is_some()) {
-            Ok(d) => d,
+        let (d, id, models) = match open_g5() {
+            Ok(v) => v,
             Err(e) => {
                 eprintln!("{e}");
                 std::process::exit(1);
             }
         };
-        let Some(id) = d.found.g5() else {
-            eprintln!("{} does not speak the CDevG5KB protocol", d.found.model.name);
-            std::process::exit(1);
-        };
-        // which products the password names decides both the modes this keyboard has and where
-        // each one keeps its settings, so nothing is written without it
-        let Some(psd) = g5::psd(&d) else {
-            eprintln!("the keyboard did not answer the password it is identified by");
-            std::process::exit(1);
-        };
-        let models = models::identify_kbds(d.found.model.vid, d.found.model.pid, psd);
         match g5::set_light(&d, id, &models, &want) {
             Ok((was, now, back)) => {
                 for (i, (a, b)) in was.iter().zip(&now).enumerate() {

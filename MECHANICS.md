@@ -127,7 +127,10 @@ window holds those as places in the product's tables and in the other byte
 order, so they are converted and not copied).
 `--kbd-dump` prints its blocks with what is decoded under them, and
 `--kbd-light` sets the lighting: the mode, and that mode's own brightness,
-speed and colour. That write is the one the driver does, a read of the 0x80
+speed and colour. It keeps the block it is about to replace, under the
+product's key in the config directory, and `--kbd-undo` puts that one back byte
+for byte: 125 of the 128 are carried across a write with nobody knowing what
+they are, so a write that loses one can at least be undone. That write is the one the driver does, a read of the 0x80
 block, the asked bytes moved, the block written back and no commit after, so
 the 125 bytes nobody has decoded come back as they were. It refuses a mode the
 product's registry entry does not list, a brightness or speed outside the steps

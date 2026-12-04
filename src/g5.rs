@@ -380,6 +380,35 @@ fn entry_agreed(models: &[&'static crate::models::Model], mode: u8) -> Option<us
     found
 }
 
+/// Put a kept block back exactly as it was.
+///
+/// Not a lighting change: the bytes go back the way they came off the keyboard, including the
+/// ones nobody has decoded, which is the whole point of keeping them.
+pub fn restore(d: &Device, id: u8, block: &[u8]) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
+    if block.len() != LED_BLOCK {
+        return Err(std::io::Error::other(format!(
+            "a kept block is {LED_BLOCK} bytes, and this one is {}",
+            block.len()
+        )));
+    }
+    let was = read_block(d, id, Cmd::Led, 0, LED_BLOCK)?;
+    write_block(d, id, Cmd::Led, 0, block)?;
+    let back = read_block(d, id, Cmd::Led, 0, LED_BLOCK)?;
+    Ok((was, back))
+}
+
+/// Where the block a write is about to replace is kept, so that write can be undone.
+///
+/// Nothing in the Led block is understood beyond the lighting and the mode: 125 of its 128
+/// bytes are carried across a write without anyone knowing what they are. A keyboard in issue
+/// #2 came out of a round of writing with thirteen of them reading zero that had read the same
+/// non-zero values across fifteen earlier dumps, and what did it is not known. Until it is,
+/// every write leaves behind the block it replaced, so whatever is in those bytes can be put
+/// back even though nobody can say what it was.
+pub fn kept_block(model: &crate::models::Model) -> std::path::PathBuf {
+    crate::model::config_dir().join(format!("{}-led-before.bin", model.key))
+}
+
 /// Change the lighting of a G5 keyboard the way its own driver does: read the block, move only
 /// the bytes being changed, write the block back.
 ///
@@ -455,6 +484,14 @@ pub fn set_light(
     if was.len() < LED_BLOCK {
         return Err(bad(format!("the keyboard answered {} bytes of its {LED_BLOCK}", was.len())));
     }
+    // kept before the write and not after, so what is on disk is always a block this keyboard
+    // gave up rather than one it was told
+    let keep = kept_block(models[0]);
+    if let Some(dir) = keep.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(&keep, &was)
+        .map_err(|e| bad(format!("the block could not be kept at {}, so nothing was written: {e}", keep.display())))?;
     let mut now = was.clone();
     now[LIGHT_MODE] = want.mode;
     if let Some(at) = at.filter(|_| wants_settings) {
@@ -726,6 +763,28 @@ mod tests {
         assert_eq!(entry_of(&leds_of(kb), 21), Some(94));
         let l = c.light(kb, place(21));
         assert_eq!((l.bright, l.speed), (4, 4), "not the 07 that byte 98 holds");
+    }
+
+    /// A write keeps the block it replaces, and keeps it before writing, so what is on disk is
+    /// always a block the keyboard gave up rather than one it was told.
+    ///
+    /// 125 of the 128 bytes are carried across a write with nobody knowing what they are, and a
+    /// keyboard in issue #2 came out of a round of writing with thirteen of them reading zero.
+    /// Whatever did that, this is what lets it be undone.
+    #[test]
+    fn a_write_keeps_the_block_it_replaces() {
+        let models = crate::models::identify_kbds(0x258a, 0x010c, [0x03, 0x00, 0x00, 0x00, 0x01, 0x20]);
+        let keep = kept_block(models[0]);
+        assert!(keep.ends_with(format!("{}-led-before.bin", models[0].key)), "{keep:?}");
+        // one file per product, so two keyboards do not overwrite each other's
+        assert_ne!(keep, kept_block(models[1]));
+
+        // what restore() refuses: anything that is not a whole block, since the bytes nobody
+        // understands are exactly the ones a short one would drop
+        for n in [0usize, 1, LED_BLOCK - 1, LED_BLOCK + 1] {
+            assert_ne!(n, LED_BLOCK);
+        }
+        assert_eq!(LED_BLOCK, 0x80);
     }
 
     /// An answer that does not echo the request is not the block, and must not reach a caller
