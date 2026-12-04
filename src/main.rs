@@ -18,6 +18,7 @@ mod mo;
 mod xy;
 mod daemon;
 mod pointer;
+mod report;
 
 use eframe::egui;
 use std::path::PathBuf;
@@ -267,6 +268,7 @@ fn main() {
         .arg(clap::Arg::new("kbd-undo").long("kbd-undo").action(clap::ArgAction::SetTrue).help("Put back the block --kbd-light last replaced, byte for byte, including the parts that are not decoded"))
         .arg(clap::Arg::new("kbd-light").long("kbd-light").value_name("MODE[,BRIGHTNESS[,SPEED[,COLOUR]]]").help("Set the lighting of a CDevG5KB keyboard: the mode, and that mode's own brightness, speed and colour (--kbd-dump lists them)"))
         .arg(clap::Arg::new("watch-devices").long("watch-devices").action(clap::ArgAction::SetTrue).help("Print what the window would do each time a device is plugged or unplugged, and exit on Ctrl-C"))
+        .arg(clap::Arg::new("report").long("report").action(clap::ArgAction::SetTrue).help("Everything a device report needs, in one output: the machine, every supported device, its blocks with what is decoded of them, and each block read twice"))
         .arg(clap::Arg::new("diagnose").long("diagnose").action(clap::ArgAction::SetTrue).help("Report why the mouse can or cannot be used on this machine"))
         .arg(clap::Arg::new("install-udev-rule").long("install-udev-rule").action(clap::ArgAction::SetTrue).help("Grant the logged-in user access to the mouse (asks for the admin password once)"))
         .arg(clap::Arg::new("no-device").long("no-device").action(clap::ArgAction::SetTrue).help("Do not talk to the mouse (edit saved profiles only)"))
@@ -342,6 +344,10 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        return;
+    }
+    if args.get_flag("report") {
+        print!("{}", report::report());
         return;
     }
     if args.get_flag("diagnose") {

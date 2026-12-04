@@ -126,6 +126,13 @@ that mode's brightness, speed and colour where the window keeps them (the
 window holds those as places in the product's tables and in the other byte
 order, so they are converted and not copied).
 `--kbd-dump` prints its blocks with what is decoded under them, and
+`--report` prints everything a device report needs in one output: the machine,
+every supported device plugged into it, each one's blocks with what is decoded
+of them spelled out, the same block read a second time so a header that moves
+on its own is visible without anyone being asked whether they touched the
+keyboard, and the block kept before the last write against what the device
+holds now.
+
 The window applies the lighting for these keyboards, on the cable and on the
 2.4 GHz dongle: the two carry the same 0x80 block and the driver fills both
 with the same function, so one path writes either. The keys are read but not
