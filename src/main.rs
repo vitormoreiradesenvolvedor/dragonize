@@ -384,7 +384,7 @@ fn main() {
         };
         let models = models::identify_kbds(d.found.model.vid, d.found.model.pid, psd);
         match g5::set_light(&d, id, &models, &want) {
-            Ok((was, now)) => {
+            Ok((was, now, back)) => {
                 for (i, (a, b)) in was.iter().zip(&now).enumerate() {
                     if a != b {
                         println!("byte {i}: {a:02x} -> {b:02x}");
@@ -393,12 +393,19 @@ fn main() {
                 if was == now {
                     println!("the keyboard already had that; nothing moved");
                 }
-                match g5::read_block(&d, id, g5::Cmd::Led, 0, g5::LED_BLOCK) {
-                    Ok(back) if back == now => println!("read back: the keyboard kept it"),
-                    Ok(_) => println!("read back: the keyboard did not keep it"),
-                    Err(e) => println!("read back failed: {e}"),
+                // naming the bytes that did not take is the difference between knowing the
+                // write landed and believing it
+                let off: Vec<usize> = (0..now.len().min(back.len())).filter(|&i| now[i] != back[i]).collect();
+                match (off.is_empty(), now.len() == back.len()) {
+                    (true, true) => println!("read back: every byte of the block is what was written"),
+                    _ => {
+                        println!("read back: the keyboard holds something else");
+                        for i in off {
+                            println!("  byte {i}: wrote {:02x}, holds {:02x}", now[i], back[i]);
+                        }
+                    }
                 }
-                print!("{}", g5::light(&now, &g5::mode_names(&models)));
+                print!("{}", g5::light(&back, &g5::mode_names(&models)));
             }
             // a refusal and a keyboard that did not answer both end here, and neither changed
             // anything, so say that before the reason rather than leaving it to be guessed
