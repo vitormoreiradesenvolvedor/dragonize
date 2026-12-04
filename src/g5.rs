@@ -107,8 +107,21 @@ fn echoes(r: &[u8], cmd: u8, arg: u8, index: u8) -> bool {
     r.len() > HEAD && (r[1] == cmd || r[1] == cmd & 0x7f) && r[2] == arg && r[5] == index
 }
 
+/// A block, or nothing.
+///
+/// `read_seen` hands back whatever the keyboard said even when it never answered the request
+/// that was put to it, because `dump` is there to show exactly that. Everything else must not
+/// have it: an answer that belongs to another request is not this block, and a caller that
+/// cannot tell the difference will show it as settings, or write it back as them.
 pub fn read(d: &Device, id: u8, cmd: u8, arg: u8, n: usize) -> std::io::Result<Vec<u8>> {
-    Ok(read_seen(d, id, cmd, arg, n)?.0)
+    let (b, heads) = read_seen(d, id, cmd, arg, n)?;
+    match heads.iter().position(|(_, ok)| !ok) {
+        Some(i) => Err(std::io::Error::other(format!(
+            "the keyboard never answered this request: packet {i} came back as the answer to \
+             another one"
+        ))),
+        None => Ok(b),
+    }
 }
 
 /// `read`, also saying what each answer's header was and whether it was the right one.
@@ -380,13 +393,15 @@ fn entry_agreed(models: &[&'static crate::models::Model], mode: u8) -> Option<us
 /// whose entry is not in the same place on every product the password could name, are all
 /// refused rather than written.
 ///
-/// Returns the block as it was and as it was written, so a caller can show what moved.
+/// Returns the block as it was, as it was written, and as it reads back afterwards. The last
+/// one is not a formality: a keyboard can take a write, answer that it kept it, and hold
+/// something else. Every caller gets it so that none has to remember to ask.
 pub fn set_light(
     d: &Device,
     id: u8,
     models: &[&'static crate::models::Model],
     want: &Light,
-) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
+) -> std::io::Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
     let bad = |m: String| std::io::Error::other(m);
     let Some(kb) = models.first().and_then(|m| m.kb) else {
         return Err(bad("this keyboard has no lighting in the registry".into()));
@@ -450,7 +465,8 @@ pub fn set_light(
         now[at + 1] = want.speed.unwrap_or(speed) << 4 | want.colour.unwrap_or(colour);
     }
     write_block(d, id, Cmd::Led, 0, &now)?;
-    Ok((was, now))
+    let back = read_block(d, id, Cmd::Led, 0, LED_BLOCK)?;
+    Ok((was, now, back))
 }
 
 /// The product's own modes, as a list this module can index.
@@ -710,6 +726,34 @@ mod tests {
         assert_eq!(entry_of(&leds_of(kb), 21), Some(94));
         let l = c.light(kb, place(21));
         assert_eq!((l.bright, l.speed), (4, 4), "not the 07 that byte 98 holds");
+    }
+
+    /// An answer that does not echo the request is not the block, and must not reach a caller
+    /// that would show it as settings or write it back as them.
+    ///
+    /// `dump` is the one place that wants it anyway, which is why `read_seen` hands it over
+    /// with a flag and `read` is the one that refuses. Getting this the other way round is how
+    /// a keyboard ends up being told its own settings are whatever happened to be on the wire.
+    #[test]
+    fn an_answer_to_another_request_is_not_a_block() {
+        // what read() does with what read_seen() gives it, with the device taken out
+        let verdict = |heads: Vec<(Vec<u8>, bool)>| heads.iter().position(|(_, ok)| !ok);
+
+        let good = vec![(vec![6, 0x84, 0, 0, 1, 0], true)];
+        assert_eq!(verdict(good), None, "an answer that echoes is the block");
+
+        // the shape seen in issue #2: the password's answer where a block's belonged
+        let stale = vec![(vec![6, 0x82, 1, 0, 1, 0], false)];
+        assert_eq!(verdict(stale), Some(0), "refused");
+
+        // and one bad packet of several is enough, since the block is the whole of them
+        let partly = vec![(vec![6, 0x83, 0, 0, 2, 0], true), (vec![6, 0x82, 1, 0, 1, 0], false)];
+        assert_eq!(verdict(partly), Some(1), "refused on the packet that did not answer");
+
+        // echoes() is what sets that flag, and it is the request's own command and index
+        assert!(echoes(&[6, 0x84, 0, 0, 1, 0, 0x80, 0, 0], 0x84, 0, 0));
+        assert!(!echoes(&[6, 0x82, 1, 0, 1, 0, 6, 0, 0], 0x84, 0, 0), "the password's answer");
+        assert!(!echoes(&[6, 0x83, 0, 0, 2, 1, 0, 2, 0], 0x83, 0, 0), "the other packet");
     }
 
     /// A read is the write with 0x80 added, so the two must not be confused: sending a read's
