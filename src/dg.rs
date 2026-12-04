@@ -31,6 +31,13 @@
 //! and of the mouse (`OnNewCombo` FUN_0040c5c0, the same six bytes `kbd::psd` reads on the
 //! cable, so the same registry entry names the product), 7 is which of the two is online.
 //!
+//! Writing is what the vendor's own software does over the dongle, not an extrapolation of it:
+//! `CDev3632::AccessData` (FUN_00485440) is called with command 4, the configuration block, by
+//! FUN_00485a90, and the combo class has `SetMatrix`, `SetLED`, `SetOnBoard` and `ApplySetting`
+//! of its own. Its `SendData` (FUN_004891f0) is a second copy of the same loop that hardcodes
+//! report 0x15 where `AccessData` hardcodes 0x13, which is why the report id here is the kind
+//! of dongle.
+//!
 //! Writing is `AccessData` (FUN_00485440): the same packets with the payload 14 bytes at a time,
 //! each answered by the device echoing the command, except for the commands with bit 7 set
 //! (0x88, 0x8e), which are live effects and are not answered. A packet the device times out on
@@ -68,6 +75,26 @@ pub enum Cmd {
     RgbTab = 9,
     /// whether the keyboard keeps its settings without the driver
     OnBoard = 0x0a,
+    /// the six bytes the registry names the product by
+    Psd = 5,
+}
+
+impl Cmd {
+    /// The number this command carries for one of the two devices a combo dongle holds.
+    ///
+    /// `CDevComboFilm` builds every one of its commands as the keyboard's number plus 0x10 for
+    /// the other device (`SetMatrix` 1, `SetLED` 4, `SetOnBoard` 10, each written
+    /// `(-(dev != 1) & 0x10) + base`), which is also why the password of the keyboard is 5 and
+    /// the password of the mouse is 0x15. `CDev3632` holds one device and has no offset, and
+    /// the keyboard's number is the base either way, so this is only ever 0x10 for a mouse.
+    pub fn of(self, mouse: bool) -> u8 {
+        self as u8 + if mouse { 0x10 } else { 0 }
+    }
+
+    /// Reading a block is its write plus 0x40 (`CDev3632::SetMatrix` 1 / `GetMatrix` 0x41).
+    pub fn read(self, mouse: bool) -> u8 {
+        self.of(mouse) | 0x40
+    }
 }
 
 /// Is this interface a dongle of this protocol, and which (FUN_0040c140: usage page 0xff02,
@@ -81,8 +108,13 @@ pub fn kind(d: &crate::hid::Desc) -> Option<Dongle> {
     })
 }
 
-/// What the driver leaves the dongle between one packet and the next (`AccessData` waits its
-/// caller's delay before every one).
+/// What the driver leaves the dongle between one packet and the next.
+///
+/// `AccessData` spins on `QueryPerformanceCounter` (FUN_00405100) before every packet, for the
+/// delay its caller passes: 0xf for a block and 10 for the live effects. This is 0x14, the
+/// number the same driver uses on the cable, because a wait that is too short is what made the
+/// keyboard answer the request before last (issue #2, fixed in 1.1.20) and a wait that is too
+/// long only costs time. Nothing here has run on a dongle yet, so it is the generous one.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(20);
 pub const PACKET: usize = 20;
 const PAYLOAD: usize = 14;
@@ -167,8 +199,8 @@ pub fn write_block(d: &Device, kind: Dongle, c: Cmd, arg: u8, data: &[u8]) -> st
             std::thread::sleep(SETTLE);
             // whatever the dongle was still saying belongs to the packet before this one
             while d.read_report(0)?.is_some() {}
-            d.write_report(&packet(kind, c as u8, packets, index as u8, arg, chunk))?;
-            match answer(d, c as u8, 500) {
+            d.write_report(&packet(kind, c.of(false), packets, index as u8, arg, chunk))?;
+            match answer(d, c.of(false), 500) {
                 Ok(_) => {
                     last = None;
                     break;
@@ -186,7 +218,7 @@ pub fn write_block(d: &Device, kind: Dongle, c: Cmd, arg: u8, data: &[u8]) -> st
 }
 
 pub fn read_block(d: &Device, kind: Dongle, c: Cmd, arg: u8, n: usize) -> std::io::Result<Vec<u8>> {
-    read(d, kind, c as u8 | 0x40, arg, n)
+    read(d, kind, c.read(false), arg, n)
 }
 
 /// Which of the two devices of a combo dongle are online: keyboard, mouse (command 7, the
@@ -200,7 +232,7 @@ pub fn online(d: &Device) -> Option<(bool, bool)> {
 /// carries, which is the one `kbd::psd` reads on the cable, so the same registry entry names
 /// the product (OnNewCombo FUN_0040c5c0).
 pub fn psd(d: &Device, kind: Dongle, mouse: bool) -> Option<[u8; 6]> {
-    let r = read(d, kind, if mouse { 0x15 } else { 5 }, 0, 6).ok()?;
+    let r = read(d, kind, Cmd::Psd.of(mouse), 0, 6).ok()?;
     let mut p = [0u8; 6];
     p.copy_from_slice(&r);
     (p != [0; 6]).then_some(p)
@@ -259,6 +291,28 @@ pub fn dump(d: &Device, kind: Dongle) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The combo dongle numbers its commands by which of its two devices they are for.
+    ///
+    /// `CDevComboFilm` writes every one as `(-(dev != 1) & 0x10) + base`, so the keyboard gets
+    /// the base and the mouse gets it plus 0x10. Getting this wrong would send a keyboard's
+    /// 128-byte configuration block to whatever block of the mouse shares the number, which is
+    /// why the arithmetic is in one place and asserted here.
+    #[test]
+    fn a_combo_dongle_numbers_its_commands_per_device() {
+        // the numbers the driver spells out: SetMatrix 1, SetLED 4, SetOnBoard 10
+        assert_eq!(Cmd::Matrix.of(false), 1);
+        assert_eq!(Cmd::Cfg.of(false), 4);
+        assert_eq!(Cmd::OnBoard.of(false), 10);
+        // and the pair that proves the offset, since the driver reads the keyboard's password
+        // on 5 and the mouse's on 0x15
+        assert_eq!(Cmd::Psd.of(false), 5);
+        assert_eq!(Cmd::Psd.of(true), 0x15);
+        assert_eq!(Cmd::Cfg.of(true), 0x14);
+        // a read is its write plus 0x40, per device
+        assert_eq!(Cmd::Matrix.read(false), 0x41);
+        assert_eq!(Cmd::Cfg.read(true), 0x54);
+    }
 
     /// A keyboard on its dongle is the same product, so its Cfg block is read with the
     /// product's own mode list, exactly as the cable's Led block is.
