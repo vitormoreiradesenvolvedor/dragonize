@@ -126,6 +126,12 @@ that mode's brightness, speed and colour where the window keeps them (the
 window holds those as places in the product's tables and in the other byte
 order, so they are converted and not copied).
 `--kbd-dump` prints its blocks with what is decoded under them, and
+The window applies the lighting for these keyboards, on the cable and on the
+2.4 GHz dongle: the two carry the same 0x80 block and the driver fills both
+with the same function, so one path writes either. The keys are read but not
+written yet, and a keyboard whose keys have been changed is told so rather than
+having the lighting applied and the keys quietly dropped.
+
 `--kbd-light` sets the lighting: the mode, and that mode's own brightness,
 speed and colour. It keeps the block it is about to replace, under the
 product's key in the config directory, and `--kbd-undo` puts that one back byte

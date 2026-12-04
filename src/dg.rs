@@ -33,12 +33,15 @@
 //!
 //! Writing is `AccessData` (FUN_00485440): the same packets with the payload 14 bytes at a time,
 //! each answered by the device echoing the command, except for the commands with bit 7 set
-//! (0x88, 0x8e), which are live effects and are not answered. It is not here, because what a
-//! block holds is **not** decoded: the dongle serialises the settings the way
-//! `CDevG5KB::ApplySetting` (FUN_0048cb20) does, a 0x80-byte configuration block, a key matrix
-//! per layer and a colour table, which is not the layout `kbd.rs` reads on the cable. `dump`
-//! reads them as they are, so they can be decoded against a keyboard whose settings are known,
-//! and until then a device on its dongle is named but not configured.
+//! (0x88, 0x8e), which are live effects and are not answered. A packet the device times out on
+//! or refuses for its checksum is sent again, up to five times, before the block is given up on.
+//!
+//! What the blocks hold is the layout of `CDevG5KB::ApplySetting` (FUN_0048cb20), not the one
+//! `kbd.rs` reads on the cable: a 0x80-byte configuration block, a key matrix per layer and a
+//! colour table. The same driver function fills it either way, so for a **keyboard** the
+//! configuration block is the Led block of `g5.rs` byte for byte, and its keys and its lighting
+//! are read and written here exactly as on the cable. For a **mouse** that layout is not
+//! decoded, and `dump` reads the blocks as they are so they can be.
 use crate::device::Device;
 
 /// Report id of the dongle's packets, which is also what kind of dongle it is.
@@ -78,6 +81,9 @@ pub fn kind(d: &crate::hid::Desc) -> Option<Dongle> {
     })
 }
 
+/// What the driver leaves the dongle between one packet and the next (`AccessData` waits its
+/// caller's delay before every one).
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(20);
 pub const PACKET: usize = 20;
 const PAYLOAD: usize = 14;
 
@@ -138,6 +144,45 @@ pub fn read(d: &Device, kind: Dongle, cmd: u8, arg: u8, n: usize) -> std::io::Re
         return Err(std::io::Error::other(format!("the dongle sent {} of the {n} bytes of command {cmd:#04x}", out.len())));
     }
     Ok(out)
+}
+
+/// Writes a block (`AccessData` FUN_00485440): the payload fourteen bytes a packet, each one
+/// answered by the dongle echoing the command.
+///
+/// The driver waits before every packet and sends the same one again when the dongle times out
+/// or reports a bad checksum, up to five times, before giving up on the block. A packet that
+/// is never taken is not a block half written: the dongle applies what it has been given, so
+/// the caller is told which packet stopped it.
+///
+/// The commands with bit 7 set are live effects that are not answered, and this app sends none
+/// of them, so every packet here is waited for.
+pub fn write_block(d: &Device, kind: Dongle, c: Cmd, arg: u8, data: &[u8]) -> std::io::Result<()> {
+    if data.is_empty() {
+        return Err(std::io::Error::other("nothing to write"));
+    }
+    let packets = data.len().div_ceil(PAYLOAD) as u8;
+    for (index, chunk) in data.chunks(PAYLOAD).enumerate() {
+        let mut last = None;
+        for _ in 0..5 {
+            std::thread::sleep(SETTLE);
+            // whatever the dongle was still saying belongs to the packet before this one
+            while d.read_report(0)?.is_some() {}
+            d.write_report(&packet(kind, c as u8, packets, index as u8, arg, chunk))?;
+            match answer(d, c as u8, 500) {
+                Ok(_) => {
+                    last = None;
+                    break;
+                }
+                Err(e) => last = Some(e),
+            }
+        }
+        if let Some(e) = last {
+            return Err(std::io::Error::other(format!(
+                "packet {index} of {packets} was not taken, so the block is part written: {e}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub fn read_block(d: &Device, kind: Dongle, c: Cmd, arg: u8, n: usize) -> std::io::Result<Vec<u8>> {

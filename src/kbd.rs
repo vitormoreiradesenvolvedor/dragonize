@@ -1280,12 +1280,64 @@ pub fn read_config(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
 }
 
 /// Writes what changed (matrix, colour table, general block, in the drivers' order).
-pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, palettes: &[[u32; COLORS]]) -> std::io::Result<()> {
-    if d.found.dongle().is_some() {
-        return Err(std::io::Error::other(crate::device::DONGLE_READ_ONLY));
+/// The lighting of a keyboard whose settings live in the blocks of `g5.rs`, on the cable or on
+/// its dongle: the two carry the same 0x80 block and the driver fills both with the same
+/// function, so one path writes either.
+///
+/// Read the block, move the lighting into it, write it back. Every byte that is not the mode or
+/// a mode's own pair is left as the keyboard gave it, which is what makes this safe while 125
+/// of the 128 are still unread, and the block it replaces is kept first so the write can be
+/// undone.
+///
+/// The key table is not written. A keyboard whose keys have been changed is told so rather than
+/// having the lighting applied and the keys quietly dropped.
+fn g5_write(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io::Result<()> {
+    if new.matrix != current.matrix {
+        return Err(std::io::Error::other(
+            "the keys of this keyboard are read but not written yet, so nothing was written. \
+             Put them back as they were and the lighting will apply on its own",
+        ));
     }
-    if d.found.g5().is_some() {
-        return Err(std::io::Error::other(crate::device::BLOCKS_NOT_DECODED));
+    let was = crate::g5::read_cfg(d)?;
+    if was.len() < crate::g5::LED_BLOCK {
+        return Err(std::io::Error::other(format!(
+            "the keyboard answered {} bytes of its {}",
+            was.len(),
+            crate::g5::LED_BLOCK
+        )));
+    }
+    let keep = crate::g5::kept_block(d.found.model);
+    if let Some(dir) = keep.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(&keep, &was).map_err(|e| {
+        std::io::Error::other(format!(
+            "the block could not be kept at {}, so nothing was written: {e}",
+            keep.display()
+        ))
+    })?;
+
+    let mut now = was.clone();
+    crate::g5::from_config(kb, new, &mut now);
+    if now == was {
+        return Ok(());
+    }
+    crate::g5::write_cfg(d, &now)?;
+    let back = crate::g5::read_cfg(d)?;
+    match back == now {
+        true => Ok(()),
+        false => Err(std::io::Error::other(format!(
+            "the keyboard holds something other than what was written; --kbd-undo puts back what it had, from {}",
+            keep.display()
+        ))),
+    }
+}
+
+pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, palettes: &[[u32; COLORS]]) -> std::io::Result<()> {
+    // both of these keep their settings in the blocks of g5.rs, and the lighting is the part of
+    // them that is decoded
+    if d.found.dongle().is_some() || d.found.g5().is_some() {
+        return g5_write(d, kb, new, current);
     }
     if let Some(v) = &kb.via {
         return via_write(d, kb, v, new, current, palettes);

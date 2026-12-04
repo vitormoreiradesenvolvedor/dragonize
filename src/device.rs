@@ -570,30 +570,12 @@ pub fn node_id(sys: &std::path::Path) -> Option<(u16, u16)> {
     Some((it.next()?, it.next()?))
 }
 
-/// The settings of a CDevG5KB keyboard are in blocks of which the key table and the lighting
-/// are decoded, on the cable as on the dongle (g5.rs, dg.rs). Both are read, so the window
-/// shows what is on the keyboard. The lighting can be written with `--kbd-light`, which one
-/// keyboard has taken (issue #2); the window waits until more than one has.
-pub const BLOCKS_NOT_DECODED: &str =
-    "the window does not write to this keyboard yet. What it shows is read from the keyboard \
-     itself: its keys, and the lighting mode with that mode's brightness, speed and colour. The \
-     lighting can be set from the command line with --kbd-light, which so far one keyboard has \
-     taken; say how it goes on \
-     https://github.com/vitormoreiradesenvolvedor/dragonize/issues/2 and the window can follow. \
-     --kbd-dump prints the blocks as they are.";
-
 /// What a mouse on its dongle cannot do yet: the dongle keeps the settings in the layout of
-/// `CDevG5KB`, not the one the cable answers, and for a mouse that layout is not decoded.
+/// `CDevG5KB`, not the one the cable answers, and for a mouse that layout is not decoded. A
+/// keyboard's blocks of that layout are decoded, so a keyboard on its dongle is read and
+/// written like one on the cable.
 pub const DONGLE_NOT_DECODED: &str =
     "on its 2.4 GHz dongle the settings are in a layout that is not decoded yet, so use the cable (--dongle-dump)";
-
-/// A keyboard on its dongle: its blocks are the ones of the cable, carried by `dg.rs`, so its
-/// keys and its lighting are read. Writing over the dongle is not done, and the lighting a
-/// cable can set is set over the cable.
-pub const DONGLE_READ_ONLY: &str =
-    "the settings shown are read from the keyboard over its 2.4 GHz dongle, but nothing is \
-     written back over it yet. Plug the keyboard in with its cable to change them, or set its \
-     lighting with --kbd-light. --dongle-dump prints the blocks as they come.";
 
 /// A plugged supported mouse: its configuration interface and USB device.
 #[derive(Clone, Debug)]
