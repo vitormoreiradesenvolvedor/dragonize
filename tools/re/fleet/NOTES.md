@@ -216,6 +216,26 @@ vtable at 0x60eb7c: 3 Matrix (arg = layer, GetMatrix 0x83), 4 Led (0x84), 5 Macr
 GetPassword** (FUN_0048b5a0), the same six bytes the wired CDev916KB and the dongle answer, so
 the same registry entry names the product.
 
+`CDevG5KB::AccessData` (FUN_0048a580) is the whole of the wire. Its last argument is a wait in
+milliseconds, and it spends it twice: once before `HidD_SetFeature` and once more before
+`HidD_GetFeature`. Every block this app touches is asked for with **20** (commands 8 and 0x0e
+take 7). A failed SetFeature is retried three times 70 ms apart; the GetFeature is not retried
+at all and nothing checks that the answer echoes the request.
+
+```c
+FUN_00405100(param_8);                      // before sending
+iVar4 = 3;
+do { if (HidD_SetFeature(h, p, 0x208)) break; FUN_00405100(0x46); } while (0 < --iVar4);
+if (param_4 == 2) {                          // a read
+  FUN_00405100(param_8);                     // again, before reading
+  HidD_GetFeature(h, p, 0x208);
+}
+```
+
+The wait before sending is the one that is easy to miss: a request that lands while the
+keyboard is still finishing the exchange before it is ignored, and the answer then read belongs
+to the one before. That is what the `(stale)` answers in issue #2 were.
+
 `CDevG5KB::ApplySetting` (vtable slot 13, FUN_0048cb20) serialises the app's own model, not the
 ProAddr / KeyAddr window of CDev916KB. What it does with the 0x80-byte Led block is read it,
 change it and write it back, with no commit after:

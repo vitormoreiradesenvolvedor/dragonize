@@ -71,6 +71,18 @@ pub fn of(f: &Found) -> Option<u8> {
     report(&crate::hid::Desc::of(&rd))
 }
 
+/// What the driver leaves the keyboard between one thing on the wire and the next.
+///
+/// `AccessData` (FUN_0048a580) waits this long before it sends a packet and again before it
+/// reads the answer, and every block of this protocol is asked for with 20 (commands 8 and 0x0e
+/// are asked for with 7, and this app sends neither). The wait before sending is the one that
+/// matters: without it a request lands while the keyboard is still finishing the exchange
+/// before it, and the answer that comes back belongs to neither.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(20);
+fn settle() {
+    std::thread::sleep(SETTLE);
+}
+
 fn packet(id: u8, cmd: u8, arg: u8, packets: u8, index: u8, data: &[u8]) -> Vec<u8> {
     let mut p = vec![0u8; PACKET];
     p[0] = id;
@@ -114,11 +126,12 @@ pub fn read_seen(d: &Device, id: u8, cmd: u8, arg: u8, n: usize) -> std::io::Res
     let mut heads = Vec::new();
     for index in 0..packets {
         let len = (n - out.len()).min(CHUNK);
+        settle();
         d.set_feature(&packet(id, cmd, arg, packets, index, &vec![0u8; len]), PACKET)?;
         let mut r = Vec::new();
         let mut ok = false;
         for _ in 0..5 {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            settle();
             r = d.get_feature(id, PACKET)?;
             ok = echoes(&r, cmd, arg, index);
             if ok {
@@ -143,9 +156,8 @@ pub fn write_block(d: &Device, id: u8, c: Cmd, arg: u8, data: &[u8]) -> std::io:
     }
     let packets = data.len().div_ceil(CHUNK) as u8;
     for (index, chunk) in data.chunks(CHUNK).enumerate() {
+        settle();
         d.set_feature(&packet(id, c as u8, arg, packets, index as u8, chunk), PACKET)?;
-        // the driver waits between packets, and between the read and the write of an apply
-        std::thread::sleep(std::time::Duration::from_millis(20));
     }
     Ok(())
 }
