@@ -380,20 +380,51 @@ fn entry_agreed(models: &[&'static crate::models::Model], mode: u8) -> Option<us
     found
 }
 
+/// The password that names the product, however this keyboard is attached: command 0x82 on the
+/// cable, and the dongle's own command 5 for the keyboard it carries. Both answer the same six
+/// bytes, so the same registry entry names the product either way.
+pub fn psd_any(d: &Device) -> Option<[u8; 6]> {
+    match d.found.dongle() {
+        Some(k) => crate::dg::psd(d, k, false),
+        None => psd(d),
+    }
+}
+
+/// The configuration block, however this keyboard is attached.
+///
+/// On the cable it is the Led block of this module; on the 2.4 GHz dongle it is the Cfg block
+/// of `dg.rs`. The driver fills both with the same function, they are the same 0x80 bytes, and
+/// only the packets carrying them differ.
+pub fn read_cfg(d: &Device) -> std::io::Result<Vec<u8>> {
+    match (d.found.dongle(), of(&d.found)) {
+        (Some(k), _) => crate::dg::read_block(d, k, crate::dg::Cmd::Cfg, 0, LED_BLOCK),
+        (None, Some(id)) => read_block(d, id, Cmd::Led, 0, LED_BLOCK),
+        _ => Err(std::io::Error::other("this device has no interface of this protocol")),
+    }
+}
+
+pub fn write_cfg(d: &Device, b: &[u8]) -> std::io::Result<()> {
+    match (d.found.dongle(), of(&d.found)) {
+        (Some(k), _) => crate::dg::write_block(d, k, crate::dg::Cmd::Cfg, 0, b),
+        (None, Some(id)) => write_block(d, id, Cmd::Led, 0, b),
+        _ => Err(std::io::Error::other("this device has no interface of this protocol")),
+    }
+}
+
 /// Put a kept block back exactly as it was.
 ///
 /// Not a lighting change: the bytes go back the way they came off the keyboard, including the
 /// ones nobody has decoded, which is the whole point of keeping them.
-pub fn restore(d: &Device, id: u8, block: &[u8]) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
+pub fn restore(d: &Device, block: &[u8]) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
     if block.len() != LED_BLOCK {
         return Err(std::io::Error::other(format!(
             "a kept block is {LED_BLOCK} bytes, and this one is {}",
             block.len()
         )));
     }
-    let was = read_block(d, id, Cmd::Led, 0, LED_BLOCK)?;
-    write_block(d, id, Cmd::Led, 0, block)?;
-    let back = read_block(d, id, Cmd::Led, 0, LED_BLOCK)?;
+    let was = read_cfg(d)?;
+    write_cfg(d, block)?;
+    let back = read_cfg(d)?;
     Ok((was, back))
 }
 
@@ -427,7 +458,6 @@ pub fn kept_block(model: &crate::models::Model) -> std::path::PathBuf {
 /// something else. Every caller gets it so that none has to remember to ask.
 pub fn set_light(
     d: &Device,
-    id: u8,
     models: &[&'static crate::models::Model],
     want: &Light,
 ) -> std::io::Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
@@ -480,7 +510,7 @@ pub fn set_light(
         }
     }
 
-    let was = read_block(d, id, Cmd::Led, 0, LED_BLOCK)?;
+    let was = read_cfg(d)?;
     if was.len() < LED_BLOCK {
         return Err(bad(format!("the keyboard answered {} bytes of its {LED_BLOCK}", was.len())));
     }
@@ -501,8 +531,8 @@ pub fn set_light(
         let (speed, colour) = (now[at + 1] >> 4, now[at + 1] & 0xf);
         now[at + 1] = want.speed.unwrap_or(speed) << 4 | want.colour.unwrap_or(colour);
     }
-    write_block(d, id, Cmd::Led, 0, &now)?;
-    let back = read_block(d, id, Cmd::Led, 0, LED_BLOCK)?;
+    write_cfg(d, &now)?;
+    let back = read_cfg(d)?;
     Ok((was, now, back))
 }
 
@@ -541,6 +571,36 @@ pub fn into_config(kb: &crate::kbd::Kbd, b: &[u8], c: &mut crate::kbd::KbConfig)
         if let Some(i) = kb.leds.iter().position(|l| l.hw == mode) {
             let custom = kb.custom_hw().and_then(|hw| kb.leds.iter().position(|l| l.hw == hw));
             c.set_mode(kb, i, custom);
+        }
+    }
+}
+
+/// Put the lighting the window holds back into a block the keyboard answered with.
+///
+/// The reverse of `into_config`, and the same looking up in reverse: the window keeps places in
+/// the product's tables, the keyboard wants the values. Only the mode byte and the modes' own
+/// pairs are touched; every other byte of the block is left exactly as the keyboard gave it,
+/// which is what makes this safe while 125 of the 128 are still unread.
+pub fn from_config(kb: &crate::kbd::Kbd, c: &crate::kbd::KbConfig, b: &mut [u8]) {
+    let names = leds_of(kb);
+    for (i, l) in kb.leds.iter().enumerate() {
+        let Some(at) = entry_of(&names, l.hw) else { continue };
+        if at + 1 >= b.len() {
+            continue;
+        }
+        let want = c.light(kb, i);
+        let bright = kb.light.get(want.bright as usize).copied().unwrap_or(0);
+        let speed = kb.speed.get(want.speed as usize).copied().unwrap_or(0);
+        let colour = match want.color as usize >= crate::kbd::COLORS {
+            true => kb.random,
+            false => want.color,
+        };
+        b[at] = bright;
+        b[at + 1] = speed << 4 | (colour & 0xf);
+    }
+    if let Some(l) = kb.leds.get(c.mode(kb)) {
+        if LIGHT_MODE < b.len() {
+            b[LIGHT_MODE] = l.hw;
         }
     }
 }
@@ -763,6 +823,25 @@ mod tests {
         assert_eq!(entry_of(&leds_of(kb), 21), Some(94));
         let l = c.light(kb, place(21));
         assert_eq!((l.bright, l.speed), (4, 4), "not the 07 that byte 98 holds");
+    }
+
+    /// The window's write must not move a byte it was not asked to move.
+    ///
+    /// 125 of the 128 are carried across it with nobody knowing what they are, so taking the
+    /// block apart into what the window shows and putting it back together has to come out
+    /// byte for byte identical. If it does not, applying the lighting a user never touched
+    /// would quietly rewrite the part of the block that is not understood.
+    #[test]
+    fn taking_a_block_apart_and_putting_it_back_changes_nothing() {
+        let models = crate::models::identify_kbds(0x258a, 0x010c, [0x03, 0x00, 0x00, 0x00, 0x01, 0x20]);
+        let kb = models[0].kb.expect("the product has a keyboard in the registry");
+        let mut c = crate::kbd::KbConfig::new(vec![0; kb.glen as usize], Vec::new());
+        into_config(kb, &K686_LED, &mut c);
+
+        let mut back = K686_LED;
+        from_config(kb, &c, &mut back);
+        let moved: Vec<usize> = (0..K686_LED.len()).filter(|&i| K686_LED[i] != back[i]).collect();
+        assert!(moved.is_empty(), "the round trip moved bytes {moved:?}");
     }
 
     /// A write keeps the block it replaces, and keeps it before writing, so what is on disk is

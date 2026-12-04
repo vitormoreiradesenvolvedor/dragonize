@@ -316,14 +316,17 @@ fn main() {
     // the keyboard, its command report, and the products its password names: which they are
     // decides both the modes it has and where each one keeps its settings, so neither the
     // writing flags nor the undo go ahead without them
-    let open_g5 = || -> Result<(device::Device, u8, Vec<&'static models::Model>), String> {
-        let d = open_kind(|f| f.g5().is_some()).map_err(|e| e.to_string())?;
-        let id = d.found.g5().ok_or_else(|| format!("{} does not speak the CDevG5KB protocol", d.found.model.name))?;
-        let psd = g5::psd(&d).ok_or("the keyboard did not answer the password it is identified by")?;
+    let open_g5 = || -> Result<(device::Device, Vec<&'static models::Model>), String> {
+        // either transport: the cable's Led block and the dongle's Cfg block are the same bytes
+        let d = open_kind(|f| f.g5().is_some() || f.dongle().is_some()).map_err(|e| e.to_string())?;
+        if d.found.g5().is_none() && d.found.dongle().is_none() {
+            return Err(format!("{} does not speak the CDevG5KB protocol", d.found.model.name));
+        }
+        let psd = g5::psd_any(&d).ok_or("the keyboard did not answer the password it is identified by")?;
         let models = models::identify_kbds(d.found.model.vid, d.found.model.pid, psd);
         match models.is_empty() {
             true => Err("no product of the registry answers this keyboard's password".into()),
-            false => Ok((d, id, models)),
+            false => Ok((d, models)),
         }
     };
 
@@ -373,7 +376,7 @@ fn main() {
         return;
     }
     if args.get_flag("kbd-undo") {
-        let (d, id, models) = match open_g5() {
+        let (d, models) = match open_g5() {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("{e}");
@@ -388,7 +391,7 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        match g5::restore(&d, id, &block) {
+        match g5::restore(&d, &block) {
             Ok((was, back)) => {
                 let off: Vec<usize> = (0..block.len().min(back.len())).filter(|&i| block[i] != back[i]).collect();
                 for (i, (a, b)) in was.iter().zip(&back).enumerate() {
@@ -422,14 +425,14 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        let (d, id, models) = match open_g5() {
+        let (d, models) = match open_g5() {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("{e}");
                 std::process::exit(1);
             }
         };
-        match g5::set_light(&d, id, &models, &want) {
+        match g5::set_light(&d, &models, &want) {
             Ok((was, now, back)) => {
                 for (i, (a, b)) in was.iter().zip(&now).enumerate() {
                     if a != b {
