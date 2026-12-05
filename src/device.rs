@@ -643,13 +643,24 @@ pub fn scan() -> Vec<Found> {
             let Some(usb) = dev.ancestors().find(|a| a.join("bcdDevice").exists()).map(PathBuf::from) else { continue };
             let Some(name) = n.file_name() else { continue };
             let found = Found { hidraw: PathBuf::from("/dev").join(name), usb, bcd: 0, model: wl[0] };
-            let named = Device::open(&found)
-                .ok()
-                .and_then(|dev| crate::dg::psd(&dev, kind, false))
-                .map(|p| models::identify_wireless(vid as u16, pid as u16, p))
-                .filter(|v| !v.is_empty())
-                .unwrap_or(wl);
-            for m in named {
+            // asked more than once, so that no answer means no device rather than one missed
+            // packet: this is what decides whether the dongle is offered at all
+            let psd = Device::open(&found).ok().and_then(|dev| {
+                (0..3).find_map(|_| crate::dg::psd(&dev, kind, false))
+            });
+            // a dongle that answers nothing has nothing on it. Its keyboard is on the cable, or
+            // off, and offering every product of the id then fills the selector with guesses
+            // about a keyboard that is not there: a reporter with his keyboard on the cable was
+            // asked to choose between nineteen, seventeen of them from the idle dongle beside
+            // it (issue #2). `--diagnose` still lists the dongle either way
+            let Some(p) = psd else { continue };
+            let named = models::identify_wireless(vid as u16, pid as u16, p);
+            // the password answered but no entry carries it: the registry is what is missing,
+            // not the keyboard, so every product of the id is a candidate again
+            for m in match named.is_empty() {
+                true => wl,
+                false => named,
+            } {
                 out.push(Found { model: m, ..found.clone() });
             }
             continue;

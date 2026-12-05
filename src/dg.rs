@@ -246,6 +246,7 @@ pub fn psd(d: &Device, kind: Dongle, mouse: bool) -> Option<[u8; 6]> {
 /// Every block the dongle will part with, as it sends them. The layout inside is not decoded,
 /// so this is what `--dongle-dump` prints for a keyboard whose settings are known.
 pub fn dump(d: &Device, kind: Dongle) -> String {
+    let mut answered = false;
     use std::fmt::Write;
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ");
     let mut o = String::new();
@@ -256,6 +257,7 @@ pub fn dump(d: &Device, kind: Dongle) -> String {
     for (name, mouse) in [("keyboard", false), ("mouse", true)] {
         match psd(d, kind, mouse) {
             Some(p) => {
+                answered = true;
                 let _ = writeln!(o, "password of the {name}: {}", hex(&p));
             }
             None => {
@@ -263,10 +265,20 @@ pub fn dump(d: &Device, kind: Dongle) -> String {
             }
         }
     }
+    // a dongle with nothing paired to it answers no password and no block either, so reading
+    // them all prints seven failures and says the same thing once would. Its keyboard is on the
+    // cable, or off (issue #2)
+    if !answered {
+        let _ = writeln!(o, "nothing is connected through this dongle: no password and no block \
+                             is answered, so there is nothing here to read");
+        return o;
+    }
     let kin = crate::models::wireless_siblings(d.found.model);
     let names = crate::g5::mode_names(&kin);
     if !kin.is_empty() {
-        let _ = writeln!(o, "named by that password: {}", kin.iter().map(|m| m.name).collect::<Vec<_>>().join(", "));
+        // the products that share the password this dongle just answered, not the one the app
+        // happened to assume: saying "named by that password" of a default was a plain untruth
+        let _ = writeln!(o, "products sharing that password: {}", kin.iter().map(|m| m.name).collect::<Vec<_>>().join(", "));
     }
     for (c, arg, n) in [
         (Cmd::Cfg, 0, 0x80),

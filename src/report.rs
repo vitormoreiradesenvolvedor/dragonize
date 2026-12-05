@@ -38,11 +38,17 @@ fn diff_into(o: &mut String, label: &str, a: &[u8], b: &[u8]) {
 /// What one device can be asked without being written to.
 fn device_report(o: &mut String, d: &Device) {
     let f = &d.found;
+    // the id is the model's, which for a device on its dongle is the id of its cable: saying
+    // "K585-PRO (258a:010c, /dev/hidraw6)" of a 3554:fa09 dongle reads as a plain error
     o.push_str(&format!(
-        "\n=== {} ({:04x}:{:04x}, {}) ===\n",
+        "\n=== {} ({:04x}:{:04x}{}, {}) ===\n",
         f.model.name,
         f.model.vid,
         f.model.pid,
+        match f.dongle().is_some() {
+            true => " reached over its 2.4 GHz dongle, which has an id of its own",
+            false => "",
+        },
         d.path.display()
     ));
 
