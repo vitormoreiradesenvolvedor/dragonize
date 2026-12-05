@@ -569,6 +569,7 @@ pub fn into_config(kb: &crate::kbd::Kbd, b: &[u8], c: &mut crate::kbd::KbConfig)
     }
     if let Some(&mode) = b.get(LIGHT_MODE) {
         if let Some(i) = kb.leds.iter().position(|l| l.hw == mode) {
+            c.light_read = true;
             let custom = kb.custom_hw().and_then(|hw| kb.leds.iter().position(|l| l.hw == hw));
             c.set_mode(kb, i, custom);
         }
@@ -583,26 +584,47 @@ pub fn into_config(kb: &crate::kbd::Kbd, b: &[u8], c: &mut crate::kbd::KbConfig)
 /// which is what makes this safe while 125 of the 128 are still unread.
 pub fn from_config(kb: &crate::kbd::Kbd, c: &crate::kbd::KbConfig, b: &mut [u8]) {
     let names = leds_of(kb);
-    for (i, l) in kb.leds.iter().enumerate() {
-        let Some(at) = entry_of(&names, l.hw) else { continue };
-        if at + 1 >= b.len() {
-            continue;
-        }
-        let want = c.light(kb, i);
-        let bright = kb.light.get(want.bright as usize).copied().unwrap_or(0);
-        let speed = kb.speed.get(want.speed as usize).copied().unwrap_or(0);
-        let colour = match want.color as usize >= crate::kbd::COLORS {
-            true => kb.random,
-            false => want.color,
-        };
+    let Some(i) = Some(c.mode(kb)).filter(|&i| i < kb.leds.len()) else { return };
+    let hw = kb.leds[i].hw;
+    if LIGHT_MODE < b.len() {
+        b[LIGHT_MODE] = hw;
+    }
+    // only the mode being turned on, never the other nineteen.
+    //
+    // `merged` rebuilds every mode's pair from whatever the window holds, and what it holds for
+    // a mode nobody has looked at is zero. Brightness zero is not "unset", it is the first step
+    // of the product's own table and it means dark, so applying one colour wrote darkness into
+    // every other mode at once: the reporter of issue #2 pressed apply and his keyboard went
+    // off on all of its settings. The driver rewrites the whole block, but it has all twenty
+    // modes in hand and this app does not.
+    let Some(at) = entry_of(&names, hw) else { return };
+    if at + 1 >= b.len() {
+        return;
+    }
+    let want = c.light(kb, i);
+    // a step the product's table does not hold is left as the keyboard has it, the same way
+    // into_config leaves one it cannot place
+    let (Some(&bright), Some(&speed)) =
+        (kb.light.get(want.bright as usize), kb.speed.get(want.speed as usize))
+    else {
+        return;
+    };
+    let colour = match want.color as usize >= crate::kbd::COLORS {
+        true => kb.random,
+        false => want.color,
+    };
+    // brightness is never written as zero.
+    //
+    // The first step of these products' own table is the raw value 0, and a mode at 0 is a dark
+    // keyboard. The window cannot tell that apart from a brightness it never had, since an
+    // unfilled config is index 0 too, and "off" is already reachable as a mode of its own
+    // (hw 0) rather than a brightness. So a zero leaves the keyboard's byte alone. The cost is
+    // that the dimmest step cannot be set from the window for now; the gain is that pressing
+    // apply cannot darken the keyboard.
+    if bright != 0 {
         b[at] = bright;
-        b[at + 1] = speed << 4 | (colour & 0xf);
     }
-    if let Some(l) = kb.leds.get(c.mode(kb)) {
-        if LIGHT_MODE < b.len() {
-            b[LIGHT_MODE] = l.hw;
-        }
-    }
+    b[at + 1] = speed << 4 | (colour & 0xf);
 }
 
 /// What the entries of a Matrix block say, four bytes each: `00 <modifier bits> 00 <usage>`.
@@ -824,6 +846,46 @@ mod tests {
         assert_eq!(entry_of(&leds_of(kb), 21), Some(94));
         let l = c.light(kb, place(21));
         assert_eq!((l.bright, l.speed), (4, 4), "not the 07 that byte 98 holds");
+    }
+
+    /// A step the product's table does not hold leaves the keyboard's own bytes alone.
+    ///
+    /// `from_config` used to fall back to the first entry of the table, which for brightness is
+    /// 0. That is not "unknown", it is off, and it went into every mode at once: the reporter
+    /// of issue #2 applied a colour and his keyboard went dark on all of its settings.
+    #[test]
+    fn a_step_the_product_does_not_have_is_left_as_the_keyboard_has_it() {
+        let models = crate::models::identify_kbds(0x258a, 0x010c, [0x03, 0x00, 0x00, 0x00, 0x01, 0x20]);
+        let kb = models[0].kb.expect("the product has a keyboard in the registry");
+        let mut c = crate::kbd::KbConfig::new(vec![0; kb.glen as usize], Vec::new());
+        into_config(kb, &K686_LED, &mut c);
+        assert!(c.light_read, "the block was read, so the lighting came off the keyboard");
+
+        // a brightness no table of this product holds
+        let past_the_table = kb.light.len() as u8 + 4;
+        for i in 0..kb.leds.len() {
+            let mut l = c.light(kb, i);
+            l.bright = past_the_table;
+            c.set_light(kb, i, l);
+        }
+        let mut back = K686_LED;
+        from_config(kb, &c, &mut back);
+        let dark: Vec<usize> = (0..K686_LED.len())
+            .filter(|&i| K686_LED[i] != 0 && back[i] == 0)
+            .collect();
+        assert!(dark.is_empty(), "bytes {dark:?} were written as zero, which is lights off");
+    }
+
+    /// A lighting that was never read is not a lighting of zeroes.
+    #[test]
+    fn a_config_nobody_filled_does_not_claim_to_hold_a_reading() {
+        let models = crate::models::identify_kbds(0x258a, 0x010c, [0x03, 0x00, 0x00, 0x00, 0x01, 0x20]);
+        let kb = models[0].kb.expect("the product has a keyboard in the registry");
+        let c = crate::kbd::KbConfig::new(vec![0; kb.glen as usize], Vec::new());
+        // mode 0 is a real mode of these keyboards and it means off, so an untouched config
+        // reads as a keyboard with its lights off. Only the flag tells the two apart
+        assert!(!c.light_read);
+        assert_eq!(kb.leds.last().map(|l| l.hw), Some(0));
     }
 
     /// The window's write must not move a byte it was not asked to move.

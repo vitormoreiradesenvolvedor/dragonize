@@ -482,11 +482,20 @@ pub struct KbConfig {
     /// lights each key on its own (`Kbd::custom_hw`). Empty when the keyboard has no such mode,
     /// `u32::MAX` for a key whose colour is not known.
     pub colours: Vec<u32>,
+    /// Whether the lighting in here came off the keyboard.
+    ///
+    /// A keyboard that does not answer its lighting block is still worth showing for its keys,
+    /// so it is shown with this false rather than dropped. What must not happen is the window
+    /// treating the untouched default as a reading: an unfilled config is mode 0, which is a
+    /// real mode meaning off, so the window stated the lights were off and an apply built from
+    /// it wrote that (issue #2, over Bluetooth). Nothing writes the lighting while this is
+    /// false.
+    pub light_read: bool,
 }
 
 impl KbConfig {
     pub fn new(general: Vec<u8>, matrix: Vec<u32>) -> KbConfig {
-        KbConfig { general, matrix, colours: Vec::new() }
+        KbConfig { general, matrix, colours: Vec::new(), light_read: false }
     }
 
     pub fn blank(kb: &Kbd) -> KbConfig {
@@ -738,7 +747,9 @@ impl KbProfile {
                 p
             })
             .collect();
-        Some(KbProfile { cfg: KbConfig { general, matrix, colours }, palettes })
+        // a profile read from a file: its lighting did not come off a keyboard. `merged` starts
+        // from what the keyboard answered, so the flag it is written with comes from there
+        Some(KbProfile { cfg: KbConfig { general, matrix, colours, light_read: false }, palettes })
     }
 }
 
@@ -1217,8 +1228,9 @@ fn g5_read(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
     // lighting as off, because an untouched KbConfig reads as mode 0, and then an apply that
     // wrote nothing and said nothing (issue #2, over the dongle). A reading that failed is not
     // a keyboard with its lights off, so it is passed on.
-    let led = crate::g5::read_block(d, id, crate::g5::Cmd::Led, 0, crate::g5::LED_BLOCK)?;
-    crate::g5::into_config(kb, &led, &mut c);
+    if let Ok(led) = crate::g5::read_block(d, id, crate::g5::Cmd::Led, 0, crate::g5::LED_BLOCK) {
+        crate::g5::into_config(kb, &led, &mut c);
+    }
     Ok(c)
 }
 
@@ -1227,19 +1239,27 @@ fn g5_read(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
 /// (FUN_0048c760), so the lighting reads the same way, and its Matrix block is laid out as the
 /// cable's is.
 fn dg_read(d: &Device, kb: &Kbd, kind: crate::dg::Dongle) -> std::io::Result<KbConfig> {
-    // 0x200, the same as the cable: 0x80 is four bytes for each of thirty-two keys, and these
-    // keyboards have three times that, so the rest came back unknown (issue #2)
-    let b = crate::dg::read_block(d, kind, crate::dg::Cmd::Matrix, 0, 0x200)?;
+    // 0x200, the same as the cable, since 0x80 is four bytes for each of only thirty-two keys
+    // and these keyboards have three times that.
+    //
+    // Asked for, not required. The dongle does not always deliver the whole table, and making
+    // the lighting depend on the keys having arrived is how a keyboard whose colours read
+    // perfectly well showed none of them: the matrix read failed and took the config with it
+    // (issue #2, 1.1.25). Keys that did not arrive stay unknown, which is what u32::MAX means
+    // here, and the lighting is read either way.
     let mut matrix = vec![u32::MAX; MATRIX];
-    for k in kb.keys {
-        let i = 4 * k.matrix as usize;
-        if let Some(e) = b.get(i..i + 4) {
-            matrix[k.matrix as usize] = crate::g5::entry(e);
+    if let Ok(b) = crate::dg::read_block(d, kind, crate::dg::Cmd::Matrix, 0, 0x200) {
+        for k in kb.keys {
+            let i = 4 * k.matrix as usize;
+            if let Some(e) = b.get(i..i + 4) {
+                matrix[k.matrix as usize] = crate::g5::entry(e);
+            }
         }
     }
     let mut c = KbConfig::new(vec![0; kb.glen as usize], matrix);
-    let cfg = crate::dg::read_block(d, kind, crate::dg::Cmd::Cfg, 0, crate::g5::LED_BLOCK)?;
-    crate::g5::into_config(kb, &cfg, &mut c);
+    if let Ok(cfg) = crate::dg::read_block(d, kind, crate::dg::Cmd::Cfg, 0, crate::g5::LED_BLOCK) {
+        crate::g5::into_config(kb, &cfg, &mut c);
+    }
     Ok(c)
 }
 
@@ -1301,6 +1321,13 @@ fn g5_write(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io
         return Err(std::io::Error::other(
             "the keys of this keyboard are read but not written yet, so nothing was written. \
              Put them back as they were and the lighting will apply on its own",
+        ));
+    }
+    if !new.light_read {
+        return Err(std::io::Error::other(
+            "the lighting of this keyboard was never read, so it will not be written. The \
+             keyboard did not answer its lighting block on this connection, and writing what \
+             the window happens to hold would put settings on it that never came off it",
         ));
     }
     let was = crate::g5::read_cfg(d)?;
