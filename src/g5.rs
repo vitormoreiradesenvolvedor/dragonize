@@ -693,6 +693,7 @@ pub fn dump(d: &Device) -> String {
 mod tests {
     use super::*;
 
+
     /// The interface CDevG5KB::FindHIDDevice keeps: usage page 0xff00 usage 1 with a 0x208-byte
     /// feature report, which the 0x408-byte one of CDev916KB (`kbd.rs`) is not.
     #[test]

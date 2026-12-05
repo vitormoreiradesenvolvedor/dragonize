@@ -1210,11 +1210,15 @@ fn g5_read(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
     }
     let mut c = KbConfig::new(vec![0; kb.glen as usize], matrix);
     // the lighting the keyboard is showing, so the window says what is on it rather than what
-    // the saved file last held. A keyboard that does not answer this block is still worth
-    // showing for its keys, so the failure is not passed on
-    if let Ok(led) = crate::g5::read_block(d, id, crate::g5::Cmd::Led, 0, crate::g5::LED_BLOCK) {
-        crate::g5::into_config(kb, &led, &mut c);
-    }
+    // the saved file last held.
+    //
+    // A block that cannot be read used to be passed over, on the grounds that the keys are
+    // worth showing on their own. What that actually produced was a window reporting the
+    // lighting as off, because an untouched KbConfig reads as mode 0, and then an apply that
+    // wrote nothing and said nothing (issue #2, over the dongle). A reading that failed is not
+    // a keyboard with its lights off, so it is passed on.
+    let led = crate::g5::read_block(d, id, crate::g5::Cmd::Led, 0, crate::g5::LED_BLOCK)?;
+    crate::g5::into_config(kb, &led, &mut c);
     Ok(c)
 }
 
@@ -1223,7 +1227,9 @@ fn g5_read(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
 /// (FUN_0048c760), so the lighting reads the same way, and its Matrix block is laid out as the
 /// cable's is.
 fn dg_read(d: &Device, kb: &Kbd, kind: crate::dg::Dongle) -> std::io::Result<KbConfig> {
-    let b = crate::dg::read_block(d, kind, crate::dg::Cmd::Matrix, 0, 0x80)?;
+    // 0x200, the same as the cable: 0x80 is four bytes for each of thirty-two keys, and these
+    // keyboards have three times that, so the rest came back unknown (issue #2)
+    let b = crate::dg::read_block(d, kind, crate::dg::Cmd::Matrix, 0, 0x200)?;
     let mut matrix = vec![u32::MAX; MATRIX];
     for k in kb.keys {
         let i = 4 * k.matrix as usize;
@@ -1232,9 +1238,8 @@ fn dg_read(d: &Device, kb: &Kbd, kind: crate::dg::Dongle) -> std::io::Result<KbC
         }
     }
     let mut c = KbConfig::new(vec![0; kb.glen as usize], matrix);
-    if let Ok(cfg) = crate::dg::read_block(d, kind, crate::dg::Cmd::Cfg, 0, crate::g5::LED_BLOCK) {
-        crate::g5::into_config(kb, &cfg, &mut c);
-    }
+    let cfg = crate::dg::read_block(d, kind, crate::dg::Cmd::Cfg, 0, crate::g5::LED_BLOCK)?;
+    crate::g5::into_config(kb, &cfg, &mut c);
     Ok(c)
 }
 

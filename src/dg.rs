@@ -161,6 +161,11 @@ fn answer(d: &Device, cmd: u8, ms: i32) -> std::io::Result<[u8; PACKET]> {
 /// until the device says the last one is in.
 pub fn read(d: &Device, kind: Dongle, cmd: u8, arg: u8, n: usize) -> std::io::Result<Vec<u8>> {
     while d.read_report(0)?.is_some() {}
+    // the same wait the two writes take before every packet. It is not read off SendCMD, whose
+    // decompile is not at hand, but AccessData waits before sending on both transports and a
+    // wait that was missing before sending is exactly what made this keyboard answer the
+    // request before last on the cable (issue #2, fixed in 1.1.20)
+    std::thread::sleep(SETTLE);
     d.write_report(&packet(kind, cmd, 1, 0, arg, &[]))?;
     let mut out = Vec::with_capacity(n);
     loop {
