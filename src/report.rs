@@ -46,6 +46,19 @@ fn device_report(o: &mut String, d: &Device) {
         d.path.display()
     ));
 
+    // the password twice: the one the selector itself reads when it builds its list, and the
+    // one this report reads knowing the protocol. The selector offers every keyboard of the id
+    // when its own read comes back empty, which is why a reporter sees nineteen candidates on
+    // the cable and two on the dongle, so a disagreement between these two lines is the answer
+    // (issue #2)
+    o.push_str(&format!(
+        "the password the selector reads: {}\n",
+        match crate::kbd::psd(d) {
+            Some(p) => p.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "),
+            None => "no answer, so the selector lists every keyboard of this id".to_string(),
+        }
+    ));
+
     if let Some(p) = crate::g5::psd_any(d) {
         o.push_str(&format!(
             "password: {}\n",
@@ -99,7 +112,11 @@ pub fn report() -> String {
         o.push_str("\nno supported device connected\n");
         return o;
     }
-    for f in &found {
+    // one section per device. scan() offers a Found for every model a vid:pid could be, and
+    // the report opened each of them: a reporter with an ambiguous keyboard pasted seventeen
+    // readings of the one device, which is the opposite of the point (issue #2)
+    let mut seen = std::collections::HashSet::new();
+    for f in found.iter().filter(|f| seen.insert(f.hidraw.clone())) {
         match Device::open(f) {
             Ok(d) => device_report(&mut o, &d),
             Err(e) => o.push_str(&format!("\n=== {} ===\ncould not be opened: {e}\n", f.model.name)),
