@@ -16,8 +16,10 @@ can be re-run after a failure or after the vendor adds products.
 The packages are untrusted input. This only writes files; unpacking them is
 `extract_all.py`'s job and happens in a directory of its own.
 """
+import http.cookiejar
 import json
 import pathlib
+import re
 import sys
 import urllib.parse
 import urllib.request
@@ -59,12 +61,34 @@ def name_of(e):
     return f"{e.get('id', 0)}-{safe(e.get('name'))}{ext}"
 
 
-def fetch(url, dest):
-    if not urllib.parse.urlparse(url).netloc:
-        url = SITE + url
-    req = urllib.request.Request(url, headers={'User-Agent': UA})
+def gdrive(url, dest):
+    """A few of the vendor's packages are parked on Google Drive.
+
+    Drive serves an interstitial for anything large instead of the file, so the form it hands
+    back is filled in and sent again: its fields carry the confirm token and a per-request uuid,
+    which is why they are read off the page rather than guessed.
+    """
+    m = re.search(r'/d/([\w-]{20,})', url) or re.search(r'[?&]id=([\w-]{20,})', url)
+    if not m:
+        raise OSError('no file id in the Drive link')
+    jar = http.cookiejar.CookieJar()
+    op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    op.addheaders = [('User-Agent', UA)]
+    base = 'https://drive.usercontent.google.com/download'
+    with op.open(f'{base}?id={m.group(1)}&export=download', timeout=300) as r:
+        if 'text/html' not in (r.headers.get('Content-Type') or ''):
+            return save(r, dest)
+        page = r.read(1 << 20)
+    form = {k.decode(): v.decode() for k, v in re.findall(rb'name="([^"]+)"\s+value="([^"]*)"', page)}
+    if 'confirm' not in form:
+        raise OSError('Drive asked for something other than a confirmation')
+    with op.open(f'{base}?{urllib.parse.urlencode(form)}', timeout=900) as r:
+        return save(r, dest)
+
+
+def save(r, dest):
     tmp = dest.with_suffix(dest.suffix + '.part')
-    with urllib.request.urlopen(req, timeout=900) as r, tmp.open('wb') as f:
+    with tmp.open('wb') as f:
         while chunk := r.read(1 << 20):
             f.write(chunk)
     if tmp.stat().st_size < MIN:
@@ -72,6 +96,14 @@ def fetch(url, dest):
         raise OSError(f'only {MIN} bytes or fewer came back')
     tmp.replace(dest)
     return dest.stat().st_size
+
+
+def fetch(url, dest):
+    if not urllib.parse.urlparse(url).netloc:
+        url = SITE + url
+    req = urllib.request.Request(url, headers={'User-Agent': UA})
+    with urllib.request.urlopen(req, timeout=900) as r:
+        return save(r, dest)
 
 
 def main():
@@ -90,14 +122,8 @@ def main():
         if dest.exists() and dest.stat().st_size >= MIN:
             kept += 1
             continue
-        # the vendor parks a few behind Google Drive's confirm page, which is not a
-        # download: those are listed at the end so they can be fetched by hand
-        if host.endswith('drive.google.com'):
-            report.append(f'GDRIVE {e.get("name")} {url}')
-            failed += 1
-            continue
         try:
-            n = fetch(url, dest)
+            n = gdrive(url, dest) if 'drive.google.com' in host else fetch(url, dest)
             done += 1
             print(f'[{i}/{len(want)}] {dest.name} {n >> 10} KiB', flush=True)
         except Exception as ex:

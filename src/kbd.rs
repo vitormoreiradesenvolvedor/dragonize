@@ -1337,12 +1337,72 @@ pub fn read_config(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
 ///
 /// The key table is not written. A keyboard whose keys have been changed is told so rather than
 /// having the lighting applied and the keys quietly dropped.
+/// The keys of a keyboard whose settings live in the blocks of `g5.rs`.
+///
+/// Read the layer the window holds, put the changed keys into it, write it back. Only the keys
+/// that differ are touched; the rest of the block, including the two entries of this product
+/// that nothing decodes, goes back as the keyboard gave it.
+///
+/// A key the registry holds in a shape whose block bytes cannot be known is refused by name
+/// rather than guessed at, because `g5::entry` folds several shapes onto one value and the fold
+/// cannot always be undone. The block being replaced is kept first, so `--kbd-undo` restores it.
+fn g5_write_keys(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io::Result<()> {
+    let was = crate::g5::read_keys(d)?;
+    if was.len() < crate::g5::MATRIX_BLOCK {
+        return Err(std::io::Error::other(format!(
+            "the keyboard answered {} bytes of the {} of its key table, so nothing was written",
+            was.len(),
+            crate::g5::MATRIX_BLOCK
+        )));
+    }
+    let mut now = was.clone();
+    for k in kb.keys {
+        let at = 4 * k.matrix as usize;
+        let (Some(&want), Some(&have)) =
+            (new.matrix.get(k.matrix as usize), current.matrix.get(k.matrix as usize))
+        else {
+            continue;
+        };
+        if want == have || want == u32::MAX || at + 4 > now.len() {
+            continue;
+        }
+        let Some(bytes) = crate::g5::unentry(want) else {
+            return Err(std::io::Error::other(format!(
+                "nothing was written: what this keyboard would have to hold for the key at \
+                 slot {} is not something this app can work out ({want:#010x}). Put that key \
+                 back as it was and the rest will apply",
+                k.matrix
+            )));
+        };
+        now[at..at + 4].copy_from_slice(&bytes);
+    }
+    if now == was {
+        return Ok(());
+    }
+    let keep = crate::g5::kept_keys(d.found.model);
+    if let Some(dir) = keep.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(&keep, &was).map_err(|e| {
+        std::io::Error::other(format!(
+            "the key table could not be kept at {}, so nothing was written: {e}",
+            keep.display()
+        ))
+    })?;
+    crate::g5::write_keys(d, &now)?;
+    let back = crate::g5::read_keys(d)?;
+    match back == now {
+        true => Ok(()),
+        false => Err(std::io::Error::other(format!(
+            "the keyboard holds keys other than what was written; the table it had is kept at {}",
+            keep.display()
+        ))),
+    }
+}
+
 fn g5_write(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io::Result<()> {
     if new.matrix != current.matrix {
-        return Err(std::io::Error::other(
-            "the keys of this keyboard are read but not written yet, so nothing was written. \
-             Put them back as they were and the lighting will apply on its own",
-        ));
+        g5_write_keys(d, kb, new, current)?;
     }
     if !new.light_read {
         return Err(std::io::Error::other(

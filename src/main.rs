@@ -397,6 +397,19 @@ fn main() {
                 std::process::exit(1);
             }
         };
+        // the keys too, when a write replaced them: undoing half of what was written would be
+        // worse than not offering it
+        let keys = g5::kept_keys(models[0]);
+        if let Ok(k) = std::fs::read(&keys) {
+            match g5::restore_keys(&d, &k) {
+                Ok(n) if n == 0 => println!("the key table already matches {}", keys.display()),
+                Ok(n) => println!("put back {n} keys from {}", keys.display()),
+                Err(e) => {
+                    eprintln!("the key table was not put back: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         match g5::restore(&d, &block) {
             Ok((was, back)) => {
                 let off: Vec<usize> = (0..block.len().min(back.len())).filter(|&i| block[i] != back[i]).collect();
