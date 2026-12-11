@@ -675,6 +675,44 @@ fn decode_std(b: [u8; 4]) -> Option<Func> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Every function this protocol can name, back as itself.
+    ///
+    /// A button whose bytes decode to something other than what was asked for is the worst
+    /// kind of fault here: the mouse obeys, and what it was told is wrong. The keys are swept
+    /// rather than sampled, because one bad row in a table is what sampling walks past, and
+    /// only usages `usage_key` names are offered, since the menu names a key to assign it.
+    #[test]
+    fn every_function_reads_back_as_the_one_that_was_written() {
+        let mut n = 0;
+        let mut trip = |f: Func, n: &mut i32| {
+            let Some(b) = encode_func(&f) else { return };
+            assert_eq!(decode_func(b), Some(f.clone()), "{f:?} wrote {b:?}");
+            *n += 1;
+        };
+        for u in 1..=0xffu8 {
+            let name = crate::device::usage_key(u);
+            if crate::device::key_usage(&name) != Some(u) {
+                continue;
+            }
+            trip(Func::Key(name.clone()), &mut n);
+            // combos take the same shape with the modifier mask filled in
+            for m in ["CTRL", "SHIFT", "ALT", "WIN", "CTRL+SHIFT", "CTRL+ALT"] {
+                trip(Func::Combo(format!("{m}+{name}")), &mut n);
+            }
+        }
+        for d in 1..=3u8 {
+            trip(Func::Dpi(d), &mut n);
+        }
+        for i in 1..=crate::du::MEDIA.len() as u8 {
+            trip(Func::Media(i), &mut n);
+        }
+        for f in [Func::Click, Func::Menu, Func::Middle, Func::Back, Func::Forward,
+                  Func::Disabled, Func::ScrollUp, Func::ScrollDown, Func::ProfileSwitch] {
+            trip(f, &mut n);
+        }
+        assert!(n >= 100, "only {n} functions round-tripped, a table must have shrunk");
+    }
     use super::*;
 
     #[test]
