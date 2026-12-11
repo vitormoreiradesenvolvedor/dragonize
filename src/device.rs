@@ -432,13 +432,19 @@ fn device_id(f: &Found) -> String {
     let compx = matches!(f.model.proto, models::Proto::Compx | models::Proto::CompxFeature);
     // these keyboards answer no name, or one too many models share it, but the key table they
     // hold is their layout's: CDevG5KB keeps it in a block of its own (g5.rs, issue #2)
-    let layout = f.model.kb.is_some_and(|k| k.hs.is_some()) || f.g5().is_some();
+    // Reading the key table only tells products apart when there is a key table. g5() asks
+    // the device's report descriptor, not the registry, and the fifteen CompxFeature mice
+    // answer it: ten of them share one of two usb ids, which is the very case that brings
+    // this function in, so an M914 or an M913 on --diagnose used to panic on the expect
+    // below rather than print a line.
+    let layout = f.model.kb.is_some_and(|k| k.hs.is_some() || f.g5().is_some());
     if !password && !compx && !layout {
         return "nothing it reports tells these apart".into();
     }
     let Ok(d) = Device::open(f) else { return "cannot be opened".into() };
     if layout {
-        let Ok(c) = crate::kbd::read_config(&d, f.model.kb.expect("keyboard")) else {
+        let Some(kb) = f.model.kb else { return "it reports no key table".into() };
+        let Ok(c) = crate::kbd::read_config(&d, kb) else {
             return "the key table could not be read".into();
         };
         let mut v: Vec<(usize, usize, &str)> = models::MODELS
