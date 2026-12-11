@@ -403,9 +403,38 @@ mod tests {
 
     const VID: u16 = 0x04d9; // Holtek
 
+    /// A K618RGB-PRO is offered as itself, not only as the keyboard it shares a password with.
+    ///
+    /// The vendor shipped a later revision of this keyboard that answers 03 00 00 00 00 6a and
+    /// has 118 keys, and that is the same password the K621RGB-PRO answers. The registry held
+    /// only an older K618 revision, which answers 03 00 00 00 00 9d, so a K618 bought today was
+    /// identified as a K621 and shown its 97 keys, leaving 21 of its own unreachable. Both
+    /// products now answer for that password and the dialog asks which one it is.
+    #[test]
+    fn a_keyboard_sharing_a_password_is_still_offered_as_itself() {
+        let both = identify_kbds(0x258a, 0x010c, [0x03, 0x00, 0x00, 0x00, 0x00, 0x6a]);
+        let keys = |k: &str| {
+            both.iter()
+                .find(|m| m.key == k)
+                .unwrap_or_else(|| panic!("{k} does not answer that password; got {:?}",
+                                          both.iter().map(|m| m.key).collect::<Vec<_>>()))
+                .kb
+                .expect("a keyboard")
+                .keys
+                .len()
+        };
+        assert_eq!(keys("k621rgb-pro"), 97);
+        assert_eq!(keys("k618rgb-pro-b"), 118);
+        // and the older revision keeps its own password to itself
+        let old = identify_kbds(0x258a, 0x010c, [0x03, 0x00, 0x00, 0x00, 0x00, 0x9d]);
+        assert_eq!(old.iter().map(|m| m.key).collect::<Vec<_>>(), ["k618rgb-pro"]);
+    }
+
     #[test]
     fn registry_matches_rdcfg() {
-        assert_eq!(MODELS.len(), 375); // + KUMARA K552-RGB-1, read off the keyboard (tools/re/fleet/gen_hidserv_live.py)
+        // + KUMARA K552-RGB-1, read off the keyboard (tools/re/fleet/gen_hidserv_live.py), and
+        // the seven keyboards of the vendor's current catalogue that this had never held
+        assert_eq!(MODELS.len(), 382);
         let cobra = identify(VID, 0xfc30, 0x0100).unwrap();
         assert_eq!(cobra.key, "m711");
         assert_eq!(cobra.slot_count(), 10);

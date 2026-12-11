@@ -361,13 +361,16 @@ def main():
     # is the whole reason the password exists: 258a:010c alone carries several keyboards, so
     # matching on the id picks whichever entry was generated first and then reports every one of
     # its differences as a fault. The id is only the tiebreaker.
+    # Every entry of a password, not the first. Two products can answer one password: the
+    # K618RGB-PRO and the K621RGB-PRO both answer 03 00 00 00 00 6a, and the app offers both
+    # and asks. Keeping only the first reported the other one's key count as a fault.
     by_psd, by_id = {}, {}
     for vid, pid, alts, name in mods:
         psd = arr(kbs[name], 'psd')
         for p in [pid, *alts]:
             by_id.setdefault((vid, p), name)
             if psd:
-                by_psd.setdefault((vid, p, tuple(psd)), name)
+                by_psd.setdefault((vid, p, tuple(psd)), []).append(name)
 
     inis = sorted(X.rglob('Dev/kb/KB.ini'))
     seen, bad, clean, absent = set(), 0, 0, []
@@ -381,7 +384,18 @@ def main():
         except (KeyError, ValueError):
             continue
         psd = psd_of(opt)
-        name = by_psd.get((vid, pid, tuple(psd))) if psd else None
+        cands = by_psd.get((vid, pid, tuple(psd)), []) if psd else []
+        # the package agrees with the registry when any one of the entries that answer its
+        # password agrees with it; the dialog offers them all
+        name, lines = None, None
+        for c in cands:
+            got = []
+            check(kbini, kbs[c], got.append)
+            if not got:
+                name, lines = c, []
+                break
+            if lines is None or len(got) < len(lines):
+                name, lines = c, got
         if name is None:
             name = by_id.get((vid, pid))
             if name is not None and psd and arr(kbs[name], 'psd') != psd:
@@ -396,8 +410,9 @@ def main():
         if (pkg, name) in seen:
             continue
         seen.add((pkg, name))
-        lines = []
-        check(kbini, kbs[name], lines.append)
+        if lines is None:
+            lines = []
+            check(kbini, kbs[name], lines.append)
         if lines:
             bad += 1
             print(f'\n{pkg}  {vid:04x}:{pid:04x}  {name}  {opt.get("Name", "")}')
