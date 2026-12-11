@@ -689,17 +689,14 @@ pub fn from_config(kb: &crate::kbd::Kbd, c: &crate::kbd::KbConfig, b: &mut [u8])
         true => kb.random,
         false => want.color,
     };
-    // brightness is never written as zero.
+    // the dimmest step is written like any other.
     //
-    // The first step of these products' own table is the raw value 0, and a mode at 0 is a dark
-    // keyboard. The window cannot tell that apart from a brightness it never had, since an
-    // unfilled config is index 0 too, and "off" is already reachable as a mode of its own
-    // (hw 0) rather than a brightness. So a zero leaves the keyboard's byte alone. The cost is
-    // that the dimmest step cannot be set from the window for now; the gain is that pressing
-    // apply cannot darken the keyboard.
-    if bright != 0 {
-        b[at] = bright;
-    }
+    // This used to leave the byte alone when the brightness worked out to zero, because the
+    // first step of these products' table is the raw value 0 and a mode at 0 is a dark
+    // keyboard, and the window could not tell a chosen zero from a config nobody had filled.
+    // That cost the dimmest step. `KbConfig::light_known` tells the two apart upstream now, so
+    // a zero arriving here was either chosen or read off the keyboard, and both are written.
+    b[at] = bright;
     b[at + 1] = speed << 4 | (colour & 0xf);
 }
 
@@ -834,6 +831,28 @@ mod tests {
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5a, 0xa5,
     ];
+
+    /// The dimmest step reaches the keyboard.
+    ///
+    /// It did not, for as long as a chosen zero could not be told from a config nobody had
+    /// filled. That is `light_known`'s job now, and this is the step that was lost.
+    #[test]
+    fn the_dimmest_step_is_written_like_any_other() {
+        let models = crate::models::identify_kbds(0x258a, 0x010c, [0x03, 0x00, 0x00, 0x00, 0x01, 0x20]);
+        let kb = models[0].kb.unwrap();
+        let mut c = crate::kbd::KbConfig::blank(kb);
+        let m = c.mode(kb);
+        c.set_light(kb, m, crate::kbd::Light { bright: 0, speed: 2, color: 1 });
+        // the keyboard's own block, not a zeroed one: the dimmest step of this product is the
+        // raw value 0, so a zeroed block would hold the expected answer before anything ran and
+        // the assertion would pass whether or not the write happened
+        let mut b = K686_LED;
+        let at = entry_of(&leds_of(kb), kb.leds[m].hw).expect("the mode has a pair in the block");
+        let before = b[at];
+        assert_ne!(before, kb.light[0], "this fixture cannot show the write");
+        from_config(kb, &c, &mut b);
+        assert_eq!(b[at], kb.light[0], "the dimmest step was dropped on the floor again");
+    }
 
     /// Every key this keyboard holds comes back as the bytes it holds it as.
     ///

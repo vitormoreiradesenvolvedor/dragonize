@@ -544,7 +544,13 @@ impl KbConfig {
     pub fn light(&self, kb: &Kbd, i: usize) -> Light {
         let (a, b) = (self.p(PAIRS + 2 * i), self.p(PAIRS + 2 * i + 1));
         let color = if a & 0xf == kb.random { COLORS as u8 } else { (a & 0xf).min(COLORS as u8 - 1) };
-        let find = |t: &[u8], v: u8| t.iter().position(|&x| x == v).unwrap_or(0) as u8;
+        // A raw value the product's table does not list has no place in it, and the place it
+        // does not have is reported as one past the end rather than as the first. The first is
+        // the dimmest step, so calling an unknown brightness 0 was telling the window the
+        // keyboard was at its dimmest, and `set_light` then wrote that back as fact. Every
+        // caller of these two is a read, a change to one field, and a write back, so a place
+        // past the end travels through untouched and reaches the keyboard as it left it.
+        let find = |t: &[u8], v: u8| t.iter().position(|&x| x == v).unwrap_or(t.len()) as u8;
         Light { color, speed: find(kb.speed, b >> 4), bright: find(kb.light, b & 0xf) }
     }
 
@@ -568,8 +574,12 @@ impl KbConfig {
         let a = self.p(PAIRS + 2 * i);
         let c = if l.color as usize >= COLORS { kb.random } else { l.color };
         self.set_p(PAIRS + 2 * i, (a & 0xf0) | (c & 0xf));
-        let s = kb.speed.get(l.speed as usize).copied().unwrap_or(0);
-        let b = kb.light.get(l.bright as usize).copied().unwrap_or(0);
+        // a place the table does not have leaves that field as it is, rather than writing the
+        // table's first entry: for brightness the first entry is 0 on these products, which is
+        // a dark keyboard, so the old `unwrap_or(0)` turned "no such step" into "off"
+        let had = self.p(PAIRS + 2 * i + 1);
+        let s = kb.speed.get(l.speed as usize).copied().unwrap_or(had >> 4);
+        let b = kb.light.get(l.bright as usize).copied().unwrap_or(had & 0xf);
         self.set_p(PAIRS + 2 * i + 1, s << 4 | (b & 0xf));
     }
 }
