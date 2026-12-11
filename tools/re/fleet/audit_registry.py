@@ -19,6 +19,13 @@ What is compared, for a keyboard package (Dev/kb/KB.ini):
         LedOpt<n>                   Kbd.leds       (count, and each one's hardware number)
   [KEY] K<i>                        Kbd.keys       (count, and each one's matrix slot)
 
+And for a mouse package (Cfg.ini, the Sinowealth OemDrv builds):
+
+  [OPT]   VID, PID, PID2            the Model's vid / pid / alt_pids
+  [DEV_n] CID, MID                  Model.bcd, which for these builds carries CID << 8 | MID
+          DPI / DPISET              every stage the vendor preloads is reachable on the slider
+          K<i>_1                    Model.buttons and Model.defaults (count, and each code)
+
 usage: audit_registry.py [SUBSTRING]        (a substring narrows it to matching packages)
 """
 import pathlib
@@ -160,6 +167,94 @@ def check(kbini, body, say):
             + (f', missing: {sorted(missing)}' if missing else ''))
 
 
+def group(body, pat, default=''):
+    m = re.search(pat, body)
+    return m.group(1) if m else default
+
+
+def btns(body):
+    """The text of a Model's `buttons:` field alone, brackets balanced."""
+    m = re.search(r'buttons: &\[', body)
+    if not m:
+        return ''
+    depth, j = 1, m.end()
+    while depth and j < len(body):
+        depth += {'[': 1, ']': -1}.get(body[j], 0)
+        j += 1
+    return body[m.end():j - 1]
+
+
+def mice(src):
+    """[(vid, pid, alts, bcd, dpi, buttons, defaults, key, proto)] of the entries with a sensor."""
+    out = []
+    for b in re.split(r'\n    Model \{ ', src)[1:]:
+        vid = re.search(r'vid: (0x[0-9a-f]+)', b)
+        pid = re.search(r', pid: (0x[0-9a-f]+)', b)
+        if not (vid and pid) or 'kb: Some' in b:
+            continue
+        bcd = re.search(r'bcd: \((\d+), (\d+)\)', b)
+        dpi = re.search(r'dpi: \((\d+), (\d+)\)', b)
+        alt = re.search(r'alt_pids: &\[([^\]]*)\]', b)
+        out.append(dict(
+            key=group(b, r'key: "([^"]+)"'),
+            vid=int(vid.group(1), 16), pid=int(pid.group(1), 16),
+            alts=[int(x, 16) for x in re.findall(r'0x[0-9a-f]+', alt.group(1) if alt else '')],
+            bcd=(int(bcd.group(1)), int(bcd.group(2))) if bcd else (0, 0),
+            dpi=(int(dpi.group(1)), int(dpi.group(2))) if dpi else (0, 0),
+            # only the buttons field: `wheel` holds two Btn of its own, and counting those
+            # made every mouse look like it had two buttons the vendor never declared
+            buttons=len(re.findall(r'Btn \{', btns(b))),
+            defaults=[int(x, 0) for x in re.findall(r'0x[0-9a-f]+', group(b, r'defaults: &\[([^\]]*)\]'))],
+            proto=group(b, r'proto: (\w+)')))
+    return out
+
+
+def check_mouse(cfgp, ms, say):
+    """A Sinowealth mouse package against the entries that carry its ids."""
+    c = ini(cfgp)
+    opt = c.get('OPT', {})
+    try:
+        vid, pid = int(opt['VID'], 0), int(opt['PID'], 0)
+    except (KeyError, ValueError):
+        return False
+    pids = {pid} | {int(opt[k], 0) for k in ('PID2', 'PIDBT') if k in opt and opt[k].strip()}
+    here = [m for m in ms if m['vid'] == vid and ({m['pid']} | set(m['alts'])) & pids]
+    if not here:
+        say(f'no entry for {vid:04x}:{"/".join(f"{p:04x}" for p in sorted(pids))}')
+        return True
+
+    devs = sorted((k, v) for k, v in c.items() if re.fullmatch(r'DEV_\d+', k))
+    if devs:
+        # the dongle of these builds is shared, so the CID / MID is what names one of them, and
+        # the registry carries the pair in bcd rather than a revision (identify() knows not to
+        # check a revision for this protocol)
+        want = {int(v.get('CID', '0'), 0) << 8 | int(v.get('MID', '0'), 0) for _, v in devs}
+        want.discard(0)
+        got = {m['bcd'][0] for m in here if m['proto'] == 'CompxFeature'} - {0}
+        if want and got and not (want & got):
+            say(f'CID/MID: the package declares {sorted(hex(x) for x in want)}, '
+                f'the registry holds {sorted(hex(x) for x in got)}')
+        for _, v in devs:
+            if (v.get('MID') or '').strip() and not any(
+                    m['bcd'][0] == int(v.get('CID', '0'), 0) << 8 | int(v.get('MID', '0'), 0)
+                    for m in here):
+                say(f'CID {v.get("CID")} MID {v.get("MID")} has no entry')
+
+    # every stage the vendor preloads should be somewhere the slider can reach
+    for _, v in devs or [('OPT', opt)]:
+        want = nums(v.get('DPISET') or v.get('DPI'))
+        lo, hi = min((m['dpi'] for m in here), key=lambda d: d[0], default=(0, 0))
+        if want and hi and len(want) > hi - lo:
+            say(f'dpi: {len(want)} stages preloaded, the slider spans {hi - lo}')
+
+    for _, v in devs or [('OPT', opt)]:
+        ks = [k for k in v if re.fullmatch(r'K\d+_1', k)]
+        got = max((m['buttons'] for m in here), default=0)
+        if ks and got and len(ks) != got:
+            say(f'buttons: {len(ks)} declared, {got} in the registry')
+    return True
+
+
 def main():
     only = sys.argv[1].lower() if len(sys.argv) > 1 else None
     src = (ROOT / 'src/models_data.rs').read_text()
@@ -208,6 +303,25 @@ def main():
         if lines:
             bad += 1
             print(f'\n{pkg}  {vid:04x}:{pid:04x}  {name}  {opt.get("Name", "")}')
+            for l in lines:
+                print('   ', l)
+        else:
+            clean += 1
+
+    ms = mice(src)
+    for cfgp in sorted(X.rglob('Cfg.ini')):
+        pkg = cfgp.relative_to(X).parts[0]
+        if only and only not in str(cfgp).lower():
+            continue
+        if (pkg, 'mouse') in seen:
+            continue
+        lines = []
+        if not check_mouse(cfgp, ms, lines.append):
+            continue
+        seen.add((pkg, 'mouse'))
+        if lines:
+            bad += 1
+            print(f'\n{pkg}  {cfgp.relative_to(X)}')
             for l in lines:
                 print('   ', l)
         else:
