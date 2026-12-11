@@ -550,6 +550,26 @@ mod tests {
         }
     }
 
+    /// A mouse that answers the keyboard protocol's report must not be asked for a key table.
+    ///
+    /// `Found::g5` asks the device's report descriptor rather than the registry, and all
+    /// fifteen CompxFeature products are mice with no `kb`. Ten of them share one of two usb
+    /// ids, and a shared id is exactly what makes --diagnose ask the device to tell itself
+    /// apart, so that path had an `expect("keyboard")` waiting on real hardware.
+    #[test]
+    fn the_g5_mice_have_no_key_table_to_be_asked_for() {
+        let g5: Vec<&Model> = MODELS.iter().filter(|m| matches!(m.proto, Proto::CompxFeature) && m.kb.is_none()).collect();
+        assert_eq!(g5.len(), 15, "the CompxFeature mice moved; the diagnose path assumes they have no kb");
+        // and they really do collide, which is what makes the path reachable
+        let mut shared = 0;
+        for m in &g5 {
+            if MODELS.iter().filter(|o| o.vid == m.vid && o.pid == m.pid).count() > 1 {
+                shared += 1;
+            }
+        }
+        assert!(shared >= 10, "only {shared} share an id; the diagnose path may have changed");
+    }
+
     #[test]
     fn registry_matches_rdcfg() {
         // + KUMARA K552-RGB-1, read off the keyboard (tools/re/fleet/gen_hidserv_live.py), and
