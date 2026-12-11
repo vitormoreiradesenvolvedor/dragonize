@@ -94,9 +94,15 @@ pub fn parse(rd: &[u8]) -> Desc {
                     0x90 => Kind::Out,
                     _ => Kind::Feat,
                 };
+                // Report Size and Report Count come straight off the descriptor, so their
+                // product is the device's word, not ours. A descriptor that states a wild
+                // pair overflows: a panic in a debug build, and silently the wrong bit
+                // count in release, which is worse. Saturating gives a report that is
+                // merely too long, and every caller treats that as a report it cannot use.
+                let w = size.saturating_mul(count);
                 match bits.iter_mut().find(|e| e.0 == id && e.1 == kind) {
-                    Some(e) => e.2 += size * count,
-                    None => bits.push((id, kind, size * count)),
+                    Some(e) => e.2 = e.2.saturating_add(w),
+                    None => bits.push((id, kind, w)),
                 }
                 usage = 0;
             }
@@ -220,5 +226,55 @@ mod tests {
         let d = parse(&rd);
         assert_eq!(d.len_of(4, Kind::Feat), Some(5));
         assert_eq!(d.len_of(9, Kind::Feat), Some(3));
+    }
+}
+
+#[cfg(test)]
+mod fuzz {
+    /// A keyboard or mouse that answers something unexpected must not take the app down.
+    ///
+    /// Issue #2 is the reason this exists: a keyboard answered a block that was not the one
+    /// asked for. A parser that indexes past the end of a short answer, or unwraps a None
+    /// from a malformed one, panics, and a panic here is the whole window gone while the
+    /// user is only trying to read their keyboard. Every parser that takes a slice has to
+    /// survive whatever arrives.
+    ///
+    /// Not random: a fixed xorshift, so a failure is reproducible from the seed in the
+    /// message rather than appearing once in someone else's run.
+    #[test]
+    fn no_parser_panics_on_whatever_the_device_answers() {
+        let mut s = 0x2545f491_4f6cdd1du64;
+        let mut next = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        for round in 0..20000 {
+            // lengths around the block sizes these parsers are given, and the edges
+            let n = match round % 8 {
+                0 => 0,
+                1 => 1,
+                2 => 0x11,
+                3 => 0x200,
+                4 => 0x900,
+                5 => 0x1ff,
+                6 => 3,
+                _ => (next() % 0x400) as usize,
+            };
+            let b: Vec<u8> = (0..n).map(|_| (next() >> 24) as u8).collect();
+            // the parsers that are handed a block the device sent, whose length is the
+            // device's word and not ours. The fixed-size ones (pxi's rows, the [u8; 4]
+            // decoders) cannot be short: get_feature always returns the size it asked for.
+            let _ = super::parse(&b);
+            let _ = crate::g5::matrix(&b);
+            let _ = crate::g5::macros(&b);
+            let _ = crate::g5::game(&b, [0, 1, 2]);
+            let _ = crate::g5::light(&b, &[]);
+            let _ = crate::device::decode_macro(&b);
+            if b.len() >= 4 {
+                let _ = crate::g5::entry(&b[..4]);
+            }
+        }
     }
 }
