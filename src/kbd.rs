@@ -1911,7 +1911,7 @@ mod tests {
         ];
         for (name, enc, dec, combos) in pairs {
             let mut n = 0;
-            let mut trip = |f: KFunc, n: &mut i32| {
+            let trip = |f: KFunc, n: &mut i32| {
                 let c = enc(&f);
                 // u32::MAX is the encoders' "this product cannot do that"
                 if c == u32::MAX {
