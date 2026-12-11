@@ -283,7 +283,7 @@ def main():
                 m = re.search(r'K\d[\w-]*', pkg)
                 e['name'] = m.group(0) if m else pkg
             e['package'] = pkg
-            sig = (e['name'], e['vid'], e['pid'])
+            sig = (e['name'], e['vid'], e['pid'], tuple(sorted(k['matrix'] for k in e['keys'])))
             if sig in seen:
                 continue
             seen.add(sig)
