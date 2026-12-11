@@ -134,6 +134,67 @@ pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> s
 mod tests {
     use super::*;
 
+    use crate::device::DeviceProfile;
+
+    fn prof(buttons: Vec<[u8; 4]>) -> DeviceProfile {
+        DeviceProfile { stage: 0, stages: [[0; 5]; 5], polling_ms: 1, buttons, led: [0; 7], image: Vec::new() }
+    }
+
+    /// Every function this protocol can name survives being written and read back.
+    ///
+    /// A button whose bytes decode to something other than what was asked for is the worst
+    /// kind of fault here: the mouse does as it was told, and what it was told is wrong.
+    /// This protocol has more ways to be wrong than most, because a key reaches the wire
+    /// through two shapes, `[2, mods, 0, 0]` for a lone modifier and `[2, 0, usage, 0]` for
+    /// everything else, and a consumer key through a third.
+    #[test]
+    fn every_function_reads_back_as_the_one_that_was_written() {
+        let mut n = 0;
+        for (f, _) in MOUSE.iter() {
+            let b = encode_func(f).unwrap_or_else(|| panic!("{f:?} does not encode"));
+            assert_eq!(decode_func(b).as_ref(), Some(f), "{f:?} wrote {b:?}");
+            n += 1;
+        }
+        for d in 1..=3u8 {
+            assert_eq!(decode_func(encode_func(&Func::Dpi(d)).unwrap()), Some(Func::Dpi(d)));
+            n += 1;
+        }
+        for i in 1..=crate::du::MEDIA.len() as u8 {
+            if let Some(b) = encode_func(&Func::Media(i)) {
+                assert_eq!(decode_func(b), Some(Func::Media(i)), "media {i} wrote {b:?}");
+                n += 1;
+            }
+        }
+        // the four lone modifiers, which take the other of the two key shapes
+        for u in 0xe0..=0xe3u8 {
+            let f = Func::Key(crate::device::usage_key(u));
+            let b = encode_func(&f).unwrap_or_else(|| panic!("{f:?} does not encode"));
+            assert_eq!(b[0], 2, "{f:?} did not take the key shape");
+            assert_eq!(decode_func(b), Some(f.clone()), "{f:?} wrote {b:?}");
+            n += 1;
+        }
+        // and an ordinary key, which must not collide with the modifier shape
+        let a = Func::Key(crate::device::usage_key(0x04));
+        assert_eq!(decode_func(encode_func(&a).unwrap()), Some(a));
+        assert_eq!(encode_func(&Func::Disabled), Some([0, 0, 0, 0]));
+        assert!(n >= 20, "only {n} functions round-tripped, a table must have shrunk");
+    }
+
+    /// Nothing changed, nothing sent but the mode. This protocol always states the mode, so
+    /// the floor is one packet rather than none; anything above that is a button being
+    /// rewritten for no reason, on a mouse whose flash has a finite life.
+    #[test]
+    fn an_unchanged_profile_sends_only_the_mode() {
+        let m = crate::models::MODELS.iter().find(|m| matches!(m.proto, crate::models::Proto::Libdc)).unwrap();
+        let p = prof(m.defaults.iter().map(|&c| c.to_le_bytes()).collect());
+        assert_eq!(packets(m, 0, &p, &p), vec![prop(MODE, &[0])]);
+        let mut q = p.clone();
+        q.buttons[0] = encode_func(&Func::Disabled).unwrap();
+        let out = packets(m, 0, &q, &p);
+        assert_eq!(out.len(), 2, "a changed button sent {} packets", out.len());
+        assert_eq!(out[1], prop(BUTTON + m.slot(0).off, &[0, 0, 0, 0, 0, 1, 0, 0]));
+    }
+
     #[test]
     fn packets_follow_the_driver() {
         assert_eq!(encode_func(&Func::Forward), Some([1, 0x10, 0, 0]));
