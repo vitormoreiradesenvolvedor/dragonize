@@ -488,12 +488,21 @@ fn main() {
                 None => {
                     // a wireless-only mouse whose dongle answers another protocol was told it
                     // was on a cable, which it has none of (issue #9)
+                    // for a Sinowealth mouse of the DEV_n builds this is not a guess: its
+                    // package carries no dongle id of its own and its driver speaks the
+                    // ordinary protocol straight through the dongle, so there is nothing for
+                    // this flag to read and nothing wrong (issue #9, whose reporter was told
+                    // his cableless mouse was on a cable)
+                    let known = d.found.model.proto == models::Proto::CompxFeature;
                     eprintln!(
-                        "{} does not answer the 2.4 GHz dongle protocol on {} (no 0xff02 interface \
-                         carrying twenty-byte reports). On a cable that is expected; on a dongle it \
-                         means this one speaks something else, and --device-dump is the flag to try.",
+                        "{} does not answer the 2.4 GHz dongle protocol on {} (no 0xff02 \
+                         interface carrying twenty-byte reports).{}",
                         d.found.model.name,
-                        d.path.display()
+                        d.path.display(),
+                        match known {
+                            true => " That is how this product is built: its own Windows package                                      has no separate id for the dongle and drives the mouse                                      through it with the same protocol as a cable, so this flag                                      has nothing to read whichever way it is connected. Use                                      --device-dump, or --report for everything at once.",
+                            false => " On a cable that is expected; on a dongle it means this one                                       speaks something else, and --device-dump is the flag to try.",
+                        }
                     );
                     std::process::exit(1);
                 }

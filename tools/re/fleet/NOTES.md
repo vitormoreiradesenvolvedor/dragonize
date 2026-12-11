@@ -1,14 +1,23 @@
 # Redragon software fleet (2026-11-05)
 
-Source: `~/Downloads/Regradon_Softwares/{Mouses,Teclados,Combos_Teclado_Mouse}` (494 downloads,
-`INDICE.csv` = file -> retail products -> official URL).
+Source: the vendor, via `fetch_all.py`, which walks the download list and saves every package
+with a `driverUrl` into `~/.cache/redragon-all/dl/`. It is idempotent, so it can be re-run after
+a failure or after Redragon adds products, and it takes a substring to fetch one product:
+`fetch_all.py M656`. As of 2026-12-10 the list holds 938 entries, 649 with a package: 622 served
+by the site, 22 parked behind Google Drive's confirm page (listed in `fetch-report.txt`, by hand)
+and 5 on subdomains.
 
-Re-downloading one package: `https://www.redragonzone.com/download/list?page=1&categoryId=&keyword=M916`
+This replaces the old `~/Downloads/Regradon_Softwares` (494 downloads, `INDICE.csv`), which was
+deleted; for a while that made `src/models_data.rs` a generated file that could not be
+regenerated, because nothing in the tree knew how to fetch its input again.
+
+Re-downloading one package by hand: `https://www.redragonzone.com/download/list?page=1&categoryId=&keyword=M916`
 (the JSON behind software.html; `data.list[].driverUrl` is a `/fs/show/<id>.{exe,zip,rar}` path,
 `data.pageCount` pages). Unpacking: Inno `innoextract -s`, NSIS niuniu `7z x` then `7z x app.7z`
 (e.g. the duilib M916-LIT), Advanced Installer / InstallShield as below.
 
 Work dir (outside repo, regenerable): `~/.cache/redragon-all/`
+- `list.json` the download index, `dl/` the packages (`fetch_all.py`)
 - `x/<cat>/<pkg>/` unpacked (`extract_all.py`; Inno 6.3 via innoextract master,
   6.4 via dscho's fork `tools/inno-dscho`, both built in `tools/`); `fix_inno63.py` = 2nd pass
 - `fp.json` (`fingerprint.py`), `inventory.tsv` (`classify.py`: pkg, family, main exe, usb ids)
