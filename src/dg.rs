@@ -77,6 +77,9 @@ pub enum Cmd {
     OnBoard = 0x0a,
     /// the six bytes the registry names the product by
     Psd = 5,
+    /// the screen of the products that have one; `CDev3632::SetScreenParam` sends it over the
+    /// dongle with this number, the same one the cable class uses
+    ScreenParam = 0x0b,
 }
 
 impl Cmd {
@@ -280,15 +283,20 @@ pub fn dump(d: &Device, kind: Dongle) -> String {
         // happened to assume: saying "named by that password" of a default was a plain untruth
         let _ = writeln!(o, "products sharing that password: {}", kin.iter().map(|m| m.name).collect::<Vec<_>>().join(", "));
     }
-    for (c, arg, n) in [
-        (Cmd::Cfg, 0, 0x80),
-        (Cmd::OnBoard, 0, 1),
-        (Cmd::Game, 0, 0x40),
-        (Cmd::RgbTab, 0, 0x40),
-        (Cmd::Macro, 0, 0x40),
-        (Cmd::Matrix, 0, 0x80),
-        (Cmd::Matrix, 1, 0x80),
-    ] {
+    // Every command the driver's own dongle class sends, with the sizes the products declare
+    // rather than the ones that fitted in one packet. `CDev3632::AccessData` is called with 1,
+    // 2, 3, 4, 9, 10 and 0x0b and nothing else, so this list is now that whole set.
+    //
+    // As on the cable, ask for the largest any product declares and keep what comes back: a
+    // short answer is a fact about the keyboard, while asking too little cannot be seen in the
+    // output at all, because what comes back still looks like a whole block.
+    let mut reads = vec![(Cmd::Cfg, 0u8, 0x80usize), (Cmd::OnBoard, 0, 1)];
+    reads.extend((0..3).map(|i| (Cmd::Game, i, 0x200)));
+    reads.extend((0..3).map(|i| (Cmd::RgbTab, i, 0x200)));
+    reads.extend((0..4).map(|i| (Cmd::Macro, i, 0x900)));
+    reads.push((Cmd::ScreenParam, 0, 0x20));
+    reads.extend((0..4).map(|i| (Cmd::Matrix, i, 0x200)));
+    for (c, arg, n) in reads {
         let _ = match read_block(d, kind, c, arg, n) {
             Ok(b) => {
                 let r = writeln!(o, "{c:?}[{arg}] {n} bytes: {}", hex(&b));
@@ -308,6 +316,32 @@ pub fn dump(d: &Device, kind: Dongle) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The command set is the driver's, not a subset of it.
+    ///
+    /// `CDev3632::AccessData` of the Windows driver (`OemDrv.exe` build de7646c7, FUN_00485440)
+    /// is called with 1, 2, 3, 4, 9, 10 and 0x0b and with nothing else. ScreenParam, the 0x0b,
+    /// was missing here for a while, which is the kind of gap that leaves a whole block of a
+    /// product unreachable without anything looking wrong.
+    #[test]
+    fn the_dongle_speaks_every_command_the_driver_does() {
+        let mine: std::collections::BTreeSet<u8> = [
+            Cmd::Matrix,
+            Cmd::Game,
+            Cmd::Macro,
+            Cmd::Cfg,
+            Cmd::RgbTab,
+            Cmd::OnBoard,
+            Cmd::ScreenParam,
+        ]
+        .iter()
+        .map(|c| *c as u8)
+        .collect();
+        let driver: std::collections::BTreeSet<u8> = [1, 2, 3, 4, 9, 10, 0x0b].into_iter().collect();
+        assert_eq!(mine, driver);
+        // and Psd, which the driver only ever reads, stays out of the write set
+        assert!(!driver.contains(&(Cmd::Psd as u8)));
+    }
 
     /// The combo dongle numbers its commands by which of its two devices they are for.
     ///
