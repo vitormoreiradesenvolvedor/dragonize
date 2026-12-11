@@ -4,6 +4,10 @@
 # has none either, so these are the checks that can speak for the 391 products nobody here
 # can plug in. --screenshot draws into its own software canvas rather than a window, so the
 # sweep runs headless; the system libraries below are only needed to link the binary.
+#
+# The sweep is one job per scene. All four scenes in one job took 35 minutes on one runner
+# and was still going at 58 on the next, which is a check that fails for being slow rather
+# than for being wrong. One scene is 391 draws, and the four run at the same time.
 name: check
 on:
   push:
@@ -13,7 +17,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -26,7 +30,25 @@ jobs:
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxkbcommon-x11-dev libssl-dev
       - run: cargo test --locked
-      - name: Every product draws
+
+  draw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scene: [main, light, info, dpi]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: System libraries eframe links against
         run: |
-          cargo build --locked
-          BIN=target/debug/dragonize ./tools/render_all.sh main light info dpi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-x11-dev libssl-dev
+      - run: cargo build --locked
+      - name: Every product draws ${{ matrix.scene }}
+        run: BIN=target/debug/dragonize ./tools/render_all.sh ${{ matrix.scene }}
