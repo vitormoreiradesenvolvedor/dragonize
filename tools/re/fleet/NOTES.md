@@ -815,14 +815,58 @@ The editor holds actions as a count at `+0x58` and an array at `+0x5c`, **12 byt
 `code < 0xf5` is a key and `>= 0xf5` is not (only then is `param` read); `flags & 1` marks
 the variant that takes `delay + 3`. The delays accumulate, so each item's `delay` is relative.
 
+### The macro action on the wire -- decoded
+
+`FUN_0048be50` is the serializer, one macro at a time, and it writes a record as
+
+    u8 name_len (bytes, the name capped at 0x1e wide chars) | name UTF-16 | action * 4 bytes
+
+Each action is **4 bytes**:
+
+    byte 0 = kind << 4 | (delay >> 16) & 0xf,  plus 0x80 when flags == 0 and kind is 1
+    byte 1 = (delay >> 8) & 0xff
+    byte 2 = delay & 0xff
+    byte 3 = the HID usage
+
+`delay` is clamped to `0xfffff`, so it is 20 bits held big-endian across the low nibble of
+byte 0 and then bytes 1 and 2. `kind` is 1 for an ordinary key, 3 and 4 for the editor codes
+0xf8 and 0xf9, and 5 for the branch that negates its parameter; the `0x80` bit is only ever
+set for kind 1. Codes 0xf3 and 0xf4 become byte 3 = 0x10 and 0x8 on the device that supports
+them. An action whose usage cannot be resolved is dropped with
+`StMacro_To_HdMacro: get wrong hid` rather than written.
+
+That makes a directory entry's `size` exactly `1 + name_len + 4 * actions`, which is what its
+logger means by "include name size".
+
+### The VK to HID table -- extracted
+
+Byte 3 comes from a `switch` for the modifiers (VK 0x10/0xa0 -> 0xe1 and so on) and otherwise
+from a table of 0x70 pairs at `DAT_00605fd0`, stored `[hid, vk]` and read with stride 2. All
+112 are filled. Reading it needs no Ghidra, only a PE section walk, and it checks out against
+the obvious entries: hid 0x29 with VK 27 (Escape), hid 0x3a with VK 112 (F1), hid 0x64 with
+VK 0xe2.
+
+### How a key is bound to a macro -- decoded
+
+In the editor's own array a key whose byte 3 is 5 is a macro binding. On the way out the
+writer clears that byte and ORs the macro's buffer id in, less one:
+
+    matrix[idx * 4 + 3] = 0
+    matrix[idx * 4] |= (buffer_id - 1) << 24
+
+Buffer ids are handed out from 1 as macros are met, and running past `MacroBufferSize` logs
+`!!!!Macro buffer too small` and stops rather than overwriting. The writer also refuses to
+send unless the sizes it recorded add up to the data it collected, which is a useful check to
+copy rather than invent.
+
 ### Still not decoded, and not guessed at
 
-- **the on-wire bytes of an action.** The 12-byte struct above is the editor's, not the
-  block's. Writing the serializer from the struct alone would be a guess, and a wrong macro
-  byte is written into a keyboard's flash.
-- **the Game block's contents.** Its transport is confirmed (`FUN_0048aeb0`, command 6, delay
-  0x14, index in `arg`) but nothing references that function directly: it is reached through
-  vtable slot 0x68, so `callers:` finds nothing and the builder has to be found another way.
+**The Game block's contents.** Its transport is confirmed (`FUN_0048aeb0`, command 6, delay
+0x14, index in `arg`) and its vtable slot is now located: the function sits at `0x60ebe4`,
+which makes the vtable base `0x60eb7c` with `GetGame` (`0x48af10`) in the next slot. Nothing
+references the builder directly, `str:GameRGBIndex` reaches only the KB.ini parser, and
+`str:SetGame failed` reaches only the three transports. Finding it needs indirect-call
+analysis from that vtable, which is where the next attempt should start.
 
 ### ScreenParam -- what it is for
 
