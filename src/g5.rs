@@ -42,6 +42,10 @@ const HEAD: usize = 8;
 
 /// The blocks of the class, by the command that writes one. A read is the write plus 0x80.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// Confirmed against the driver of the keyboard in issue #2 (`OemDrv.exe` build de7646c7), whose
+/// senders each call its AccessData with the number below and a 20 ms settle: `SetLedRgbTab` with
+/// 10, `SetMacro` with 5, `SetGame` with 6 and the block's index as the argument,
+/// `SetScreenParam` with 0x0b. Reading is the same number past 0x80.
 pub enum Cmd {
     /// key matrix of one layer, the argument being the layer
     Matrix = 3,
@@ -202,6 +206,31 @@ pub fn psd(d: &Device) -> Option<[u8; 6]> {
 ///
 /// Anything else, which is the kinds 7 and 8 that only the Fn layer uses, is left as it is and
 /// reads back as `KFunc::Raw`, since nothing here knows what it means yet.
+/// The four bytes a keyboard holds for a key the registry holds as `v`, when they can be known.
+///
+/// `entry` is deliberately lossy: it folds a modifier held as a bit in byte 1 onto the usage
+/// 0xe0 + its position, and a media key held as kind 2 onto kind 4, so that both come out as the
+/// registry writes them. Folding cannot be undone in general, and a block entry whose kind is
+/// itself 4 or 6 would come back through here as the wrong shape.
+///
+/// So this answers only where the block's own bytes can be reproduced, and `None` otherwise. A
+/// key whose bytes cannot be reproduced is not written: the alternative is writing a guess into
+/// a keyboard, and the one block of these that is understood was understood by checking it
+/// against the keyboards of two reporters.
+pub fn unentry(v: u32) -> Option<[u8; 4]> {
+    let [a, b, c, d] = v.to_le_bytes();
+    Some(match (a, b, c, d) {
+        (0, 0, 0, 0) => [0, 0, 0, 0],
+        // the bare `KFunc::Fn`
+        (0x20, 0, 0, 0) => [0x0d, 0, 0, 0],
+        (6, 0, 0, u) if (0xe0..=0xe7).contains(&u) => [0, 1 << (u - 0xe0), 0, 0],
+        (0, 0, m, u) => [0, m, 0, u],
+        (4, 0, 0, u) => [2, 0, 0, u],
+        (k, m, x, u) if !matches!(k, 0 | 2 | 4 | 6 | 0x0d | 0x20) => [k, m, x, u],
+        _ => return None,
+    })
+}
+
 pub fn entry(e: &[u8]) -> u32 {
     let [kind, mods, x, usage] = [e[0], e[1], e[2], e[3]];
     match (kind, mods, usage) {
@@ -390,6 +419,30 @@ pub fn psd_any(d: &Device) -> Option<[u8; 6]> {
     }
 }
 
+/// The key table, however this keyboard is attached. One layer, the one the window holds.
+pub const MATRIX_BLOCK: usize = 0x200;
+
+pub fn read_keys(d: &Device) -> std::io::Result<Vec<u8>> {
+    match (d.found.dongle(), of(&d.found)) {
+        (Some(k), _) => crate::dg::read_block(d, k, crate::dg::Cmd::Matrix, 0, MATRIX_BLOCK),
+        (None, Some(id)) => read_block(d, id, Cmd::Matrix, 0, MATRIX_BLOCK),
+        _ => Err(std::io::Error::other("this device has no interface of this protocol")),
+    }
+}
+
+pub fn write_keys(d: &Device, b: &[u8]) -> std::io::Result<()> {
+    match (d.found.dongle(), of(&d.found)) {
+        (Some(k), _) => crate::dg::write_block(d, k, crate::dg::Cmd::Matrix, 0, b),
+        (None, Some(id)) => write_block(d, id, Cmd::Matrix, 0, b),
+        _ => Err(std::io::Error::other("this device has no interface of this protocol")),
+    }
+}
+
+/// Where the key table a write is about to replace is kept, beside the lighting's.
+pub fn kept_keys(model: &crate::models::Model) -> std::path::PathBuf {
+    crate::model::config_dir().join(format!("{}-keys-before.bin", model.key))
+}
+
 /// The configuration block, however this keyboard is attached.
 ///
 /// On the cable it is the Led block of this module; on the 2.4 GHz dongle it is the Cfg block
@@ -408,6 +461,29 @@ pub fn write_cfg(d: &Device, b: &[u8]) -> std::io::Result<()> {
         (Some(k), _) => crate::dg::write_block(d, k, crate::dg::Cmd::Cfg, 0, b),
         (None, Some(id)) => write_block(d, id, Cmd::Led, 0, b),
         _ => Err(std::io::Error::other("this device has no interface of this protocol")),
+    }
+}
+
+/// Put a kept key table back exactly as it was, and say how many entries moved.
+pub fn restore_keys(d: &Device, block: &[u8]) -> std::io::Result<usize> {
+    if block.len() != MATRIX_BLOCK {
+        return Err(std::io::Error::other(format!(
+            "a kept key table is {MATRIX_BLOCK} bytes, and this one is {}",
+            block.len()
+        )));
+    }
+    let was = read_keys(d)?;
+    let moved = was.chunks(4).zip(block.chunks(4)).filter(|(a, b)| a != b).count();
+    if moved == 0 {
+        return Ok(0);
+    }
+    write_keys(d, block)?;
+    let back = read_keys(d)?;
+    match back == block {
+        true => Ok(moved),
+        false => Err(std::io::Error::other(
+            "the keyboard holds a key table other than the one put back".to_string(),
+        )),
     }
 }
 
@@ -678,15 +754,22 @@ pub fn dump(d: &Device) -> String {
             let _ = writeln!(o, "password: no answer");
         }
     }
-    for (c, arg, n) in [
-        (Cmd::Led, 0, 0x80),
-        (Cmd::RgbTab, 0, 0x40),
-        (Cmd::ScreenParam, 0, 0x20),
-        (Cmd::Game, 0, 0x40),
-        (Cmd::Macro, 0, 0x100),
-        (Cmd::Matrix, 0, 0x200),
-        (Cmd::Matrix, 1, 0x200),
-    ] {
+    // The sizes and the number of indices are the product's own, declared in its KB.ini:
+    // LayerNum layers of keys (4 on the K686), MacroBufferSize bytes of macro (1024 there, where
+    // this used to ask for 256), RGBIndex and GameRGBIndex colour tables (three each). The
+    // driver pads its colour table to 0x200 and ends it 5a a5, so that is what is asked for.
+    //
+    // Rather than carry each number per product, ask for the largest any of them declares and
+    // keep what comes back: a keyboard that holds less answers less, and a short answer is a
+    // fact about the keyboard worth printing. Asking too little is the one mistake that cannot
+    // be seen in the output, because what comes back still looks like a whole block.
+    let mut reads = vec![(Cmd::Led, 0u8, 0x80usize)];
+    reads.extend((0..3).map(|i| (Cmd::RgbTab, i, 0x200)));
+    reads.push((Cmd::ScreenParam, 0, 0x20));
+    reads.extend((0..3).map(|i| (Cmd::Game, i, 0x200)));
+    reads.push((Cmd::Macro, 0, 0x400));
+    reads.extend((0..4).map(|i| (Cmd::Matrix, i, MATRIX_BLOCK)));
+    for (c, arg, n) in reads {
         let _ = match read_seen(d, id, c as u8 | 0x80, arg, n) {
             Ok((b, heads)) => {
                 // whether each answer was the one this request asked for, which is what says a
@@ -714,6 +797,86 @@ pub fn dump(d: &Device) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Matrix block of the keyboard in issue #2, as it answered it: 128 keys of
+    /// four bytes, ending 5a a5.
+    const K686_MATRIX: [u8; 0x200] = [
+        0x00, 0x00, 0x00, 0x29, 0x00, 0x00, 0x00, 0x35, 0x00, 0x00, 0x00, 0x2b, 0x00, 0x00, 0x00, 0x39,
+        0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3a, 0x00, 0x00, 0x00, 0x1e,
+        0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x1d, 0x00, 0x08, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x3b, 0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00, 0x1a, 0x00, 0x00, 0x00, 0x16,
+        0x00, 0x00, 0x00, 0x1b, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x00, 0x00, 0x20,
+        0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x91,
+        0x00, 0x00, 0x00, 0x3d, 0x00, 0x00, 0x00, 0x21, 0x00, 0x00, 0x00, 0x15, 0x00, 0x00, 0x00, 0x09,
+        0x00, 0x00, 0x00, 0x19, 0x00, 0x00, 0x00, 0x8b, 0x00, 0x00, 0x00, 0x3e, 0x00, 0x00, 0x00, 0x22,
+        0x00, 0x00, 0x00, 0x17, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x2c,
+        0x00, 0x00, 0x00, 0x3f, 0x00, 0x00, 0x00, 0x23, 0x00, 0x00, 0x00, 0x1c, 0x00, 0x00, 0x00, 0x0b,
+        0x00, 0x00, 0x00, 0x11, 0x00, 0x00, 0x00, 0x8a, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x24,
+        0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0x0d, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x90,
+        0x00, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00, 0x25, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x0e,
+        0x00, 0x00, 0x00, 0x36, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00, 0x26,
+        0x00, 0x00, 0x00, 0x12, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x37, 0x0d, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x43, 0x00, 0x00, 0x00, 0x27, 0x00, 0x00, 0x00, 0x13, 0x00, 0x00, 0x00, 0x33,
+        0x00, 0x00, 0x00, 0x38, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x44, 0x00, 0x00, 0x00, 0x2d,
+        0x00, 0x00, 0x00, 0x2f, 0x00, 0x00, 0x00, 0x34, 0x00, 0x00, 0x00, 0x87, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x45, 0x00, 0x00, 0x00, 0x2e, 0x00, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00, 0x31,
+        0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4c, 0x00, 0x00, 0x00, 0x2a,
+        0x00, 0x00, 0x00, 0x31, 0x00, 0x00, 0x00, 0x28, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x50,
+        0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x52, 0x00, 0x00, 0x00, 0x51, 0x00, 0x00, 0x00, 0x49, 0x00, 0x00, 0x00, 0x53,
+        0x00, 0x00, 0x00, 0x5f, 0x00, 0x00, 0x00, 0x5c, 0x00, 0x00, 0x00, 0x59, 0x00, 0x00, 0x00, 0x4f,
+        0x00, 0x00, 0x00, 0x4b, 0x00, 0x00, 0x00, 0x54, 0x00, 0x00, 0x00, 0x60, 0x00, 0x00, 0x00, 0x5d,
+        0x00, 0x00, 0x00, 0x5a, 0x00, 0x00, 0x00, 0x62, 0x00, 0x00, 0x00, 0x4e, 0x00, 0x00, 0x00, 0x55,
+        0x00, 0x00, 0x00, 0x61, 0x00, 0x00, 0x00, 0x5e, 0x00, 0x00, 0x00, 0x5b, 0x00, 0x00, 0x00, 0x63,
+        0x02, 0x00, 0x00, 0xe2, 0x00, 0x00, 0x00, 0x56, 0x00, 0x00, 0x00, 0x57, 0x00, 0x00, 0x00, 0x85,
+        0x00, 0x00, 0x00, 0x58, 0x02, 0x00, 0x00, 0xb5, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5a, 0xa5,
+    ];
+
+    /// Every key this keyboard holds comes back as the bytes it holds it as.
+    ///
+    /// `entry` folds several shapes onto one u32 so the registry can hold them, and a write has
+    /// to undo that fold exactly. This is the reporter's own block, so the assertion is against
+    /// a real keyboard's 128 entries rather than against entries I made up: a modifier held as a
+    /// bit, a media key held as kind 2, the Fn key as kind 0x0d, and the kind 3 pair this
+    /// product has that nothing decodes and that must therefore survive untouched.
+    #[test]
+    fn every_key_of_a_real_keyboard_survives_being_encoded_again() {
+        let mut shapes = std::collections::BTreeMap::new();
+        for (i, e) in K686_MATRIX.chunks(4).enumerate() {
+            // the two bytes that end the block are not an entry
+            if i * 4 + 4 > K686_MATRIX.len() - 2 {
+                break;
+            }
+            let v = entry(e);
+            let back = unentry(v);
+            assert_eq!(
+                back.as_ref().map(|b| &b[..]),
+                Some(e),
+                "key {i} reads as {v:#010x} and goes back as {back:02x?}, not as {e:02x?}"
+            );
+            *shapes.entry(e[0]).or_insert(0usize) += 1;
+        }
+        // and the block really does hold more than one shape, or the test proves little
+        assert!(shapes.len() >= 4, "only these kinds were exercised: {shapes:?}");
+    }
+
+    /// What cannot be reproduced is refused rather than guessed.
+    #[test]
+    fn a_key_whose_bytes_cannot_be_known_is_not_offered() {
+        // kind 6 and kind 4 are what `entry` folds onto, so a registry value carrying them in
+        // any other shape has no single set of block bytes behind it
+        assert_eq!(unentry(u32::from_le_bytes([6, 0, 0, 0x04])), None);
+        assert_eq!(unentry(u32::from_le_bytes([4, 1, 0, 0x04])), None);
+        assert_eq!(unentry(u32::from_le_bytes([2, 0, 0, 0x04])), None);
+        // and the shapes it does fold come back exactly
+        assert_eq!(unentry(u32::from_le_bytes([6, 0, 0, 0xe1])), Some([0, 2, 0, 0]));
+        assert_eq!(unentry(u32::from_le_bytes([4, 0, 0, 0xb5])), Some([2, 0, 0, 0xb5]));
+        assert_eq!(unentry(0x20), Some([0x0d, 0, 0, 0]));
+        assert_eq!(unentry(0), Some([0, 0, 0, 0]));
+    }
 
 
     /// The interface CDevG5KB::FindHIDDevice keeps: usage page 0xff00 usage 1 with a 0x208-byte
