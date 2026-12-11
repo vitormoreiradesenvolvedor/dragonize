@@ -10,6 +10,9 @@ usage> on img_keboard_normal.png, dlg_main.xml cmb_led_mode items (data = mode +
 the per-key mode left out). Light struct per mode (FUN_0041fcc0): colour radio 1-7, direction 1/2,
 speed 0-3, brightness 0-3.
 """
+import sys
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+import layout
 import json
 import pathlib
 import re
@@ -23,7 +26,7 @@ NOT_MODES = {'Customize'}
 def main():
     res = []
     for pkg in PKGS:
-        c = R / pkg / 'advinst.x/cab'
+        c = layout.one(f'x/Teclados/{pkg}/advinst.x/cab')
         cfg = (c / 'config.xml').read_text('utf-8-sig', 'replace')
         usb = dict(re.findall(r'(\w+)="([^"]*)"', re.search(r'<usb\s([^>]*)/>', cfg).group(1)))
         pos = re.sub(r'<!--.*?-->', '', (c / 'positions.xml').read_text('utf-8-sig', 'replace'), flags=re.S)
