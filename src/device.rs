@@ -517,10 +517,18 @@ pub fn diagnose() -> String {
     // every interface of a supported id, the ones not used included: which one carries the
     // configuration reports is what tells a wrong guess from a device that answers nothing
     for (node, vid, pid, known, desc) in interfaces() {
+        let kin = models::vendor_kin(vid);
         let how = match (known, seen.iter().any(|h| h.file_name() == node.file_name())) {
-            (_, true) => "used",
-            (true, false) => "not used",
-            (false, false) => "id not in the registry (a dongle or a Bluetooth link?)",
+            (_, true) => "used".to_string(),
+            (true, false) => "not used".to_string(),
+            // naming the vendor this does know beats guessing at a dongle: issue #43 is a
+            // keyboard whose vendor is here and whose id is not
+            (false, false) if !kin.is_empty() => format!(
+                "this pid is not in the registry, but vid {vid:04x} is: {} ({})",
+                kin.len(),
+                kin.iter().take(3).copied().collect::<Vec<_>>().join(", ")
+            ),
+            (false, false) => "id not in the registry (a dongle or a Bluetooth link?)".to_string(),
         };
         let _ = writeln!(o, "{}: {vid:04x}:{pid:04x} {how}, {desc}", node.display());
     }
