@@ -6,26 +6,50 @@
 # machine this is built on, which has no Redragon device, so the only way to find it is to
 # ask the app to draw all 391 products and see which ones it cannot.
 #
+# One product in one scene takes a couple of seconds, and 391 products over five scenes
+# serially is hours, which is too slow to run on a push. The draws share nothing, so they
+# run one per core; JOBS overrides that.
+#
 # Usage: tools/render_all.sh [scene ...]   (default: main light info dpi)
 # Needs a build first: cargo build
 set -u
 bin=${BIN:-target/debug/dragonize}
 [ -x "$bin" ] || { echo "build it first: cargo build"; exit 2; }
+case $bin in /*) ;; *) bin=$PWD/$bin ;; esac
+export bin
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 scenes=("$@")
 [ ${#scenes[@]} -eq 0 ] && scenes=(main light info dpi)
-fail=0
-total=0
-while read -r key; do
+jobs=${JOBS:-$(nproc 2>/dev/null || echo 4)}
+
+# one line per draw, so the work is a flat list xargs can spread over the cores
+for key in $("$bin" --list-models 2>/dev/null | awk '{print $1}'); do
     for scene in "${scenes[@]}"; do
-        total=$((total + 1))
-        if ! "$bin" --screenshot "$out/shot.png" --scene "$scene" --model "$key" --no-device \
-             >/dev/null 2>"$out/err"; then
-            fail=$((fail + 1))
-            printf '%s / %s: %s\n' "$key" "$scene" "$(head -c 200 "$out/err" | tr '\n' ' ')"
-        fi
+        printf '%s %s\n' "$key" "$scene"
     done
-done < <("$bin" --list-models 2>/dev/null | awk '{print $1}')
+done > "$out/work"
+total=$(wc -l < "$out/work")
+
+# Each draw gets its own png and its own stderr file: the workers write at the same time.
+# A failure prints the product, the scene and the start of what it said; nothing else
+# prints, so an empty report means every product drew.
+export fails=$out/fails
+: > "$fails"
+cat > "$out/one" <<'INNER'
+#!/usr/bin/env bash
+set -u
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+if ! "$bin" --screenshot "$d/shot.png" --scene "$2" --model "$1" --no-device \
+     >/dev/null 2>"$d/err"; then
+    printf '%s / %s: %s\n' "$1" "$2" "$(head -c 200 "$d/err" | tr '\n' ' ')"
+    echo x >> "$fails"
+fi
+INNER
+chmod +x "$out/one"
+xargs -a "$out/work" -n 2 -P "$jobs" "$out/one"
+
+fail=$(wc -l < "$fails")
 printf '%d of %d drew; %d failed\n' "$((total - fail))" "$total" "$fail"
 [ "$fail" -eq 0 ]
