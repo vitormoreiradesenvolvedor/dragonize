@@ -239,6 +239,40 @@ pub fn write_config(d: &Device, new: &DeviceConfig, _current: &DeviceConfig) -> 
 
 #[cfg(test)]
 mod tests {
+
+    /// Every function this protocol can name, back as itself.
+    ///
+    /// A button whose bytes decode to something other than what was asked for is the worst
+    /// kind of fault here: the device obeys, and what it was told is wrong. The keys are
+    /// swept rather than sampled, and only usages `usage_key` names are tried, since a key
+    /// is named in order to be assigned.
+    #[test]
+    fn every_function_reads_back_as_the_one_that_was_written() {
+        let mut n = 0;
+        let mut trip = |f: Func, n: &mut i32| {
+            let Some(b) = encode_func(&f) else { return };
+            assert_eq!(decode_func(b), Some(f.clone()), "{f:?} wrote {b:?}");
+            *n += 1;
+        };
+        for u in 1..=0xffu8 {
+            let name = crate::device::usage_key(u);
+            if crate::device::key_usage(&name) != Some(u) {
+                continue;
+            }
+            trip(Func::Key(name), &mut n);
+        }
+        for d in 1..=3u8 {
+            trip(Func::Dpi(d), &mut n);
+        }
+        for i in 1..=crate::du::MEDIA.len() as u8 {
+            trip(Func::Media(i), &mut n);
+        }
+        for f in [Func::Click, Func::Menu, Func::Middle, Func::Back, Func::Forward,
+                  Func::Disabled, Func::ScrollUp, Func::ScrollDown, Func::ProfileSwitch] {
+            trip(f, &mut n);
+        }
+        assert!(n >= 90, "only {n} functions round-tripped, a table must have shrunk");
+    }
     use super::*;
 
     #[test]
