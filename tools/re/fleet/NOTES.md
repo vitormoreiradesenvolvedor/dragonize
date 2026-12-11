@@ -703,30 +703,46 @@ Two of those pairs answer different passwords, so each is identified on its
 own. The K618 and K762 pairs share one password, and the app offers both and
 asks, which is what it already does for the ids several products share.
 
-## The one audit finding that cannot be generated (2026-12-11)
+## The last audit finding, and where its DPI ladder actually was (2026-12-11)
 
-`audit_registry.py` reports the M914 / M914W, `CID 0x33 MID 0x05`, in two
-packages. Its `Cfg.ini` declares everything except the thing that matters:
+`audit_registry.py` reported the M914 / M914W, `CID 0x33 MID 0x05`, in two packages, and
+`gen_sino_old.py` was dropping it because `dev_table()` knew `DPISET`, `0x3395` and `0x3104`
+and returned `None` for anything else. Its `Cfg.ini` declares the sensor but not the ladder:
 
     VID=0x25A7  PID=0xFA7B  CID=0x33  MID=0x05
-    Sensor=0x3325  DPIH=35  DM=5  DPI=500,1000,2000,3000,5000
+    Sensor=0x3325  DPIH=35  DM=5  DPI=500,1000,2000,3000,5000  DR=0x125
 
-`Model.sensor` is a key into `SENSORS`, whose ladder comes from a table
-compiled into the driver and read out by emulation, the same blocker as
-`gen_sino`, `gen_sino_old` and the RDCfg mice.
+**Borrowing a sibling's ladder does not work, and I proved that before looking further.**
+Within the `CID 0x33` family the four products declaring `Sensor=0x3395` do share one
+520-step ladder, byte-identical, so the ladder looked like a function of the declared sensor.
+But the products declaring `Sensor=0x3325` split into a 54-step group (M913, M801P-RGB,
+M686-RGB, to 10000 cpi) and a 160-step one (M808-KS, to 16000), and nothing in the packages
+separates them: same `Sensor`, same `DR=0x125`, same `DM`, and `DPIH=46` on both sides.
 
-I tried to borrow the ladder from a sibling and proved I cannot:
+**The ladder is per driver build, and it is plain data in the binary.** No emulator needed.
+In the M914's own `OemDrv.exe` the code compares the sensor against `0x3325` and then walks
+two parallel arrays of 4-byte values, cpi at `0x5de718` and register at `0x5de970`, with the
+loop bounded at `0x95` entries of which 49 are filled: 200..5000 cpi, step 100. That stops
+exactly where the package's own `DPI=500,...,5000` list stops. Those 49 pairs are `T3325` in
+`gen_sino_old.py`, read with a PE section walk rather than Ghidra.
 
-- Within the `CID 0x33` family, the four products declaring `Sensor=0x3395`
-  do share one ladder (520 steps, identical), so the ladder looked like a
-  function of the declared sensor.
-- But among the products declaring `Sensor=0x3325`, there are **two** ladders:
-  M913, M801P-RGB and M686-RGB agree on 54 steps, and M808-KS has 160.
-- `DPIH` does not separate them either: `DPIH=46` appears with both the
-  160-step and the 54-step ladder, and `DPIH=75` with the 54-step one.
+**The build had to be trusted before the product could be written to.** The M914's build,
+`6124669c`, was not among the three known DEV_n builds, and adding it on the strength of a
+matching 32-byte prologue would have meant shipping an entry whose write path nobody had
+checked. Byte comparison is the wrong test here: these functions begin by loading a stack
+cookie whose address differs per build. Decompiling the three that matter settled it:
 
-So the ladder is not derivable from the declarations. Guessing one would hand a
-real mouse the wrong DPI values, which is worse than having no entry at all:
-with no entry the app says it does not know the product, and with a wrong
-ladder it confidently sets the wrong DPI. The entry waits for the emulation
-dump.
+- `SendCommand` at `0x4523a0`: report 8, 17 bytes, the CompX checksum (`'U'` minus the odd
+  and even sums), `HidD_SetFeature` with 3 retries and `Sleep(50)`
+- `GetData`: `ReadFile` of `0x11` bytes with the buffer's first byte set to 9, the input report
+- `CheckPsd`: command 1 as `01 00 00 00 08` followed by 4 bytes of `(rand %% 100) + 1`
+
+All three are the DEV_n protocol, so `6124669c` joins `DEV_BUILDS` on evidence.
+
+With that entry in place the audit is clean: **213 entries agree with their package, 0
+disagree, 0 packages without an entry.**
+
+`emu/sino_old_builtin.json` is now optional rather than required at startup. It belongs to
+the Lowerdev builds, and demanding it meant a DEV_n product could not be generated without
+a dump it never needed.
+
