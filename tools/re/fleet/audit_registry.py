@@ -67,9 +67,12 @@ def ini(path):
                 break
             except UnicodeDecodeError:
                 continue
+    # A byte-order mark would make the first line "\ufeff[OPT]", which matches no section
+    # pattern, and then every key until the next header is silently dropped. None of these files
+    # turned out to have one, but the failure is invisible when it happens, so it is stripped.
     out, cur = {}, None
-    for line in txt.splitlines():
-        line = line.split(';', 1)[0].split('//', 1)[0].strip()
+    for line in txt.lstrip('\ufeff').splitlines():
+        line = line.split(';', 1)[0].split('//', 1)[0].strip().lstrip('\ufeff')
         m = re.match(r'\[(\w+)\]', line)
         if m:
             cur = out.setdefault(m.group(1), {})
@@ -77,6 +80,22 @@ def ini(path):
             k, v = line.split('=', 1)
             cur.setdefault(k.strip(), v.strip())
     return out
+
+
+def opt_of(c):
+    """The section a mouse package declares its ids in.
+
+    Two layouts: the OemDrv builds put VID / PID in [OPT] beside the window's colours, and the
+    older ones keep [OPT] for the window alone and the ids in [MS]. Reading only [OPT] left 265
+    of these files yielding 18 usable ids, and the entries whose package was never read then
+    looked like entries whose package does not exist: the mouse orphan list said 17 products
+    would be dropped by a regeneration when their packages are all downloaded.
+    """
+    for name in ('OPT', 'MS'):
+        sec = c.get(name, {})
+        if 'VID' in sec and any(k in sec for k in ('PID', 'PID2', 'PIDBT')):
+            return sec
+    return c.get('OPT', {})
 
 
 def nums(s):
@@ -229,7 +248,7 @@ def mice(src):
 def check_mouse(cfgp, ms, say):
     """A Sinowealth mouse package against the entries that carry its ids."""
     c = ini(cfgp)
-    opt = c.get('OPT', {})
+    opt = opt_of(c)
     try:
         vid, pid = int(opt['VID'], 0), int(opt['PID'], 0)
     except (KeyError, ValueError):
@@ -437,7 +456,7 @@ def main():
             except (KeyError, ValueError):
                 pass
         for f in sorted(X.rglob('Cfg.ini')):
-            o = ini(f).get('OPT', {})
+            o = opt_of(ini(f))
             for k in ('PID', 'PID2', 'PIDBT'):
                 try:
                     have_mouse.add((int(o['VID'], 0), int(o[k], 0)))
@@ -461,8 +480,13 @@ def main():
             if any(re.search(rf'\b{k}: (true|Some)', kbs[name]) for k in other):
                 skipped_fam += 1
                 continue
-            psd = tuple(arr(kbs[name], 'psd') or ())
-            if (vid, pid, psd) not in have_kb:
+            # On the ids alone, and deliberately. An entry survives a regeneration when some
+            # package carries its ids, because gen_kbd.py keys what it emits on (name, vid,
+            # pid) and the password is not part of that. Matching the password here too said 67
+            # entries would be dropped when the answer is none of them: the ids all have a
+            # package, and the passwords differ because the entry was generated from a
+            # different package of the same id than the one this loop happened to reach first.
+            if not any(k[0] == vid and k[1] == pid for k in have_kb):
                 orphans.append(f'{name} {vid:04x}:{pid:04x} (keyboard)')
         for m in mice(src):
             if m['proto'] not in mine:
