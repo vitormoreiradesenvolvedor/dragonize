@@ -37,6 +37,11 @@ One usb id serves dozens of these products and the CID / MID pair the firmware a
 command 1 is the only thing that names one, so a pair missing from COMPX_IDS leaves the whole id
 in the selection dialog, and a wrong pair names the wrong mouse.
 
+It also reports the other direction: registry entries that no downloaded package would produce.
+Those are what a straight regeneration would silently drop, either because the vendor has
+stopped listing that product or because its package is one of the few that cannot be fetched. A
+regeneration has to be merged against this list rather than swapped in.
+
 usage: audit_registry.py [SUBSTRING]        (a substring narrows it to matching packages)
 """
 import base64
@@ -420,6 +425,58 @@ def main():
                 print('   ', l)
         else:
             clean += 1
+
+    # The other direction. An entry with no package behind it is not wrong, but it is what a
+    # regeneration would drop without saying so, and the registry has to outlive that.
+    if not only:
+        have_kb, have_mouse = set(), set()
+        for f in sorted(X.rglob('Dev/kb/KB.ini')):
+            o = ini(f).get('OPT', {})
+            try:
+                have_kb.add((int(o['VID'], 0), int(o['PID'], 0), tuple(psd_of(o) or ())))
+            except (KeyError, ValueError):
+                pass
+        for f in sorted(X.rglob('Cfg.ini')):
+            o = ini(f).get('OPT', {})
+            for k in ('PID', 'PID2', 'PIDBT'):
+                try:
+                    have_mouse.add((int(o['VID'], 0), int(o[k], 0)))
+                except (KeyError, ValueError):
+                    pass
+        for f in sorted(X.rglob('Config.ini')):
+            o = ini(f).get('Option', {})
+            txt = b64(o.get('VID', '')).replace(o.get('Company', 'Redragon'), '').strip()
+            if re.fullmatch(r'[0-9A-Fa-f]{4}', txt):
+                have_mouse.add((int(txt, 16), None))
+
+        # Only the families this script can read a declaration for. The xyui, HidServ, Jieli,
+        # duilib, MosArt and Holtek entries come from json intermediates built out of other
+        # files, so for those "no KB.ini or Cfg.ini carries these ids" does not mean the package
+        # is missing: it means this script cannot recognise theirs. Counting them as orphans
+        # turned 29 into 271 and would have been a frightening number with nothing behind it.
+        other = ('byk', 'xy', 'via', 'hs', 'jl', 'du', 'st', 'mk', 'mg')
+        mine = ('Sino', 'SinoKbd', 'CompxFeature', 'Compx')
+        orphans, skipped_fam = [], 0
+        for vid, pid, alts, name in mods:
+            if any(re.search(rf'\b{k}: (true|Some)', kbs[name]) for k in other):
+                skipped_fam += 1
+                continue
+            psd = tuple(arr(kbs[name], 'psd') or ())
+            if (vid, pid, psd) not in have_kb:
+                orphans.append(f'{name} {vid:04x}:{pid:04x} (keyboard)')
+        for m in mice(src):
+            if m['proto'] not in mine:
+                skipped_fam += 1
+                continue
+            ids = {(m['vid'], p) for p in [m['pid'], *m['alts']]} | {(m['vid'], None)}
+            if not ids & have_mouse:
+                orphans.append(f'{m["key"]} {m["vid"]:04x}:{m["pid"]:04x} (mouse)')
+        print(f'\n{len(orphans)} of the entries this script can check have no package among the '
+              f'downloads, so a straight regeneration would drop them ({skipped_fam} entries '
+              f'belong to families whose declaration this script does not read, and are not '
+              f'counted either way):')
+        for o in sorted(orphans):
+            print('  would drop:', o)
 
     print(f'\n{clean} entries agree with their package, {bad} disagree, '
           f'{len(absent)} packages have no entry')

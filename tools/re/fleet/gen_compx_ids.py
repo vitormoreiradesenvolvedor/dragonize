@@ -12,9 +12,16 @@ with command 1 and matches the answer against its own package:
   DataParser.GetDeviceInfo              the answer's CID / MID / DeviceType = bytes 10, 11, 12
                                         of the 17-byte report 8 (compx.rs `psd_via`)
 
-Unlike the other generators this one needs no unpacked archive: it reads the registry's CompX
-entries out of src/models_data.rs, finds each product in Redragon's own download index and
-fetches just those packages.
+It reads the registry's CompX entries out of src/models_data.rs and looks for each product's
+package twice: first among whatever is already unpacked under ~/.cache/redragon-all/x, matching
+the Config.ini's own DriveName, and then, for whatever is still missing, in Redragon's download
+index by package name, fetching those.
+
+The local pass exists because the index's package names do not always carry the product's name.
+The M917-PRO's package is called "ST4R PRO M917GB-PRO V2" after a shell variant, and the
+M997-PR0-1K's title has a digit zero where the letter should be, which is the vendor's own
+typo and is in the registry too. Both products' Config.ini names them exactly, so the file
+is the better thing to match on than the name of the archive it came in.
 
 usage: gen_compx_ids.py src/models_cid.rs [WORKDIR]      (default ~/.cache/redragon-all/compx)
 """
@@ -124,6 +131,52 @@ def unpack(pkg, dest):
             return
 
 
+def local(work):
+    """{(vid, code(DriveName)): (cid, mid, where)} from the packages already unpacked.
+
+    Matched on the Config.ini's DriveName rather than on the archive's name, and keyed by the
+    usb id as well, so a name that happens to collide across vendors cannot answer for another.
+    """
+    root = work.parent / 'x' if work.name == 'compx' else work / 'x'
+    out = {}
+    for cfgp in sorted(root.rglob('Config.ini')) if root.exists() else []:
+        if 'Sys32' in cfgp.parts:
+            continue
+        try:
+            c = ini(cfgp)
+        except Exception:
+            continue
+        o = c.get('Option', {})
+        co = o.get('Company', 'Redragon')
+        vid_txt = b64(o.get('VID', '')).replace(co, '').strip()
+        name = o.get('DriveName', '')
+        digits = b64(o.get('CID', '')).replace(name, '').strip()
+        if not (re.fullmatch(r'[0-9A-Fa-f]{4}', vid_txt) and digits.isdigit() and name):
+            continue
+        vid, cid = int(vid_txt, 16), int(digits)
+        if cid > 0xff:
+            continue
+        for d in range(1, int(o.get('DeviceTotal', 1) or 1) + 1):
+            dev = c.get(f'Device{d}') or c.get(f'Drive{d}') or {}
+            if not (dev.get('MID') or '').isdigit() or int(dev['MID']) > 0xff:
+                continue
+            out.setdefault((vid, code(name)), (cid, int(dev['MID']), cfgp.parent.name))
+            break
+    return out
+
+
+def one_containing(here, vid, want):
+    """The single unpacked product of this usb id whose own name contains `want`, if there is one.
+
+    Some of these files put the whole retail sentence in DriveName ("Redragon M997-PR0-1K
+    Gaming Mouse") where the registry holds just the model, so an exact match misses. Only a
+    single candidate is accepted: with several, the model is a prefix of its own shell variants
+    and picking one would attach another mouse's CID / MID to this key.
+    """
+    hits = [got for (v, c), got in here.items() if v == vid and want in c]
+    return hits[0] if len(hits) == 1 else None
+
+
 def main():
     out_rs = pathlib.Path(sys.argv[1])
     work = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else '~/.cache/redragon-all/compx').expanduser()
@@ -135,11 +188,17 @@ def main():
             if len(code(tok)) >= 4:
                 by_code.setdefault(code(tok), []).append(e)
 
+    here = local(work)
     rows, missing = [], []
     for key, name, vid, pids in registry():
+        # whatever is already on disk and names itself this product, before touching the network
+        got = here.get((vid, code(name))) or one_containing(here, vid, code(name))
+        if got:
+            rows.append((key, name, got[0], got[1], got[2], 'unpacked'))
+            continue
         cands = by_code.get(code(name)) or [e for e in lst if code(e['name']).endswith(code(name))]
         if not cands:
-            missing.append((key, name, 'no download entry'))
+            missing.append((key, name, 'no download entry and nothing unpacked names it'))
             continue
         found = None
         for e in cands:
