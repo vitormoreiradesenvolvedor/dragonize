@@ -548,6 +548,22 @@ impl KbConfig {
         Light { color, speed: find(kb.speed, b >> 4), bright: find(kb.light, b & 0xf) }
     }
 
+    /// Whether this config holds a lighting for mode `i` at all.
+    ///
+    /// The pair is two bytes, the colour nibble and `speed << 4 | brightness`, and a config
+    /// nobody has filled has them both zero. That is indistinguishable from a real setting only
+    /// if a product's own tables start at zero, and some do (`Light=0,1,2,3,4`): there, "never
+    /// set" and "black, slowest, dark" are the same two bytes, and writing the first as if it
+    /// were the second turns the keyboard off.
+    ///
+    /// No user picks colour 0 at speed 0 and brightness 0 for a mode, so an all-zero pair is
+    /// read as absent. `merged` uses this to leave the keyboard's own setting alone for a mode
+    /// the window was never told about, which is what stopped applying one colour from
+    /// darkening the other nineteen (issue #2).
+    pub fn light_known(&self, i: usize) -> bool {
+        self.p(PAIRS + 2 * i) != 0 || self.p(PAIRS + 2 * i + 1) != 0
+    }
+
     pub fn set_light(&mut self, kb: &Kbd, i: usize, l: Light) {
         let a = self.p(PAIRS + 2 * i);
         let c = if l.color as usize >= COLORS { kb.random } else { l.color };
@@ -571,7 +587,12 @@ pub fn merged(kb: &Kbd, current: &KbConfig, want: &KbConfig) -> KbConfig {
     new.colours = want.colours.clone();
     new.set_mode(kb, want.mode(kb), kb.custom_index());
     for i in 0..kb.leds.len() {
-        new.set_light(kb, i, want.light(kb, i));
+        // only a mode the window actually holds something for. Taking all of them wrote the
+        // window's zeroes over every mode the keyboard had, and for a product whose brightness
+        // table starts at 0 those zeroes are darkness (issue #2)
+        if want.light_known(i) {
+            new.set_light(kb, i, want.light(kb, i));
+        }
     }
     new
 }
@@ -1791,6 +1812,45 @@ pub fn xy_packets(kb: &Kbd, c: &KbConfig, palettes: &[[u32; COLORS]]) -> Vec<[u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window holding nothing for a mode must not write anything into it.
+    ///
+    /// This is the bug twice over. In 1.1.3 choosing a light mode put out a HidServ keyboard,
+    /// because the general block was built zeroed and only the mode just read was filled. In
+    /// 1.1.27 applying one colour put out a CDevG5KB keyboard on every one of its twenty modes,
+    /// for the same reason by another route: `merged` took the window's value for all of them
+    /// and the window's value for a mode nobody looked at is zero.
+    ///
+    /// Zero is only safe where a product's brightness table does not start at zero. K686's
+    /// does (`Light=0,1,2,3,4`), so it is the one to test with.
+    #[test]
+    fn merging_does_not_write_a_lighting_the_window_never_had() {
+        let kb = crate::models::identify_kbds(0x258a, 0x010c, [3, 0, 0, 0, 1, 0x20])[0]
+            .kb
+            .expect("the product has a keyboard in the registry");
+        assert_eq!(kb.light.first(), Some(&0), "this product's dimmest step is the raw value 0");
+
+        // what the keyboard answered: every mode at full brightness
+        let mut current = KbConfig::new(vec![0; kb.glen as usize], Vec::new());
+        for i in 0..kb.leds.len() {
+            current.set_light(kb, i, Light { color: 0, speed: 1, bright: kb.light.len() as u8 - 1 });
+        }
+        // what the window holds: nothing
+        let want = KbConfig::new(vec![0; kb.glen as usize], vec![u32::MAX; MATRIX]);
+        for i in 0..kb.leds.len() {
+            assert!(!want.light_known(i), "mode {i} of a blank config holds nothing");
+        }
+
+        let new = merged(kb, &current, &want);
+        for i in 0..kb.leds.len() {
+            let (a, b) = (new.light(kb, i), current.light(kb, i));
+            assert_eq!(
+                (a.bright, a.speed, a.color),
+                (b.bright, b.speed, b.color),
+                "mode {i} was overwritten with what the window never had"
+            );
+        }
+    }
 
     #[test]
     fn key_codes_match_the_driver_encoder() {
