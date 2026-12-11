@@ -733,6 +733,76 @@ pub fn matrix(b: &[u8]) -> String {
     o
 }
 
+/// What a Macro block holds, read out of the driver's own writer (FUN_0048be50 and the loop
+/// that assembles the block) rather than guessed at.
+///
+/// A directory of four bytes per macro comes first, `u16 addr` then `u16 size`, with `addr`
+/// counted from the start of the block and `size` the whole record, its name included. The
+/// block does not say how many macros there are: the writer adds the directory's own length to
+/// every address, so the first address is `count * 4` and that is how the count comes back.
+///
+/// Each record is a `u8` name length in bytes, the name as UTF-16, then four bytes per action:
+///
+/// ```text
+/// byte 0  kind << 4 | (delay >> 16) & 0xf, and 0x80 on a release
+/// byte 1  (delay >> 8) & 0xff
+/// byte 2  delay & 0xff
+/// byte 3  the HID usage
+/// ```
+///
+/// The delay is 20 bits, so it is held big-endian across the low nibble of byte 0 and then the
+/// next two. Printed, never written: no keyboard here has a macro in it, so this has not been
+/// read back off hardware and writing from an understanding that has not been seen to be right
+/// would put the wrong bytes in a keyboard's flash.
+pub fn macros(b: &[u8]) -> String {
+    use std::fmt::Write;
+    let u16_at = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as usize;
+    if b.len() < 4 || u16_at(0) == 0 {
+        return "  no macros stored\n".into();
+    }
+    let dir = u16_at(0);
+    if dir % 4 != 0 || dir > b.len() {
+        return format!("  the directory does not start at a multiple of four ({dir:#x}), not read\n");
+    }
+    let mut o = String::new();
+    let _ = writeln!(o, "  {} macro(s), directory of {dir} bytes:", dir / 4);
+    for i in 0..dir / 4 {
+        let (at, len) = (u16_at(i * 4), u16_at(i * 4 + 2));
+        if at + len > b.len() || len == 0 {
+            let _ = writeln!(o, "   [{i}] addr {at:#x} size {len:#x} runs past the block");
+            continue;
+        }
+        let nlen = b[at] as usize;
+        if 1 + nlen > len {
+            let _ = writeln!(o, "   [{i}] a name of {nlen} bytes does not fit in {len}");
+            continue;
+        }
+        let name: String = b[at + 1..at + 1 + nlen]
+            .chunks(2)
+            .filter(|c| c.len() == 2)
+            .map(|c| char::from_u32(u16::from_le_bytes([c[0], c[1]]) as u32).unwrap_or('?'))
+            .collect();
+        let acts = &b[at + 1 + nlen..at + len];
+        let _ = writeln!(o, "   [{i}] {:?}, {} action(s):", name, acts.len() / 4);
+        for a in acts.chunks(4) {
+            if a.len() < 4 {
+                let _ = writeln!(o, "        a trailing {} byte(s), not an action", a.len());
+                break;
+            }
+            let delay = (a[0] as u32 & 0xf) << 16 | (a[1] as u32) << 8 | a[2] as u32;
+            let _ = writeln!(
+                o,
+                "        kind {} {:<5} {:>7}ms  {}",
+                a[0] >> 4 & 7,
+                if a[0] & 0x80 != 0 { "up" } else { "down" },
+                delay,
+                crate::device::usage_key(a[3])
+            );
+        }
+    }
+    o
+}
+
 pub fn dump(d: &Device) -> String {
     use std::fmt::Write;
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ");
@@ -794,6 +864,9 @@ pub fn dump(d: &Device) -> String {
                 if matches!(c, Cmd::Matrix) && arg == 0 {
                     let _ = write!(o, "{}", matrix(&b));
                 }
+                if matches!(c, Cmd::Macro) {
+                    let _ = write!(o, "{}", macros(&b));
+                }
                 Ok(())
             }
             Err(e) => writeln!(o, "{c:?}[{arg}]: {e}"),
@@ -805,6 +878,58 @@ pub fn dump(d: &Device) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Macro block built the way the driver's writer builds one, to hold this parser to the
+    /// format that was read out of it: two macros, a directory of 8 bytes, and the addresses
+    /// counted from the start of the block the way the writer leaves them.
+    ///
+    /// This proves the parser against the format as documented, which is not the same as
+    /// proving the format: no keyboard here has a macro stored, so neither has been read back
+    /// off hardware.
+    fn a_block_the_driver_would_have_written() -> Vec<u8> {
+        let one = |name: &str, acts: &[[u8; 4]]| {
+            let mut r = vec![(name.len() * 2) as u8];
+            r.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
+            r.extend(acts.iter().flatten());
+            r
+        };
+        let a = one("hi", &[[0x10, 0x00, 0x32, 0x04], [0x90, 0x00, 0x32, 0x04]]);
+        let b = one("x", &[[0x11, 0x27, 0x10, 0x1d]]);
+        let dir = 8usize;
+        let mut out = Vec::new();
+        for (at, len) in [(dir, a.len()), (dir + a.len(), b.len())] {
+            out.extend((at as u16).to_le_bytes());
+            out.extend((len as u16).to_le_bytes());
+        }
+        out.extend(a);
+        out.extend(b);
+        out
+    }
+
+    #[test]
+    fn a_macro_block_reads_back_as_the_macros_that_were_put_in_it() {
+        let got = macros(&a_block_the_driver_would_have_written());
+        assert!(got.contains("2 macro(s)"), "{got}");
+        assert!(got.contains("\"hi\", 2 action(s)"), "{got}");
+        assert!(got.contains("\"x\", 1 action(s)"), "{got}");
+        // 0x10 is kind 1 pressed, 0x90 the same key released
+        assert!(got.contains("kind 1 down"), "{got}");
+        assert!(got.contains("kind 1 up"), "{got}");
+        // the delay spans the low nibble of byte 0 and the two after it: 0x1 2710 = 75536
+        assert!(got.contains("75536ms"), "{got}");
+    }
+
+    #[test]
+    fn a_macro_block_a_keyboard_has_never_been_given_one_reads_as_empty() {
+        assert!(macros(&[0u8; 0x900]).contains("no macros stored"));
+    }
+
+    #[test]
+    fn a_macro_directory_that_points_outside_its_block_is_refused_not_trusted() {
+        // addr 8 size 0xfff0 in a block of 16: a real answer can be short or stale (issue #2)
+        let b = [0x08, 0x00, 0xf0, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert!(macros(&b).contains("runs past the block"), "{}", macros(&b));
+    }
 
     /// The Matrix block of the keyboard in issue #2, as it answered it: 128 keys of
     /// four bytes, ending 5a a5.
