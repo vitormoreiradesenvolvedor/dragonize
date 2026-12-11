@@ -231,8 +231,14 @@ pub fn unentry(v: u32) -> Option<[u8; 4]> {
     })
 }
 
+/// A short slice is not an entry. `matrix` reads a block with `chunks(4)`, and a device that
+/// answers a length that is not a multiple of four hands the last chunk in short: a keyboard
+/// answering something unexpected is what issue #2 is about, and it must not take the window
+/// down. Treated as the empty entry, which is what an unwritten slot holds anyway.
 pub fn entry(e: &[u8]) -> u32 {
-    let [kind, mods, x, usage] = [e[0], e[1], e[2], e[3]];
+    let [Some(&kind), Some(&mods), Some(&x), Some(&usage)] = [e.first(), e.get(1), e.get(2), e.get(3)] else {
+        return 0;
+    };
     match (kind, mods, usage) {
         (0, 0, 0) => 0,
         // the Fn key, which the registry holds as the bare 0x20 `KFunc::Fn`
