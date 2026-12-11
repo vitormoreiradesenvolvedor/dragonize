@@ -45,6 +45,7 @@ regeneration has to be merged against this list rather than swapped in.
 usage: audit_registry.py [SUBSTRING]        (a substring narrows it to matching packages)
 """
 import base64
+import hashlib
 import pathlib
 import re
 import sys
@@ -140,6 +141,23 @@ def models(src):
         out.append((int(vid.group(1), 16), int(pid.group(1), 16),
                     [int(x, 16) for x in re.findall(r'0x[0-9a-f]+', alt.group(1) if alt else '')],
                     kb.group(1)))
+    return out
+
+
+def named_kbs(src):
+    """[(key, name, kb static)] of the entries that carry a keyboard, with their names.
+
+    `models` matches on the usb id and the password, which is right for the Sinowealth
+    builds. The HidServ keyboards all answer 0c45:5004 and have no password, so the only
+    thing that tells two of them apart is the name.
+    """
+    out = []
+    for b in re.split(r'\n    Model \{ ', src)[1:]:
+        kb = re.search(r'kb: Some\(&(KB\d+)\)', b)
+        key = re.search(r'key: "([^"]*)"', b)
+        nm = re.search(r'name: "([^"]*)"', b)
+        if kb and key and nm:
+            out.append((key.group(1), nm.group(1), kb.group(1)))
     return out
 
 
@@ -342,6 +360,136 @@ def check_compx(cfgp, ids, vids, say):
     return True
 
 
+
+def model_codes(s):
+    """The model codes a name holds: "K551-RGB / K551-N" and "K551-N / K551RGB" are the same
+    product written two ways, so whole-name matching pairs the wrong entries. A package name
+    can hold two codes, and so can a registry name."""
+    return {m.group(0).upper() for m in re.finditer(r'[Kk]\d{3}[A-Za-z]?', s)}
+
+
+_HS = None
+
+
+def hidserv():
+    """Every HidServ package's own declaration, read with gen_hidserv's reader.
+
+    These are the InstallShield keyboards. Their key table lives in the driver .exe and their
+    layout in Files1/Main.ini, neither of which is an ini this script could read on its own,
+    so the generator's reader is imported rather than copied. `fix_installshield.py` has to
+    have run: without it the packages are PE sections and nothing is found.
+    """
+    global _HS
+    if _HS is not None:
+        return _HS
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('gen_hidserv', pathlib.Path(__file__).with_name('gen_hidserv.py'))
+    g = importlib.util.module_from_spec(spec)
+    sys.argv = sys.argv[:1]
+    spec.loader.exec_module(g)
+    # the generator fills a build's missing table entries from the fullest table in the fleet
+    full = [(sum(map(any, tab)), tab)
+            for tab in (g.table(e.read_bytes())[0] for e in X.rglob('*.exe') if (e.parent / 'HidServ.dll').exists())
+            if tab]
+    if full:
+        g.FULL = max(full)[1]
+    out = {}
+    for dll in sorted(X.rglob('HidServ.dll')):
+        d = dll.parent.parent
+        e, _why = g.package(d)
+        if e is None:
+            continue
+        # one build ships in several packages; its declaration is one declaration
+        sig = hashlib.sha1(e['exe'].read_bytes() + (d / 'Files1' / 'Main.ini').read_bytes()).hexdigest()
+        out.setdefault(sig, (g.model_name(dll.relative_to(X).parts[1]), e))
+    _HS = list(out.values())
+    return _HS
+
+
+def kbd_keys(body):
+    """{matrix: (x, y, w, h, default)} of a Kbd static."""
+    out = {}
+    for m in re.finditer(r'Key \{ x: (-?\d+), y: (-?\d+), w: (-?\d+), h: (-?\d+), matrix: (\d+), default: ([^ ,}]+)', body):
+        x, y, w, h, mx, d = m.groups()
+        out[int(mx)] = (int(x), int(y), int(w), int(h), int(d, 0))
+    return out
+
+
+def box(ks):
+    xs = [v[0] for v in ks.values()] + [v[0] + v[2] for v in ks.values()]
+    ys = [v[1] for v in ks.values()] + [v[1] + v[3] for v in ks.values()]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def fit(a, b):
+    """The scale and offset that take `a`'s rectangles onto `b`'s, from the two bounding boxes.
+
+    The registry holds the vendor's drawing cropped and resized to the app's panel, so the
+    numbers are never equal and comparing them raw reports every key of every product. What
+    can be compared is the drawing: same keys, same relative places.
+    """
+    ax0, ay0, ax1, ay1 = box(a)
+    bx0, by0, bx1, by1 = box(b)
+    sx = (bx1 - bx0) / (ax1 - ax0) if ax1 > ax0 else 1.0
+    sy = (by1 - by0) / (ay1 - ay0) if ay1 > ay0 else 1.0
+    return sx, sy, bx0 - ax0 * sx, by0 - ay0 * sy
+
+
+# a key's place after the fit, in pixels of the registry's drawing
+HS_TOL = 4
+
+
+def hs_lines(name, e, body):
+    """What `check_hidserv` would complain about, as a list."""
+    out = []
+    check_hidserv(name, e, body, out.append)
+    return out
+
+
+def check_hidserv(name, e, body, say):
+    pkg = {k['matrix']: (k['x'], k['y'], k['w'], k['h'], k['code']) for k in e['keys']}
+    reg = kbd_keys(body)
+    if not pkg or not reg:
+        return
+    agree = True
+    if set(pkg) != set(reg):
+        only_p, only_r = sorted(set(pkg) - set(reg)), sorted(set(reg) - set(pkg))
+        say(f'keys: only in the package {only_p[:8]}, only in the registry {only_r[:8]}')
+        agree = False
+    both = sorted(set(pkg) & set(reg))
+    wrong = [m for m in both if pkg[m][4] != reg[m][4]]
+    if wrong:
+        say(f'{len(wrong)} of {len(both)} keys carry another default, e.g. matrix {wrong[0]}: '
+            f'package {pkg[wrong[0]][4]:#x}, registry {reg[wrong[0]][4]:#x}')
+        agree = False
+    if both:
+        sx, sy, dx, dy = fit({m: pkg[m] for m in both}, {m: reg[m] for m in both})
+        off = [m for m in both
+               if abs(pkg[m][0] * sx + dx - reg[m][0]) > HS_TOL or abs(pkg[m][1] * sy + dy - reg[m][1]) > HS_TOL
+               or abs(pkg[m][2] * sx - reg[m][2]) > HS_TOL or abs(pkg[m][3] * sy - reg[m][3]) > HS_TOL]
+        if off:
+            # the vendor ships several builds of one model, with the same key table and
+            # another drawing; the registry holds one of them. That is not the entry being
+            # wrong, so it is worth saying which it is.
+            which = ('the key table and the defaults agree, so the entry holds another build '
+                     'of this model' if agree else 'and the key table differs too')
+            say(f'{len(off)} of {len(both)} keys are drawn elsewhere '
+                f'(scale {sx:.3f}/{sy:.3f}), e.g. matrix {off[0]}: package {pkg[off[0]][:4]}, '
+                f'registry {reg[off[0]][:4]} -- {which}')
+    stride = re.search(r'hs: Some\(Hs \{ stride: (0x[0-9a-f]+)', body)
+    if stride and int(stride.group(1), 16) != e['stride']:
+        say(f"stride: package {e['stride']:#x}, registry {stride.group(1)}")
+    # glen is 8 + 0x16 + two bytes per lighting mode, so it is only the vendor's word when the
+    # package named its modes; a build whose Lang0409.ini is missing says nothing about it
+    if e['leds']:
+        want = 8 + 0x16 + 2 * len(e['leds'])
+        got = re.search(r'\bglen: (0x[0-9a-f]+|\d+)', body)
+        if got and int(got.group(1), 0) != want:
+            say(f"glen: package {want} ({len(e['leds'])} lighting modes), registry {int(got.group(1), 0)}")
+        leds = leds_of(body)
+        if leds and [l['hw'] for l in e['leds']] != leds:
+            say(f"lighting modes: package {[l['hw'] for l in e['leds']]}, registry {leds}")
+
 def pkg_of(path):
     """The package a file came out of.
 
@@ -460,6 +608,45 @@ def main():
         else:
             clean += 1
 
+    # The InstallShield keyboards, whose declaration is a key table inside the driver .exe
+    # and a layout ini beside it rather than an ini this script can read on its own.
+    named = named_kbs(src)
+    for name, e in hidserv():
+        if only and only not in name.lower():
+            continue
+        want = model_codes(name)
+        cands = [c for c in named if model_codes(c[1]) & want]
+        # A package whose drawing an entry holds key for key is that entry's product, whatever
+        # the two are called: the GAMINC ESSENTIALS S129W is sold under no K number and is the
+        # same build as the K630-RGB, so matching on the name alone calls it unknown.
+        if not any(not hs_lines(name, e, kbs[c[2]]) for c in cands):
+            twin = next((c for c in named if 'hs: Some' in kbs[c[2]] and not hs_lines(name, e, kbs[c[2]])), None)
+            if twin:
+                clean += 1
+                if not cands:
+                    print(f'\n{name} is the same build as {twin[0]}, under another name')
+                continue
+        if not cands:
+            absent.append(f"{name} {e['ids'][0][0]:04x}:{e['ids'][0][1]:04x} "
+                          f"{len(e['keys'])} keys, no registry entry")
+            continue
+        # several entries can share a model code; the package agrees with the registry when
+        # one of them agrees with it, the same rule the password groups get
+        best = None
+        for key, nm, kbn in cands:
+            got = []
+            check_hidserv(name, e, kbs[kbn], got.append)
+            if best is None or len(got) < len(best[1]):
+                best = ((key, nm, kbn), got)
+        (key, nm, kbn), lines = best
+        if lines:
+            bad += 1
+            print(f'\n{name}  ->  {key} ({kbn})')
+            for l in lines:
+                print('   ', l)
+        else:
+            clean += 1
+
     # The other direction. An entry with no package behind it is not wrong, but it is what a
     # regeneration would drop without saying so, and the registry has to outlive that.
     if not only:
@@ -477,6 +664,8 @@ def main():
                     have_mouse.add((int(o['VID'], 0), int(o[k], 0)))
                 except (KeyError, ValueError):
                     pass
+        for _name, e in hidserv():
+            have_kb.add((e['ids'][0][0], e['ids'][0][1], ()))
         for f in sorted(X.rglob('Config.ini')):
             o = ini(f).get('Option', {})
             txt = b64(o.get('VID', '')).replace(o.get('Company', 'Redragon'), '').strip()
@@ -488,7 +677,7 @@ def main():
         # files, so for those "no KB.ini or Cfg.ini carries these ids" does not mean the package
         # is missing: it means this script cannot recognise theirs. Counting them as orphans
         # turned 29 into 271 and would have been a frightening number with nothing behind it.
-        other = ('byk', 'xy', 'via', 'hs', 'jl', 'du', 'st', 'mk', 'mg')
+        other = ('byk', 'xy', 'via', 'jl', 'du', 'st', 'mk', 'mg')
         mine = ('Sino', 'SinoKbd', 'CompxFeature', 'Compx')
         orphans, skipped_fam = [], 0
         for vid, pid, alts, name in mods:
