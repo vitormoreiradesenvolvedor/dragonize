@@ -685,7 +685,7 @@ mod tests {
     #[test]
     fn every_function_reads_back_as_the_one_that_was_written() {
         let mut n = 0;
-        let mut trip = |f: Func, n: &mut i32| {
+        let trip = |f: Func, n: &mut i32| {
             let Some(b) = encode_func(&f) else { return };
             assert_eq!(decode_func(b), Some(f.clone()), "{f:?} wrote {b:?}");
             *n += 1;

@@ -464,7 +464,7 @@ mod tests {
     #[test]
     fn every_function_reads_back_as_the_one_that_was_written() {
         let mut n = 0;
-        let mut trip = |f: Func, n: &mut i32| {
+        let trip = |f: Func, n: &mut i32| {
             let Some(b) = encode_func(&f) else { return };
             assert_eq!(decode_func(b), Some(f.clone()), "{f:?} wrote {b:?}");
             *n += 1;
@@ -553,7 +553,7 @@ mod tests {
         assert_eq!(crate::models::identify_psd(0x25a7, 0xfa68, cid, mid).map(|m| m.key), Some("m656"));
     }
 
-    use super::*;
+    
 
     fn model() -> &'static Model {
         crate::models::MODELS.iter().find(|m| m.proto == crate::models::Proto::Compx).unwrap()

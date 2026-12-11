@@ -658,4 +658,63 @@ mod tests {
             }
         }
     }
+
+    /// No product may write two of its buttons to the same place.
+    ///
+    /// Every protocol addresses a button by `slot(i).off`: Holtek writes four bytes at
+    /// `profile base + off`, Bydui indexes `off * 4` into the key buffer, Libdc adds it to a
+    /// property id, Mosart and Pixart use it as a key number, xyui puts it in the packet. So
+    /// two slots sharing an `off` is not a cosmetic duplicate: assigning one button silently
+    /// reassigns the other, and the mouse obeys. Nothing in the window could show that -- the
+    /// two rows are separate and both read back the same bytes, which look right.
+    ///
+    /// This is the mouse counterpart of `no_keyboard_claims_one_slot_twice`, and the registry
+    /// is where it can be checked without owning all 391 products.
+    #[test]
+    fn no_product_writes_two_buttons_to_one_place() {
+        for m in MODELS {
+            let n = m.slot_count();
+            let mut seen: Vec<(u16, usize)> = Vec::new();
+            for i in 0..n {
+                let off = m.slot(i).off;
+                if let Some(&(_, j)) = seen.iter().find(|&&(o, _)| o == off) {
+                    panic!("{} writes slot {i} and slot {j} both to {off:#x}", m.key);
+                }
+                seen.push((off, i));
+            }
+        }
+    }
+
+    /// And every one of those places has to exist on the device.
+    ///
+    /// The bounds come from the code that does the writing, not from the field's name: the
+    /// Holtek path writes four bytes at `base + off` inside a profile block of
+    /// `PROFILE_IMAGE` bytes whose first 34 hold the stage and the five DPI stages, Bydui
+    /// resizes the key buffer to `4 * 6` bytes and skips anything past it, and Pixart's
+    /// `code` packs button 3..=10 into a 13-byte bit stream with 11 kept apart, so an `off`
+    /// of 12 would read somebody else's bits.
+    ///
+    /// A slot out of bounds is worse than a slot that does nothing: bd and the Holtek bulk
+    /// image silently drop it, so the button looks assignable and never takes.
+    #[test]
+    fn every_button_has_a_place_on_the_device() {
+        for m in MODELS {
+            for i in 0..m.slot_count() {
+                let off = m.slot(i).off as usize;
+                match m.proto {
+                    Proto::Holtek | Proto::HoltekBulk => {
+                        assert!(
+                            off + 4 <= crate::device::PROFILE_IMAGE,
+                            "{} slot {i} writes {off:#x}..{:#x} of a {:#x}-byte profile",
+                            m.key, off + 4, crate::device::PROFILE_IMAGE
+                        );
+                        assert!(off >= 34, "{} slot {i} at {off:#x} lands in the dpi stages", m.key);
+                    }
+                    Proto::Bydui => assert!(off * 4 + 4 <= 24, "{} slot {i} indexes {off} of 6 keys", m.key),
+                    Proto::Pixart => assert!(off <= 11, "{} slot {i} is button {off}, past the stream", m.key),
+                    _ => {}
+                }
+            }
+        }
+    }
 }
