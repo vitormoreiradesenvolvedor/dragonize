@@ -16,6 +16,9 @@ The drivers keep their tables in code, so each package's are read from its decom
 Key bytes (mo.rs): [1, code] function code, [0, n] the key's own function (2 DPI+, 3 DPI-,
 4 fire key, 5 ALT, 6 CTRL, 7 SHIFT, 8 HOME).
 """
+import sys
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+import layout
 import json
 import pathlib
 import sys
@@ -51,7 +54,7 @@ def main():
     res = []
     for p in PKGS:
         photo = R / 'emu' / f"mosart-{p['name'].lower()}.png"
-        Image.open(R / p['dir'] / 'skins' / p.get('skin', 'button_normal.jpg')).convert('RGB').crop(p['crop']).save(photo)
+        Image.open(layout.one(p['dir']) / 'skins' / p.get('skin', 'button_normal.jpg')).convert('RGB').crop(p['crop']).save(photo)
         keys = [dict(index=s, x=x - 12, y=y - 12, w=24, h=24, type=b[0], p1=b[1], p2=b[2], code=b[3] << 24) for s, (x, y), b in p['keys']]
         res.append(dict(name=p['name'], package=p['package'], family='mosart', vid=p['vid'], pids=p['pids'], sensor='mosart',
                         table=p['table'], proto='Mosart', photo=str(photo), stages=5, keys=keys))

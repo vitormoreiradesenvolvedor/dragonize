@@ -6,6 +6,9 @@ Lighting only: the drivers' skins comment out the macro buttons, so the original
 Effects = the DFM list behind text ids 0x10a.. (index = group * 3 + variant of area 0 [8] / [9 + group]);
 flags per effect from DAT_006b68ec (0x80 speed, 0x40 colour). See NOTES.md "K598-KNS / K599".
 """
+import sys
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+import layout
 import json
 import os
 import sys
@@ -25,7 +28,7 @@ def main():
             for i, (nm, f) in enumerate(zip(EFFECTS, FLAGS))]
     res = []
     for name, pkg, skin, pid in MODELS:
-        photo = f'{ROOT}/{pkg}/app/skins/{skin}/keyboard_led_normal.bmp'
+        photo = str(layout.one(f'x/Teclados/{pkg}/app/skins/{skin}') / 'keyboard_led_normal.bmp')
         # general block: the standard lighting part, then area 0 (0x18) and area 1 (0x6a) as read
         res.append(dict(name=name, psd=[0] * 6, family='mosart', build='', vid=0x062a, pid=pid, alt_pids=[],
                         glen=8 + 0x16 + 2 * len(leds) + 0x18 + 0x6a, pro=0, key=0, rgb=0, rgb_read=False,

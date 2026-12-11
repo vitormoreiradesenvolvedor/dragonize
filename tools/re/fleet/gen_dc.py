@@ -10,6 +10,9 @@ view/img/mouse.png (cropped to its content, 320 px high). Marks: picked by hand 
 (the UI's callouts .m1.msbg>.nI follow the order of the mode's <key> list: L R wheel, side
 buttons, the buttons behind the wheel). DPI register = ceil(cpi / 50) (getDpiValue). Protocol: dc.rs.
 """
+import sys
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+import layout
 import json
 import pathlib
 import re
@@ -38,7 +41,7 @@ def attrs(s):
 def main():
     res = []
     for p in PKGS:
-        view = R / p['dir'] / 'view'
+        view = layout.one(p['dir']) / 'view'
         drv = re.sub(r'<!--.*?-->', '', (view / 'xml/driver.xml').read_text('utf-8'), flags=re.S)
         codes = {a['task']: a['code'] for a in map(attrs, re.findall(r'<key\s([^>]*)>', drv)) if 'code' in a and 'task' in a}
         conf = (view / 'xml/configuration.xml').read_text('utf-8')
