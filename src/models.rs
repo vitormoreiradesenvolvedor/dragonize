@@ -582,8 +582,10 @@ mod tests {
         // until tools/isoverlay.py (tools/re/fleet/hs_entry.py builds the entry), and the
         // K705WG-R-PRO, whose 1a2c:7301 was in no entry at all (xy_entry.py), and the three
         // duilib keyboards gen_duilib_kb.py could not see while it filtered on the old
-        // download layout: K774-WL, K711GBP-WL and the S164W / S163 combo's keyboard
-        assert_eq!(MODELS.len(), 397);
+        // download layout: K774-WL, K711GBP-WL and the S164W / S163 combo's keyboard, and
+        // the mouse that ships in the K654-RGB / K670-RGB / K771BGP / K774-WL combos,
+        // whose 320f:221c and 221d were in no entry (du_mouse_entry.py)
+        assert_eq!(MODELS.len(), 398);
         let cobra = identify(VID, 0xfc30, 0x0100).unwrap();
         assert_eq!(cobra.key, "m711");
         assert_eq!(cobra.slot_count(), 10);

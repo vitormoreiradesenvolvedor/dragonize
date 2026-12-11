@@ -995,3 +995,60 @@ Not a parameter block in the sense I had assumed. The declarations around it are
 `ScreenCY`, `MaxScreenFrame` and `RGBScreen`, and the driver writes `%sscreen_img%d.png`, so
 these are the keyboards with a small RGB display and this is its geometry and frame count.
 Dragonize dumps the 0x20 bytes; it does not yet know which field is which.
+
+### Every remaining family read, and the fit rule corrected (2026-12-11)
+
+With the keyboard families done, the rest of the fleet was compared the same way, build by
+build, against what `emu/` already holds. Nothing had to be emulated again:
+
+| family | builds read | result |
+|---|---|---|
+| sino keyboards (`kbd.json`, `kbd_add`, `kbd_var`, `kbd_s176`) | 124 | 122 agree rectangle for rectangle, 0 missing |
+| VIA (`gen_via.py`) | 4 | all four agree, and the registry's fifth (K751) is a keyboard whose definition is no longer in the fleet |
+| compx mice (`compx.json`, `compx_add.json`) | 45 | every id in an entry |
+| sino_old, xyui, bydui, libdc, mosart, pixart mice | 23 | every id in an entry |
+| st / mk / mg keyboards | 6 | every id in an entry |
+| duilib mice | 20 | two ids in no entry: see below |
+
+`gen_via.py` was never broken. It takes `OUT.json PHOTO_DIR`, and running it with one argument
+is what produced the `IndexError`.
+
+**The fit rule has a second half.** The rule derived for HidServ and xyui -- use the vendor's
+drawing as it is, and resize one wider than 650 -- made 108 of the sino keyboards agree but put
+the K585-PRO at 5 rectangles of 47. Its entry's picture is 361x300 and the package's is 403x335:
+the drawing is fitted into **650 x 300**, not just 650 wide. With the height in the rule the
+K585-PRO agrees to the pixel, and nothing that agreed before changes, since no other package's
+drawing is over 300 tall.
+
+The two sino builds that still differ are both the vendor shipping two drawings of one keyboard,
+which is the same thing the K630-RGB does:
+
+- **K539** (package `640-_Anubis_K539-PRO`) is the `k607p-kbs` entry: 87 keys, identical
+  defaults, identical glen 0x88, the same 22 lighting modes, and two rectangles 3 px apart. The
+  entry now carries the name `K607P-KBS / K539-PRO`, because a K539-PRO owner had no way to
+  guess which model to pick.
+- **K631RGB-PRO** (package `645-CASTOR_PRO_K631RGB-PRO-P`) is the `k631-rgb` entry: 68 keys on
+  both sides, 66 shared slots, built from a 628x210 drawing while this package draws 674x229.
+
+### The mouse in four keyboard combos (2026-12-11)
+
+`320f:221c` and `320f:221d` are in no entry, and they are the mouse that ships with the
+K654-RGB, K670-RGB, K771BGP and K774-WL. One mouse: both packages give the same nine buttons and
+the same render, with 221c the wired link and 221d the 2.4 GHz one.
+
+`du_mouse_entry.py` writes it. Everything but the picture is the vendor's, and each mapping was
+checked against the M694-RGB entry first:
+
+| field | where it comes from | checked |
+|---|---|---|
+| sensor | the package's 520-step cpi table is the registry's `0xb03c`, entry for entry | identical |
+| dpi | `(0, 519)`, the ends of that table | identical |
+| off | the key's index in the package's table | identical |
+| defaults | `(p1 << 8) \| type` | reproduces all seven of the M694-RGB's |
+
+The picture is the one approximation. The registry's mouse pictures are all 189x270 with the
+callout marks placed by hand, so the writer fits the package's own render into 189x270 and
+carries each rectangle's centre through the same fit. Run against the M694-RGB it lands within
+a few pixels of the hand-placed marks (94 vs 95, 82 vs 81, 92 vs 93, the worst 134 vs 145),
+which is also what shows that the registry's picture is that render. Only the drawing is
+approximate: a button is addressed by its `off`, which is read from the package.
