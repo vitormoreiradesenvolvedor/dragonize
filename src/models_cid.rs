@@ -12,6 +12,8 @@ pub static COMPX_IDS: &[(&str, u8, u8)] = &[
     ("m693-rgb", 0x17, 0x23),       // M693-RGB, app
     ("m719-wl", 0x17, 0x29),        // M719-WL, app
     ("m729-wl", 0x17, 0x31),        // M729-WL, HORIZON wireless M729-WL
+    ("m732-wl", 0x17, 0x3f),        // M732-WL, REGULUS WIRELESS M732-WL
+    ("m733-ult", 0x17, 0x36),       // M733-ULT, AEROMECH ULTRA M733-ULT
     ("m734wb-wl", 0x17, 0x32),      // M734WB-WL, ZETA wireless M734WB-WL
     ("m810rgb-max", 0x17, 0x1e),    // M810RGB-MAX, app
     ("m814rgb-pro", 0x17, 0x07),    // M814RGB-PRO, app
@@ -29,11 +31,13 @@ pub static COMPX_IDS: &[(&str, u8, u8)] = &[
     ("m916-pro-1k", 0x17, 0x05),    // M916-PRO-1K, app
     ("m916-pro-4k", 0x17, 0x06),    // M916-PRO-4K, app
     ("m916-std-1k", 0x17, 0x14),    // M916-STD-1K, app
+    ("m916ob-ult", 0x17, 0x24),     // M916OB-ULT, app
     ("m917-pro", 0x17, 0x21),       // M917-PRO, app
     ("m918-pro", 0x17, 0x0b),       // M918-PRO, app
     ("m919-ult", 0x17, 0x34),       // M919-ULT, SPARDA M919-ULT
     ("m919ob-ult", 0x17, 0x34),     // M919OB-ULT, SPARDA M919OB-ULT
     ("m919w-ult", 0x17, 0x34),      // M919W-ULT, SPARDA M919W-ULT
+    ("m921-wl", 0x17, 0x3e),        // M921-WL, AZZINOTH  M921-WL
     ("m923-wl", 0x17, 0x2d),        // M923-WL, STEALTH WIRELESS M923-WL
     ("m925-wl", 0x17, 0x2c),        // M925-WL, VIPER WIRELESS  M925-WL
     ("m925-wl-f", 0x17, 0x2b),      // M925-WL-F, VIPER FLY M925-WL-F
