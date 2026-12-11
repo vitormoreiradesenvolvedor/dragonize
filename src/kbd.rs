@@ -1881,6 +1881,65 @@ pub fn xy_packets(kb: &Kbd, c: &KbConfig, palettes: &[[u32; COLORS]]) -> Vec<[u8
 
 #[cfg(test)]
 mod tests {
+
+    /// Every function the app can put on a key, through all six of the encodings the
+    /// keyboards use, back to the same function.
+    ///
+    /// 215 products speak this protocol, more than half the registry, and `Kbd::code` picks
+    /// between six encodings by the product's flags. Only the default one had been exercised.
+    /// A key that encodes to the wrong code puts the wrong function in the keyboard: it
+    /// obeys, and what it was told is wrong.
+    ///
+    /// The domain is what the app can actually produce, not every bit pattern:
+    ///
+    /// - usages `usage_key` names, because the assign dialog captures a key by name and a
+    ///   usage with no name can never reach an encoder. Sweeping all 256 reports a collision
+    ///   in `byk`, where `Fn` is `0xb00000` and usage 0xb0 encodes to the same thing, but
+    ///   nothing names 0xb0 so no one can ask for it.
+    /// - modifiers only as the combo builder makes them (CTRL 1, SHIFT 2, ALT 4, WIN 8), and
+    ///   only for the encodings whose `Kbd::combos()` is true. `xy` and `hs` are offered no
+    ///   combo at all, and `xy` does drop a modifier given one anyway.
+    #[test]
+    fn every_function_reads_back_through_all_six_encodings() {
+        let pairs: [(&str, fn(&KFunc) -> u32, fn(u32) -> KFunc, bool); 6] = [
+            ("default", |f| f.encode(), KFunc::decode, true),
+            ("byk", byk_code, byk_func, true),
+            ("xy", xy_code, xy_func, false),
+            ("via", via_code, via_func, true),
+            ("hs", hs_code, hs_func, false),
+            ("du", du_code, du_func, true),
+        ];
+        for (name, enc, dec, combos) in pairs {
+            let mut n = 0;
+            let mut trip = |f: KFunc, n: &mut i32| {
+                let c = enc(&f);
+                // u32::MAX is the encoders' "this product cannot do that"
+                if c == u32::MAX {
+                    return;
+                }
+                assert_eq!(dec(c), f, "{name}: {f:?} wrote {c:#010x}");
+                *n += 1;
+            };
+            for usage in 1..=0xffu8 {
+                if crate::device::key_usage(&crate::device::usage_key(usage)) != Some(usage) {
+                    continue;
+                }
+                for mods in 0..=if combos { 0x0f } else { 0 } {
+                    trip(KFunc::Key { usage, mods }, &mut n);
+                }
+            }
+            for m in 0..=4u8 {
+                trip(KFunc::Mouse(m), &mut n);
+            }
+            for &(u, _) in MEDIA.iter() {
+                trip(KFunc::Media(u), &mut n);
+            }
+            trip(KFunc::Fn, &mut n);
+            trip(KFunc::Disabled, &mut n);
+            assert!(n >= 100, "{name} only round-tripped {n} functions, a table must have shrunk");
+        }
+    }
+
     use super::*;
 
     /// A window holding nothing for a mode must not write anything into it.
