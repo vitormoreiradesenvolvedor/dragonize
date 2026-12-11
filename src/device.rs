@@ -1585,7 +1585,58 @@ mod tests {
         }
     }
 
+        /// Every key this protocol can name, not the three the older test spot-checks.
+    ///
+    /// 59 products speak Holtek, more than any other mouse protocol here, and a key that
+    /// encodes to the wrong usage puts the wrong key on the mouse: it obeys, and what it was
+    /// told is wrong. The usages are swept rather than sampled because a single bad row in
+    /// the table is exactly what sampling walks past.
     #[test]
+    fn every_key_this_protocol_names_reads_back_as_itself() {
+        let mut n = 0;
+        for u in 1..=0xffu8 {
+            let name = usage_key(u);
+            // usage_key answers for everything; only the ones it gives a real name to are
+            // offered in the menu, and only those have to survive the trip
+            let Some(back) = key_usage(&name) else { continue };
+            if back != u {
+                // two usages can share a name (the keypad's digits); the trip still has to
+                // land on a key that means the same thing
+                assert_eq!(usage_key(back), name, "usage {u:#x} and {back:#x} disagree on {name}");
+                continue;
+            }
+            let f = Func::Key(name.clone());
+            let b = encode_func(&f).unwrap_or_else(|| panic!("{name} ({u:#x}) does not encode"));
+            // The one ambiguity in the whole space, and it is the vendor's, not a fault here.
+            // Advanced item 12 is the driver's Search shortcut and hid.exe implements it as
+            // VK_F3, so its code IS the plain F3 code. The same bytes reach the mouse either
+            // way and it sends F3 either way; only the label the app reads back differs.
+            // Nothing to repair on the wire, so it is named here rather than papered over.
+            if u == 0x3c {
+                assert_eq!(b, ADVANCED_CODES[11], "F3 no longer shares Advanced 12's code");
+                continue;
+            }
+            assert_eq!(decode_func(b), Some(f), "{name} ({u:#x}) wrote {b:?}");
+            n += 1;
+        }
+        assert!(n >= 80, "only {n} keys round-tripped, the table must have shrunk");
+    }
+
+    /// Every media key the menu offers, for the same reason.
+    #[test]
+    fn every_media_key_reads_back_as_itself() {
+        let mut n = 0;
+        for i in 1..=crate::du::MEDIA.len() as u8 {
+            let f = Func::Media(i);
+            if let Some(b) = encode_func(&f) {
+                assert_eq!(decode_func(b), Some(f), "media {i} wrote {b:?}");
+                n += 1;
+            }
+        }
+        assert_eq!(n, crate::du::MEDIA.len(), "a media key stopped encoding");
+    }
+
+#[test]
     fn button_codes_round_trip() {
         for f in [Func::Click, Func::Menu, Func::Middle, Func::Back, Func::Forward, Func::Key("J".into()),
             Func::Key("7".into()), Func::Media(5), Func::Dpi(1), Func::Dpi(2), Func::Dpi(3), Func::ProfileSwitch,
