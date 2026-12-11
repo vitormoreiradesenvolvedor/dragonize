@@ -501,7 +501,10 @@ mod tests {
                 worst = (m.key, bad);
             }
         }
-        assert!(n <= 192, "{n} keys have no place on their photo, was 192 ({worst:?})");
+        // 213 since the K705WG-R-PRO: its vendor skin draws 68 of the 104 keys its table
+        // holds, and the other 36 keep their spare cells rather than being left out of the
+        // entry, which is what would make them unassignable
+        assert!(n <= 213, "{n} keys have no place on their photo, was 213 ({worst:?})");
         // and the tab lays them out 22 to a row in two rows, so no product may exceed that
         assert!(worst.1 <= 44, "{} has {} unplaced keys, more than two rows", worst.0, worst.1);
     }
@@ -575,8 +578,9 @@ mod tests {
         // + KUMARA K552-RGB-1, read off the keyboard (tools/re/fleet/gen_hidserv_live.py),
         // the seven keyboards of the vendor's current catalogue that this had never held, and
         // the APAS K535 and CASS K645W, whose InstallShield packages could not be unpacked
-        // until tools/isoverlay.py (tools/re/fleet/hs_entry.py builds the entry)
-        assert_eq!(MODELS.len(), 393);
+        // until tools/isoverlay.py (tools/re/fleet/hs_entry.py builds the entry), and the
+        // K705WG-R-PRO, whose 1a2c:7301 was in no entry at all (xy_entry.py)
+        assert_eq!(MODELS.len(), 394);
         let cobra = identify(VID, 0xfc30, 0x0100).unwrap();
         assert_eq!(cobra.key, "m711");
         assert_eq!(cobra.slot_count(), 10);

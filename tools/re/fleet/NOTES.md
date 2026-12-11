@@ -130,6 +130,28 @@ What it found, and what was done:
 Seventeen more packages differ from their entry in geometry alone, always with the key table and
 the defaults agreeing: the vendor ships several builds per model and the registry holds one.
 
+### The xyui family, audited too (2026-12-11)
+
+`gen_xyui.py` runs as it stands, and its 31 builds were held against the registry the same
+way. These products have an id of their own, so matching needs no names.
+
+- 30 of the 31 agree with their entry.
+- **K705WG-R-PRO, 1a2c:7301, was in no entry at all** -- not that id, not that model. The app
+  would have answered "id not in the registry" to it, which is issue #2's and #43's shape.
+  `xy_entry.py` built the entry; `MODELS.len()` is 394.
+- The two that looked different were the two whose skin is wider than 650: the rule is that
+  the vendor's keyboard image is used as it is, and only a wider one is resized to 650 with
+  its rectangles scaled. Under that rule they agree too.
+
+Its skin draws 68 of the 104 keys its table holds. The other 36 are kept in the entry with no
+rectangle, as 40 products already do, so the spare cells in the key tab reach them; leaving
+them out of the entry is what would make them unassignable. That is why the unplaced-key
+ratchet in `models.rs` went from 192 to 213.
+
+Both entry writers were held to the entries already there: `hs_entry.py` reproduces KB173
+(K589-RGB) and `xy_entry.py` reproduces KB131 (K521-E) byte for byte, including every
+rectangle and every lighting mode.
+
 `hs_entry.py` writes one entry from one package. The geometry rule it uses was confirmed against
 the entries already there: crop the vendor photo to the bounding box of its keys plus a 14 pixel
 margin, resize to 650 wide, scale the rectangles with it. For K589-RGB, K596-RGB, K563-RGB and
