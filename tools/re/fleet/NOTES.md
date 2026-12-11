@@ -83,8 +83,57 @@ Re-extracting a package already marked done means deleting its `.done` first.
 
 Runs now:
 - `fetch_all.py`, `extract_all.py`, `fingerprint.py`, `classify.py`
+- `fix_installshield.py`, the InstallShield second pass (below)
 - `audit_registry.py`, which needs nothing but the packages and the registry
 - `gen_compx_ids.py`, which fetches its own packages
+- `gen_hidserv.py`, once `fix_installshield.py` has run: 32 builds out of 46 packages
+
+### The InstallShield packages, and isoverlay.py rewritten (2026-12-11)
+
+Forty-six packages are InstallShield, and none of them had been unpacked in this fleet: there
+was not one `isx.x` directory. `extract_all.py` tries 7z on an .exe it does not recognise, and
+on these 7z succeeds -- it writes `.text`, `.rdata`, `.rsrc` and returns 0 -- so the package was
+marked unpacked and the driver inside was never seen. The same disguise as the Inno 6.3 failure.
+
+`tools/isoverlay.py` was named in these notes but was not in the tree, so the format was worked
+out again. It is the PE overlay, a flat run of records with no table in front of them:
+
+    name \0 path \0 version \0 size \0 data[size]
+
+`size` is decimal ASCII; the run ends where the next four strings stop reading as a record. The
+K552RGB build holds nine: `data1.cab`, `data1.hdr`, `data2.cab`, `ISSetup.dll`, `layout.bin`,
+`setup.exe`, `setup.ini`, `setup.inx`, `_Setup.dll`. `unshield` then opens the cabinet, 124
+files, with `DefaultComponent/<model>.exe`, `HidServ.dll`, `Lang0409.ini` and `Files1/Main.ini`.
+
+One thing to know: `unshield` builds its filenames in fixed buffers and refuses a cabinet whose
+path is long. Two packages held a byte-identical cabinet and only one opened, because the other
+nests a zip inside a directory whose name is a Chinese sentence. `fix_installshield.py` copies
+the cabinet to a short temporary path before opening it.
+
+### What the audit covers now (2026-12-11)
+
+`audit_registry.py` reads the HidServ family too, through `gen_hidserv.py`'s own reader rather
+than a copy of it. It went from `213 agree / 0 disagree / 0 packages with no entry` and 208
+entries it could not read, to **244 agree / 1 disagree / 0 with no entry** and 178 unread.
+
+What it found, and what was done:
+- The APAS K535-KB / K535-KR and the CASS K645W-GP-RGB had no entry at all. Both are now in the
+  registry (`hs_entry.py`), which is why `MODELS.len()` is 393.
+- The GAMINC ESSENTIALS S129W is the K630-RGB's build under another name, key for key, so the
+  entry it already had covers it. The audit says so rather than calling it unknown.
+- One K630 build (the `SP 8503`, `DRAGONBORN 7041` and `K630W-RGB 7401` packages share it) draws
+  its keys elsewhere than the entry does. The key table and every default agree; the vendor
+  ships two drawings of this model and the registry holds the other one. That build's packages
+  have no `Lang0409.ini`, so its lighting modes do not read either -- an entry made from it
+  would be worse than the one there.
+
+Seventeen more packages differ from their entry in geometry alone, always with the key table and
+the defaults agreeing: the vendor ships several builds per model and the registry holds one.
+
+`hs_entry.py` writes one entry from one package. The geometry rule it uses was confirmed against
+the entries already there: crop the vendor photo to the bounding box of its keys plus a 14 pixel
+margin, resize to 650 wide, scale the rectangles with it. For K589-RGB, K596-RGB, K563-RGB and
+K630-RGB that reproduces all 97, 97, 97 and 60 rectangles to the pixel.
 
 Does not run yet, and why:
 - `emu/` is empty. Every `gen_*.py` writes a json there and `regen.sh` reads all of them, so the

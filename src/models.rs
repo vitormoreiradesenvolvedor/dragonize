@@ -572,9 +572,11 @@ mod tests {
 
     #[test]
     fn registry_matches_rdcfg() {
-        // + KUMARA K552-RGB-1, read off the keyboard (tools/re/fleet/gen_hidserv_live.py), and
-        // the seven keyboards of the vendor's current catalogue that this had never held
-        assert_eq!(MODELS.len(), 391);
+        // + KUMARA K552-RGB-1, read off the keyboard (tools/re/fleet/gen_hidserv_live.py),
+        // the seven keyboards of the vendor's current catalogue that this had never held, and
+        // the APAS K535 and CASS K645W, whose InstallShield packages could not be unpacked
+        // until tools/isoverlay.py (tools/re/fleet/hs_entry.py builds the entry)
+        assert_eq!(MODELS.len(), 393);
         let cobra = identify(VID, 0xfc30, 0x0100).unwrap();
         assert_eq!(cobra.key, "m711");
         assert_eq!(cobra.slot_count(), 10);
