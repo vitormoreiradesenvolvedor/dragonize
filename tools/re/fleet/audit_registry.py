@@ -26,8 +26,20 @@ And for a mouse package (Cfg.ini, the Sinowealth OemDrv builds):
           DPI / DPISET              every stage the vendor preloads is reachable on the slider
           K<i>_1                    Model.buttons and Model.defaults (count, and each code)
 
+And for a CompX package (Config.ini, the "Mouse Drive" builds), whose ids are base64 of the
+company name plus the value:
+
+  [Option]   VID                   the Model's vid
+             CID, DriveName        the CID of src/models_cid.rs
+  [Device<n>] MID                  that entry's MID
+
+One usb id serves dozens of these products and the CID / MID pair the firmware answers to
+command 1 is the only thing that names one, so a pair missing from COMPX_IDS leaves the whole id
+in the selection dialog, and a wrong pair names the wrong mouse.
+
 usage: audit_registry.py [SUBSTRING]        (a substring narrows it to matching packages)
 """
+import base64
 import pathlib
 import re
 import sys
@@ -217,6 +229,12 @@ def check_mouse(cfgp, ms, say):
         vid, pid = int(opt['VID'], 0), int(opt['PID'], 0)
     except (KeyError, ValueError):
         return False
+    # Several keyboard packages carry a Cfg.ini of their own beside their KB.ini, and auditing
+    # one of those as a mouse reports "no entry" for a product the registry holds perfectly
+    # well, only as a keyboard. A mouse package is one that declares a sensor: either a
+    # [SENSOR_n] section or a [DEV_n] with one.
+    if not any(re.fullmatch(r'(SENSOR|DEV)_\d+', k) and 'Sensor' in v for k, v in c.items()):
+        return False
     pids = {pid} | {int(opt[k], 0) for k in ('PID2', 'PIDBT') if k in opt and opt[k].strip()}
     here = [m for m in ms if m['vid'] == vid and ({m['pid']} | set(m['alts'])) & pids]
     if not here:
@@ -255,6 +273,62 @@ def check_mouse(cfgp, ms, say):
     return True
 
 
+def b64(v):
+    try:
+        return base64.b64decode(v).decode('latin1')
+    except Exception:
+        return ''
+
+
+def compx_ids():
+    """{(cid, mid): key} of src/models_cid.rs."""
+    src = (ROOT / 'src/models_cid.rs').read_text()
+    return {(int(c, 0), int(m, 0)): k
+            for k, c, m in re.findall(r'\("([^"]+)", (0x[0-9a-f]+), (0x[0-9a-f]+)\)', src)}
+
+
+def check_compx(cfgp, ids, vids, say):
+    """A CompX package against src/models_cid.rs. Returns False if it is not one."""
+    c = ini(cfgp)
+    o = c.get('Option', {})
+    if 'VID' not in o or 'CID' not in o:
+        return False
+    co = o.get('Company', 'Redragon')
+    vid_txt = b64(o['VID']).replace(co, '').strip()
+    if not re.fullmatch(r'[0-9A-Fa-f]{4}', vid_txt):
+        return False
+    vid = int(vid_txt, 16)
+    if vid not in vids:
+        say(f'no entry carries vid {vid:04x}')
+        return True
+    digits = b64(o['CID']).replace(o.get('DriveName', ''), '').strip()
+    if not digits.isdigit():
+        say(f'the CID does not decode to a number: {b64(o["CID"])!r}')
+        return True
+    cid = int(digits)
+    for n in range(1, int(o.get('DeviceTotal', 1) or 1) + 1):
+        dev = c.get(f'Device{n}') or c.get(f'Drive{n}') or {}
+        mid = dev.get('MID', '')
+        if not mid.isdigit():
+            continue
+        if (cid, int(mid)) not in ids:
+            # one id serves dozens of these, and this pair is the only thing that tells them
+            # apart, so without it the selection dialog offers the whole id
+            say(f'CID {cid} MID {mid} ({o.get("DriveName", "")}) is not in models_cid.rs')
+    return True
+
+
+def pkg_of(path):
+    """The package a file came out of.
+
+    extract_all.py lays packages out as <category>/<package>/..., and when the downloads are
+    handed to it as one flat directory the category is the same word for every one of them. So
+    the package is the first component that is not shared, which is the one after the category.
+    """
+    parts = path.parts
+    return parts[1] if len(parts) > 2 else parts[0]
+
+
 def main():
     only = sys.argv[1].lower() if len(sys.argv) > 1 else None
     src = (ROOT / 'src/models_data.rs').read_text()
@@ -274,7 +348,7 @@ def main():
     inis = sorted(X.rglob('Dev/kb/KB.ini'))
     seen, bad, clean, absent = set(), 0, 0, []
     for kbini in inis:
-        pkg = kbini.relative_to(X).parts[0]
+        pkg = pkg_of(kbini.relative_to(X))
         if only and only not in str(kbini).lower():
             continue
         opt = ini(kbini).get('OPT', {})
@@ -308,9 +382,29 @@ def main():
         else:
             clean += 1
 
+    ids = compx_ids()
+    vids = {m['vid'] for m in mice(src)}
+    for cfgp in sorted(X.rglob('Config.ini')):
+        pkg = pkg_of(cfgp.relative_to(X))
+        if (only and only not in str(cfgp).lower()) or 'Sys32' in cfgp.parts:
+            continue
+        if (pkg, 'compx') in seen:
+            continue
+        lines = []
+        if not check_compx(cfgp, ids, vids, lines.append):
+            continue
+        seen.add((pkg, 'compx'))
+        if lines:
+            bad += 1
+            print(f'\n{pkg}  {cfgp.relative_to(X)}')
+            for l in lines:
+                print('   ', l)
+        else:
+            clean += 1
+
     ms = mice(src)
     for cfgp in sorted(X.rglob('Cfg.ini')):
-        pkg = cfgp.relative_to(X).parts[0]
+        pkg = pkg_of(cfgp.relative_to(X))
         if only and only not in str(cfgp).lower():
             continue
         if (pkg, 'mouse') in seen:
