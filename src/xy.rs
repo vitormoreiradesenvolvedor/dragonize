@@ -33,6 +33,10 @@ pub fn packet(dongle: bool, payload: &[u8]) -> Vec<u8> {
     p
 }
 
+/// Codes that name a mouse button in the same byte a key usage goes in, which every xyui
+/// product's `defaults` confirm: [1, 3, 2, 5, 6] is Click, Menu, Middle, Forward, Back.
+const MOUSE_CODES: [u8; 5] = [1, 2, 3, 5, 6];
+
 pub fn encode_func(f: &Func) -> Option<[u8; 4]> {
     let v = match f {
         Func::Click => 0xd0,
@@ -43,7 +47,17 @@ pub fn encode_func(f: &Func) -> Option<[u8; 4]> {
         Func::Dpi(1) => 0xd8,
         Func::Dpi(2) => 0xd5,
         Func::Dpi(3) => 0xd6,
-        Func::Key(k) => crate::device::key_usage(k)?,
+        Func::Key(k) => match crate::device::key_usage(k)? {
+            // This protocol holds a key as its bare HID usage in the same byte that holds a
+            // mouse button, and the two overlap: every product's own defaults are
+            // [1, 3, 2, 5, 6], which is Click, Menu, Middle, Forward, Back, so 5 and 6 are
+            // taken. Usage 5 is B and usage 6 is C. Writing those would silently turn the
+            // key into Forward or Back, so they are refused and the button keeps what it
+            // had. The protocol cannot say B or C, and pretending otherwise sets a function
+            // nobody asked for.
+            u if MOUSE_CODES.contains(&u) => return None,
+            u => u,
+        },
         Func::Media(i) => {
             let u = *crate::du::MEDIA.get((*i as usize).checked_sub(1)?)?;
             MEDIA.iter().find(|m| m.0 == u)?.1
@@ -124,6 +138,61 @@ pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> s
 
 #[cfg(test)]
 mod tests {
+
+    /// Every function this protocol can name, back as itself.
+    ///
+    /// A button whose bytes decode to something other than what was asked for is the worst
+    /// kind of fault here: the device obeys, and what it was told is wrong. The keys are
+    /// swept rather than sampled, and only usages `usage_key` names are tried, since a key
+    /// is named in order to be assigned.
+    #[test]
+    fn every_function_reads_back_as_the_one_that_was_written() {
+        let mut n = 0;
+        let mut trip = |f: Func, n: &mut i32| {
+            let Some(b) = encode_func(&f) else { return };
+            assert_eq!(decode_func(b), Some(f.clone()), "{f:?} wrote {b:?}");
+            *n += 1;
+        };
+        for u in 1..=0xffu8 {
+            let name = crate::device::usage_key(u);
+            if crate::device::key_usage(&name) != Some(u) {
+                continue;
+            }
+            trip(Func::Key(name), &mut n);
+        }
+        for d in 1..=3u8 {
+            trip(Func::Dpi(d), &mut n);
+        }
+        for i in 1..=crate::du::MEDIA.len() as u8 {
+            trip(Func::Media(i), &mut n);
+        }
+        for f in [Func::Click, Func::Menu, Func::Middle, Func::Back, Func::Forward,
+                  Func::Disabled, Func::ScrollUp, Func::ScrollDown, Func::ProfileSwitch] {
+            trip(f, &mut n);
+        }
+        assert!(n >= 90, "only {n} functions round-tripped, a table must have shrunk");
+    }
+
+    /// B and C cannot be put on a button here, and must not be written as something else.
+    ///
+    /// Usage 5 is B and usage 6 is C, and this protocol holds a key in the same byte as a
+    /// mouse button, where 5 and 6 are Forward and Back. Every product's own defaults say
+    /// so: [1, 3, 2, 5, 6]. Before this, asking for B set the button to Forward with
+    /// nothing said. Refusing leaves the button as it was, which is the honest answer.
+    #[test]
+    fn a_key_that_would_mean_a_mouse_button_is_refused_not_mistaken() {
+        for (name, code) in [("B", 5u8), ("C", 6)] {
+            assert_eq!(crate::device::key_usage(name), Some(code));
+            assert_eq!(encode_func(&Func::Key(name.into())), None, "{name} must not encode");
+            // and the code keeps meaning the button it means
+            assert!(matches!(decode_func([code, 0, 0, 0]), Some(Func::Forward | Func::Back)));
+        }
+        // the letter either side still works: A is usage 4, D is 7
+        for name in ["A", "D"] {
+            let b = encode_func(&Func::Key(name.into())).unwrap();
+            assert_eq!(decode_func(b), Some(Func::Key(name.into())));
+        }
+    }
     use super::*;
 
     #[test]
