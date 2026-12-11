@@ -28,7 +28,13 @@ BUILDS = {'670711b3', 'de32d483', '6051954c', 'dbab1e04', '28bab71d', 'd483a086'
 # 44ff10), photo skins/<CID><MID>/mouse_nr.png. Stage = x, y, ex, chk with (FUN_00450de0)
 # ex = flag | flag << 4, and for the 0x3395 x >> 8 in bits 2-3 / 6-7 (FUN_0040c890: 0x3395
 # x = cpi/50 - 1, from 26100 cpi/100 - 1 with flag; 0x3104 table lookup, flag above 4000).
-DEV_BUILDS = {'43d56b1f', 'bede2dce', '2bb2937b'}
+DEV_BUILDS = {'43d56b1f', 'bede2dce', '2bb2937b', '6124669c'}
+# 6124669c (REDRAGON M914-RGB) checked the same three ways before being trusted, because a
+# build that does not speak this protocol would be handed a product to write to:
+#   SendCommand 0x4523a0: report 8, 17 bytes, the CompX checksum ('U' minus the odd and even
+#     sums), HidD_SetFeature with 3 retries and Sleep(50)
+#   GetData: ReadFile of 0x11 bytes with the buffer's first byte set to 9, the input report
+#   CheckPsd: command 1 as `01 00 00 00 08` plus 4 bytes of (rand %% 100) + 1
 # FUN_0040c890's 0x3104 table (DAT_005de858 / DAT_005de8e8 of 43d56b1f; same bytes in the 3 builds)
 T3104 = list(zip(range(600, 4001, 100), [0x10, 0x12, 0x15, 0x17, 0x1a, 0x1d, 0x1f, 0x22, 0x25, 0x27, 0x2a, 0x2d,
                                          0x2f, 0x32, 0x34, 0x37, 0x3a, 0x3c, 0x3f, 0x42, 0x44, 0x47, 0x4a, 0x4c,
@@ -61,6 +67,27 @@ def nums(s):
     return [int(x, 0) for x in re.findall(r'0x[0-9a-fA-F]+|\d+', s or '')]
 
 
+# Sensor 0x3325 of a DEV_n build, read out of its own OemDrv.exe rather than emulated: the
+# code compares the sensor against 0x3325 and then walks a pair of parallel arrays, cpi at
+# 0x5de718 and register at 0x5de970, 4 bytes each, with the loop bounded at 0x95 entries of
+# which 49 are filled (200..5000 cpi, step 100). Build 6124669c, the REDRAGON M914-RGB
+# installer, whose Cfg.ini DPI= list tops out at 5000 as the table does.
+#
+# This is per build, not per sensor: the M913's build declares the same Sensor=0x3325 and
+# carries a longer table (to 10000), and the M808-KS's a longer one still (to 16000), with
+# the same DR, DM and DPIH in the ini. So there is nothing in a package to borrow a ladder
+# from, which is why this one is read from the binary it belongs to.
+T3325 = [
+    (200, 4), (300, 6), (400, 8), (500, 11), (600, 13), (700, 15), (800, 18), (900, 20),
+    (1000, 22), (1100, 25), (1200, 27), (1300, 29), (1400, 32), (1500, 34), (1600, 36),
+    (1700, 39), (1800, 41), (1900, 43), (2000, 46), (2100, 48), (2200, 50), (2300, 52),
+    (2400, 55), (2500, 57), (2600, 59), (2700, 62), (2800, 64), (2900, 66), (3000, 69),
+    (3100, 71), (3200, 73), (3300, 76), (3400, 78), (3500, 80), (3600, 83), (3700, 85),
+    (3800, 87), (3900, 90), (4000, 92), (4100, 94), (4200, 97), (4300, 99), (4400, 101),
+    (4500, 104), (4600, 106), (4700, 108), (4800, 111), (4900, 113), (5000, 115)
+]
+
+
 def table(sensor, builtin):
     if sensor == 0x3330:
         return [(c, c // 50 - 1) for c in range(50, 7201, 50)] + [(c, c // 100 - 1 | 0x100) for c in range(7300, 12001, 100)]
@@ -81,11 +108,14 @@ def dev_table(sensor, sec, opt):
         t = [(c, c // 50 - 1 if c < 26100 else c // 100 - 1) for c in range(50, top + 1, 50)]
     elif sensor == 0x3104:
         t = T3104
+    elif sensor == 0x3325:
+        t = T3325
     else:
         return None
     out = []
     for c, x in t:
-        f = int(c >= 26100) if sensor == 0x3395 else int(c > 4000) if sensor == 0x3104 else 0
+        f = (int(c >= 26100) if sensor == 0x3395 else int(c > 4000) if sensor == 0x3104 else
+             int(c > 5000) if sensor == 0x3325 else 0)
         ex = f | f << 4
         if sensor == 0x3395:
             ex |= (x >> 8) << 2 | (x >> 8) << 6
@@ -123,7 +153,9 @@ def code(kind, c, p):
 
 
 def main():
-    builtin = {int(k, 16): [tuple(x) for x in v] for k, v in json.load(open(R / 'emu/sino_old_builtin.json')).items()}
+    f = R / 'emu/sino_old_builtin.json'
+    builtin = ({int(k, 16): [tuple(x) for x in v] for k, v in json.load(open(f)).items()}
+               if f.exists() else {})
     out, seen = [], set()
     for drv in sorted((R / 'x').rglob('OemDrv.exe')):
         build = hashlib.sha256(drv.read_bytes()).hexdigest()[:8]
