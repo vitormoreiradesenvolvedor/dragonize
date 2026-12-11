@@ -679,3 +679,54 @@ sino.rs s8832_*: reads 4 + 8, writes 4, 8, 6 (matrix from the UI, macros zero). 
 - M601-3 / S101-3 (Config.exe + hid.exe + REDRAGON_MOUSE.sys, PixArt 093a:2530): a kernel filter driver
   does the remapping on Windows (DeviceIoControl); nothing to port without reversing the .sys.
 - NOEXE (no driver in the download): S139, K552W-RGB-JPTI, K617GGB-RGB-M.
+
+## Layout variants, and why the generator used to lose them (2026-12-11)
+
+`gen_kbd.py` deduplicated on `(name, vid, pid)`. That is right for the many
+packages that ship the same product twice, and wrong for a **layout variant**:
+the vendor's European build of the K762-RGB-PRO declares the same name and the
+same ids as the PK build, the same password, and a different key set (106 keys
+against 105, with slots 10 and 75 the other lacks and without its slot 80).
+The first package met won and the other was dropped in silence.
+
+The signature now includes the sorted matrix slots, which surfaces exactly
+four products with real variants and nothing else:
+
+| product | key counts |
+|---|---|
+| K618RGB-PRO | 94, 118 |
+| K762-RGB-PRO | 105, 106 |
+| K649-RGB | 82, 83 |
+| K653-RGB | 96, 97 |
+
+Two of those pairs answer different passwords, so each is identified on its
+own. The K618 and K762 pairs share one password, and the app offers both and
+asks, which is what it already does for the ids several products share.
+
+## The one audit finding that cannot be generated (2026-12-11)
+
+`audit_registry.py` reports the M914 / M914W, `CID 0x33 MID 0x05`, in two
+packages. Its `Cfg.ini` declares everything except the thing that matters:
+
+    VID=0x25A7  PID=0xFA7B  CID=0x33  MID=0x05
+    Sensor=0x3325  DPIH=35  DM=5  DPI=500,1000,2000,3000,5000
+
+`Model.sensor` is a key into `SENSORS`, whose ladder comes from a table
+compiled into the driver and read out by emulation, the same blocker as
+`gen_sino`, `gen_sino_old` and the RDCfg mice.
+
+I tried to borrow the ladder from a sibling and proved I cannot:
+
+- Within the `CID 0x33` family, the four products declaring `Sensor=0x3395`
+  do share one ladder (520 steps, identical), so the ladder looked like a
+  function of the declared sensor.
+- But among the products declaring `Sensor=0x3325`, there are **two** ladders:
+  M913, M801P-RGB and M686-RGB agree on 54 steps, and M808-KS has 160.
+- `DPIH` does not separate them either: `DPIH=46` appears with both the
+  160-step and the 54-step ladder, and `DPIH=75` with the 54-step one.
+
+So the ladder is not derivable from the declarations. Guessing one would hand a
+real mouse the wrong DPI values, which is worse than having no entry at all:
+with no entry the app says it does not know the product, and with a wrong
+ladder it confidently sets the wrong DPI. The entry waits for the emulation
+dump.
