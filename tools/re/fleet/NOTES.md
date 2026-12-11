@@ -16,7 +16,46 @@ regenerated, because nothing in the tree knew how to fetch its input again.
 The inputs are back: 640 of the 649 packages the vendor lists are downloaded and 641 unpacked.
 The pipeline on top of them is not whole yet, so `regen.sh` cannot be run as it stands.
 
-### The installers need an innoextract newer than the packaged one
+### The Advanced Installer packages, and advx.py rewritten (2026-12-11)
+
+Three keyboard packages (K512-RGB, K513-RGB, K515-RGB) are Advanced Installer, which neither
+innoextract nor 7z opens: 7z dumps the PE sections instead, so the directory looks unpacked
+and the failure is silent. That is the same disguise the Inno 6.3 failure wore.
+
+`tools/advx.py` was referenced in these notes but was not in the tree, so the format was
+worked out again. It is a footer. The file ends with the marker `ADVINSTSFX`, and the records
+sit in front of it:
+
+    u32 flags | u32 xor | u32 size | u32 offset | u32 name_len | name (UTF-16LE)
+
+`offset` and `size` address the payload in the same file, and `xor` bit 1 means its first
+0x200 bytes are stored complemented, which is the whole of the obfuscation. For the K513:
+
+| name | flags | xor | size | offset |
+|---|---|---|---|---|
+| 2052.dll | 0xc | 0 | 0xc400 | 0x204c00 |
+| ShinetekTools.msi | 0 | 2 | 0x127800 | 0x211000 |
+| MainFeature.cab | 1 | 2 | 0x8e53bb | 0x338800 |
+| ChineseSimplified.cab | 1 | 2 | 0x2be3 | 0xc1dbbb |
+| English.cab | 1 | 2 | 0x2be3 | 0xc2079e |
+| Redragon K513-RGB setup v1.0.0.7.ini | 3 | 0 | 0x318 | 0xc23381 |
+
+Records are found by scanning for the UTF-16 names rather than by following a table pointer,
+and each candidate has to agree with the file it claims before it is believed: the stated
+name length, a payload inside the file, and the two small fields actually small. Without that
+last test a coincidental run of printable UTF-16 passes, and one does in the K513. Names are
+reduced to their basename on the way out, so a scan cannot be talked into writing elsewhere.
+
+`MainFeature.cab` then opens with 7z into `<pkg>/advinst.x/cab/`, 79 files, and the driver is
+the SOUI "Shinetek" app: `config.xml` carries `<usb vid pid interface subdevice>` and
+`positions.xml` the key rectangles.
+
+With that, `gen_shinetek.py` runs again and its three products agree with the registry slot
+for slot: K513-RGB 103 keys at 1a2c:841c, K512-RGB 103 at 4b4d, K515-RGB 97 at 4c4d. Those
+entries had never been checked against their packages, because the packages could not be
+read.
+
+## The installers need an innoextract newer than the packaged one
 
 The vendor ships Inno Setup 6.3 installers and `innoextract 1.9`, which is what Fedora packages,
 reads up to 6.0.5. It does not fail loudly: it prints `Unexpected setup data version: 6.3.0`,
