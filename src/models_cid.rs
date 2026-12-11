@@ -8,28 +8,29 @@
 /// (the M933 shells, M913-WL and M913W-WL) narrow the selection dialog to themselves;
 /// an entry missing here leaves the whole id in it.
 pub static COMPX_IDS: &[(&str, u8, u8)] = &[
-    ("m612rgb-pro", 0x17, 0x08),    // M612RGB-PRO, PREDATOR M612-RGB-PRO
-    ("m693-rgb", 0x17, 0x23),       // M693-RGB, TRIDENT  M693-RGB
-    ("m719-wl", 0x17, 0x29),        // M719-WL, INVADER WIRELESS M719-WL
+    ("m612rgb-pro", 0x17, 0x08),    // M612RGB-PRO, app
+    ("m693-rgb", 0x17, 0x23),       // M693-RGB, app
+    ("m719-wl", 0x17, 0x29),        // M719-WL, app
     ("m729-wl", 0x17, 0x31),        // M729-WL, HORIZON wireless M729-WL
     ("m734wb-wl", 0x17, 0x32),      // M734WB-WL, ZETA wireless M734WB-WL
-    ("m810rgb-max", 0x17, 0x1e),    // M810RGB-MAX, TAIPAN PRO M810-RGB-MAX
-    ("m814rgb-pro", 0x17, 0x07),    // M814RGB-PRO, AXE PRO M814RGB-PRO
+    ("m810rgb-max", 0x17, 0x1e),    // M810RGB-MAX, app
+    ("m814rgb-pro", 0x17, 0x07),    // M814RGB-PRO, app
     ("m814w-wl", 0x17, 0x2e),       // M814W-WL, AXE WIRELESS  M814W-WL
-    ("m815-pro", 0x17, 0x0a),       // M815-PRO,  NEVA PRO M815-PRO
-    ("m815-std", 0x17, 0x1b),       // M815-STD, NEVA STANDARD M815-STD
-    ("m816-pro", 0x17, 0x11),       // M816-PRO, M816-PRO
-    ("m816-std", 0x17, 0x1a),       // M816-STD, DEICIDE STANDARD  M816-STD
-    ("m817ak-pro-std", 0x17, 0x1f), // M817AK-PRO-STD, KLYAMOOR M817AK- PRO-STD
-    ("m818-pro", 0x17, 0x20),       // M818-PRO,  JABNS STANDARD M818-PRO
-    ("m913-max", 0x17, 0x22),       // M913-Max, IMPACT MAX M913-MAX
+    ("m815-pro", 0x17, 0x0a),       // M815-PRO, app
+    ("m815-std", 0x17, 0x1b),       // M815-STD, app
+    ("m816-pro", 0x17, 0x11),       // M816-PRO, app
+    ("m816-std", 0x17, 0x1a),       // M816-STD, app
+    ("m817ak-pro-std", 0x17, 0x1f), // M817AK-PRO-STD, app
+    ("m818-pro", 0x17, 0x20),       // M818-PRO, app
+    ("m913-max", 0x17, 0x22),       // M913-Max, app
     ("m913-wl", 0x17, 0x33),        // M913-WL, IMPACT MAX M913-WL
     ("m913w-wl", 0x17, 0x33),       // M913W-WL, IMPACT MAX M913W-WL
-    ("m914p-rgb-ks", 0x17, 0x16),   // M914P-RGB-KS, NIX PRO  M914P-RGB-KS
-    ("m916-pro-1k", 0x17, 0x05),    // M916-PRO-1K, K1NG PRO M916-PRO-1K
-    ("m916-pro-4k", 0x17, 0x06),    // M916-PRO-4K,  KING 4K PRO M916-PRO-4K
-    ("m916-std-1k", 0x17, 0x14),    // M916-STD-1K,  KING STANDARD M916-STD-1K
-    ("m918-pro", 0x17, 0x0b),       // M918-PRO,  KING MAX M918-PRO
+    ("m914p-rgb-ks", 0x17, 0x16),   // M914P-RGB-KS, app
+    ("m916-pro-1k", 0x17, 0x05),    // M916-PRO-1K, app
+    ("m916-pro-4k", 0x17, 0x06),    // M916-PRO-4K, app
+    ("m916-std-1k", 0x17, 0x14),    // M916-STD-1K, app
+    ("m917-pro", 0x17, 0x21),       // M917-PRO, app
+    ("m918-pro", 0x17, 0x0b),       // M918-PRO, app
     ("m919-ult", 0x17, 0x34),       // M919-ULT, SPARDA M919-ULT
     ("m919ob-ult", 0x17, 0x34),     // M919OB-ULT, SPARDA M919OB-ULT
     ("m919w-ult", 0x17, 0x34),      // M919W-ULT, SPARDA M919W-ULT
@@ -42,7 +43,8 @@ pub static COMPX_IDS: &[(&str, u8, u8)] = &[
     ("m933om-ult", 0x17, 0x2f),     // M933OM-ULT, AXION M933OM-ULT
     ("m933tf-ult", 0x17, 0x2f),     // M933TF-ULT, AXION M933TF-ULT
     ("m990-wl", 0x17, 0x30),        // M990-WL, LEGEND wireless M990-WL
-    ("m991rgb-pro", 0x17, 0x15),    // M991RGB-PRO, ENLIGHTMENT PRO M991-RGB-PRO
-    ("m997-ult", 0x17, 0x25),       // M997-ULT, PRISMULTRA M997-ULT
-    ("m998-std-1k", 0x17, 0x27),    // M998-STD-1K, EBONY STANDARD M998-STD-1K
+    ("m991rgb-pro", 0x17, 0x15),    // M991RGB-PRO, app
+    ("m997-pr0-1k", 0x17, 0x26),    // M997-PR0-1K, app
+    ("m997-ult", 0x17, 0x25),       // M997-ULT, app
+    ("m998-std-1k", 0x17, 0x27),    // M998-STD-1K, app
 ];
