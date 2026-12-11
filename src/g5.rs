@@ -430,6 +430,14 @@ pub fn read_keys(d: &Device) -> std::io::Result<Vec<u8>> {
     }
 }
 
+/// Write a key table back, as many bytes as the keyboard gave when it was read.
+///
+/// The driver writes `nMatrixLen * 4` bytes per layer instead, which for the keyboard of issue
+/// #2 is fewer than the 0x200 it answers a read with, and it sleeps between layers. Writing
+/// back exactly what was read is the more conservative of the two, since every byte is the
+/// keyboard's own and the length is one it has already used on this connection; the driver's
+/// shorter write is the one to try if a keyboard ever refuses this. Nobody has hardware here to
+/// settle which it prefers, so this does not guess at a length the device has not shown.
 pub fn write_keys(d: &Device, b: &[u8]) -> std::io::Result<()> {
     match (d.found.dongle(), of(&d.found)) {
         (Some(k), _) => crate::dg::write_block(d, k, crate::dg::Cmd::Matrix, 0, b),
@@ -764,7 +772,10 @@ pub fn dump(d: &Device) -> String {
     reads.extend((0..3).map(|i| (Cmd::RgbTab, i, 0x200)));
     reads.push((Cmd::ScreenParam, 0, 0x20));
     reads.extend((0..3).map(|i| (Cmd::Game, i, 0x200)));
-    reads.push((Cmd::Macro, 0, 0x400));
+    // the driver keeps four macro buffers of 0x900, one per layer, and steps between them by
+    // that stride; MacroBufferSize=1024 in the ini is the budget for the macro content inside
+    // one of them, not the size of the block
+    reads.extend((0..4).map(|i| (Cmd::Macro, i, 0x900)));
     reads.extend((0..4).map(|i| (Cmd::Matrix, i, MATRIX_BLOCK)));
     for (c, arg, n) in reads {
         let _ = match read_seen(d, id, c as u8 | 0x80, arg, n) {
