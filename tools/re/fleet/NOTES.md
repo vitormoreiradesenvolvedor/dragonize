@@ -859,14 +859,36 @@ Buffer ids are handed out from 1 as macros are met, and running past `MacroBuffe
 send unless the sizes it recorded add up to the data it collected, which is a useful check to
 copy rather than invent.
 
-### Still not decoded, and not guessed at
+### The Game block -- decoded
 
-**The Game block's contents.** Its transport is confirmed (`FUN_0048aeb0`, command 6, delay
-0x14, index in `arg`) and its vtable slot is now located: the function sits at `0x60ebe4`,
-which makes the vtable base `0x60eb7c` with `GetGame` (`0x48af10`) in the next slot. Nothing
-references the builder directly, `str:GameRGBIndex` reaches only the KB.ini parser, and
-`str:SetGame failed` reaches only the three transports. Finding it needs indirect-call
-analysis from that vtable, which is where the next attempt should start.
+Not a key table, which the shape had me assume four times: 0x200 bytes with three indices is
+exactly Matrix's shape. The `ColorGroup[%d]` branch of `CDevG5KB::ApplySetting` builds it by
+walking the keys and writing each one's colour into **three separate channel planes**, indexed
+by that key's **LED index** rather than its matrix slot:
+
+    plane[GameRGBIndex[channel] * 0x3f + led_index] = that channel of the key's colour
+
+`GameRGBIndex` in a product's KB.ini therefore says which plane carries which channel, the way
+`RGBIndex` does for ordinary lighting. All 108 products that declare it declare `0,1,2`, so
+the registry does not carry the field; one that departed from it would read with its planes
+swapped. The driver sends `nLedNum * 3` bytes and only for the groups whose dirty bit is set,
+so the command's `arg` is the colour group, 0 to 2. The plane stride is a literal `0x3f`, not
+the LED count, and `g5::game` reads it the same way instead of deriving it.
+
+Four approaches led nowhere first, each worth recording because each looked reasonable:
+`callers:48aeb0` finds only the vtable entry, `str:SetGame failed` only the three transports,
+`str:GameRGBIndex` only the KB.ini parser, and of the 459 `call [reg+0x68]` sites in `.text`
+none is in the apply region. What worked was re-reading the apply function already in hand and
+asking which vtable slots it calls. The vtable is at `0x60eb7c`, with `SetGame` at slot 0x68
+(`0x48aeb0`) and `GetGame` (`0x48af10`) next.
+
+### What is read but not written
+
+`g5::macros` and `g5::game` print these blocks; nothing writes either. Both formats come out
+of the driver and neither has been seen coming back off hardware, because no keyboard here has
+a macro or a game colour stored. Reading a block already in hand is safe; writing from an
+understanding that has not been seen to be right puts the wrong bytes in a keyboard's flash.
+The dump is the way to have a reporter confirm the formats without risking their keyboard.
 
 ### ScreenParam -- what it is for
 
