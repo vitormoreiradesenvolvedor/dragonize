@@ -506,6 +506,50 @@ mod tests {
         assert!(worst.1 <= 44, "{} has {} unplaced keys, more than two rows", worst.0, worst.1);
     }
 
+    /// The mouse half of the registry, held to the things that would break on hardware
+    /// nobody here owns. All 391 products pass today; this is here so they keep passing.
+    ///
+    /// Written after the keyboard sweep found 193 keys with no usable rectangle. The same
+    /// question asked of the mice came back clean, which is worth recording rather than
+    /// leaving as an untested assumption.
+    ///
+    /// Two checks I wrote first were wrong, and both would have fired on healthy data:
+    /// `dpi` reads as a pair of cpi values but is a pair of **indices** into the sensor's
+    /// table, and a button with no `mark` is not unreachable, because the mark is only the
+    /// numbered badge drawn on the photo while the clickable row sits in the list beside it.
+    #[test]
+    fn every_mouse_can_do_its_dpi_and_its_buttons() {
+        for m in MODELS {
+            if m.kb.is_some() {
+                continue;
+            }
+            let t = m.table();
+            // an unknown sensor resolves to an empty table (`unwrap_or(&[])`), which leaves
+            // the mouse with no dpi ladder at all rather than a wrong one
+            assert!(!t.is_empty(), "{} has sensor {:#x}, which is in no table", m.key, m.sensor);
+            assert!(
+                (m.dpi.1 as usize) < t.len(),
+                "{} tops out at index {} of a {}-step table",
+                m.key, m.dpi.1, t.len()
+            );
+            assert!(m.dpi.0 <= m.dpi.1, "{} has dpi indices {:?}", m.key, m.dpi);
+            assert!(!m.dpi_values().is_empty(), "{} offers no dpi step", m.key);
+            // these protocols write `defaults` as the button table; for the rest the field is
+            // unused and empty is correct, so an unconditional check here would be noise
+            let needs = matches!(
+                m.proto,
+                Proto::Xyui | Proto::Libdc | Proto::Mosart | Proto::Sino | Proto::SinoBy24g | Proto::Sino8832 | Proto::Sino8801
+            );
+            if needs {
+                assert!(
+                    m.defaults.len() >= m.buttons.len(),
+                    "{} is {:?} and has {} defaults for {} buttons",
+                    m.key, m.proto, m.defaults.len(), m.buttons.len()
+                );
+            }
+        }
+    }
+
     #[test]
     fn registry_matches_rdcfg() {
         // + KUMARA K552-RGB-1, read off the keyboard (tools/re/fleet/gen_hidserv_live.py), and
