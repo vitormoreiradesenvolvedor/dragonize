@@ -167,6 +167,74 @@ pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::DeviceProfile;
+
+    fn prof(buttons: Vec<[u8; 4]>) -> DeviceProfile {
+        DeviceProfile { stage: 0, stages: [[0; 5]; 5], polling_ms: 1, buttons, led: [0; 7], image: Vec::new() }
+    }
+
+    /// Every function this protocol can name survives being written and read back.
+    ///
+    /// A button whose bytes decode to something other than what was asked for is the worst
+    /// kind of fault here: the mouse does as it was told, and what it was told is wrong.
+    #[test]
+    fn every_function_reads_back_as_the_one_that_was_written() {
+        let mut n = 0;
+        for (f, _) in MOUSE.iter() {
+            let b = encode_func(f).unwrap_or_else(|| panic!("{f:?} does not encode"));
+            assert_eq!(decode_func(b).as_ref(), Some(f), "{f:?} wrote {b:?}");
+            n += 1;
+        }
+        for d in 1..=3u8 {
+            let b = encode_func(&Func::Dpi(d)).unwrap();
+            assert_eq!(decode_func(b), Some(Func::Dpi(d)));
+            n += 1;
+        }
+        let b = encode_func(&Func::Disabled).unwrap();
+        assert_eq!(decode_func(b), Some(Func::Disabled));
+        n += 1;
+        // the media keys this protocol names, which go through two tables to reach a code
+        for i in 1..=crate::du::MEDIA.len() as u8 {
+            if let Some(b) = encode_func(&Func::Media(i)) {
+                assert_eq!(decode_func(b), Some(Func::Media(i)), "media {i} wrote {b:?}");
+                n += 1;
+            }
+        }
+        assert!(n >= 12, "only {n} functions round-tripped, the table must have shrunk");
+    }
+
+    /// The four keys that carry a keyboard function of their own decode, and deliberately do
+    /// not encode: the comment on `encode_func` says the key keeps its bytes instead.
+    ///
+    /// Worth pinning, because making `encode_func` answer here would look like a fix and
+    /// would write a function code over a key the firmware drives itself. `packets` is what
+    /// keeps the promise: it compares raw bytes, so a key nobody touched sends nothing.
+    #[test]
+    fn a_key_the_firmware_drives_itself_is_left_alone() {
+        for n in 5..=8u8 {
+            let f = decode_func([0, n, 0, 0]).unwrap_or_else(|| panic!("[0,{n}] does not decode"));
+            assert!(matches!(f, Func::Key(_)), "[0,{n}] decoded as {f:?}");
+            assert_eq!(encode_func(&f), None, "{f:?} must not be encodable");
+        }
+        let m = crate::models::by_key("m688").or_else(|| crate::models::MODELS.iter().find(|m| matches!(m.proto, crate::models::Proto::Mosart))).unwrap();
+        let p = prof(vec![[0, 5, 0, 0]; m.buttons.len()]);
+        assert!(packets(m, &p, &p).is_empty(), "an untouched profile wrote something");
+    }
+
+    /// Nothing changed, nothing sent. An apply that rewrites every button each time puts
+    /// needless writes on a mouse whose flash has a finite life.
+    #[test]
+    fn an_unchanged_profile_sends_no_packet() {
+        let m = crate::models::MODELS.iter().find(|m| matches!(m.proto, crate::models::Proto::Mosart)).unwrap();
+        let p = prof(m.defaults.iter().map(|&c| c.to_le_bytes()).collect());
+        assert!(packets(m, &p, &p).is_empty());
+        // and one changed button sends only that button's commands
+        let mut q = p.clone();
+        q.buttons[0] = encode_func(&Func::Disabled).unwrap();
+        let out = packets(m, &q, &p);
+        assert!(!out.is_empty(), "a changed button sent nothing");
+        assert_eq!(out, key_packets(m.slot(0).off as u8, [2, 0, 0, 0]));
+    }
 
     #[test]
     fn packets_follow_the_driver() {
