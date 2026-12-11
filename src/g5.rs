@@ -803,6 +803,60 @@ pub fn macros(b: &[u8]) -> String {
     o
 }
 
+/// What a Game block holds: the colour of every key in game mode, not a key table.
+///
+/// It took four wrong guesses to find this. The block is 0x200 bytes with three indices, the
+/// same shape as Matrix, so it looked like a per-profile key table. It is not. The driver
+/// builds it (the `ColorGroup[%d]` branch of `CDevG5KB::ApplySetting`) by walking the keys and
+/// writing each one's colour into **three separate channel planes**, indexed by that key's LED
+/// index rather than its matrix slot:
+///
+/// ```text
+/// plane[GameRGBIndex[channel] * 0x3f + led_index] = that channel of the key's colour
+/// ```
+///
+/// So `GameRGBIndex=0,1,2` in a product's KB.ini says which plane carries which channel, the
+/// way `RGBIndex` does for ordinary lighting, and a product is free to declare another order.
+/// The driver sends `nLedNum * 3` bytes and only for the colour groups whose dirty bit is set;
+/// the command's `arg` is the group, 0 to 2.
+///
+/// The plane stride is 0x3f in the driver, a literal rather than the LED count, so this reads
+/// it the same way instead of deriving it.
+pub fn game(b: &[u8], rgb: [u8; 3]) -> String {
+    use std::fmt::Write;
+    const PLANE: usize = 0x3f;
+    let at = |ch: usize, led: usize| {
+        let i = rgb[ch] as usize * PLANE + led;
+        (i < b.len()).then(|| b[i])
+    };
+    let mut o = String::new();
+    let _ = writeln!(
+        o,
+        "  game-mode colours, planes at {:?} x {PLANE:#x}, by LED index:",
+        rgb
+    );
+    let mut lit = 0;
+    for led in 0..PLANE {
+        match (at(0, led), at(1, led), at(2, led)) {
+            (Some(r), Some(g), Some(bl)) => {
+                if (r, g, bl) != (0, 0, 0) {
+                    let _ = write!(o, "{}{led:>4} {r:02x}{g:02x}{bl:02x}", if lit % 6 == 0 { "\n   " } else { "  " });
+                    lit += 1;
+                }
+            }
+            _ => {
+                let _ = writeln!(o, "   the block is too short for LED {led}");
+                break;
+            }
+        }
+    }
+    if lit == 0 {
+        return "  game-mode colours: every key is off\n".into();
+    }
+    o.push('\n');
+    o
+}
+
 pub fn dump(d: &Device) -> String {
     use std::fmt::Write;
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ");
@@ -867,6 +921,12 @@ pub fn dump(d: &Device) -> String {
                 if matches!(c, Cmd::Macro) {
                     let _ = write!(o, "{}", macros(&b));
                 }
+                if matches!(c, Cmd::Game) {
+                    // all 108 products that declare GameRGBIndex declare 0,1,2, so the
+                    // registry does not carry it; a product that departs from that would
+                    // read with its planes swapped and want the field adding
+                    let _ = write!(o, "{}", game(&b, [0, 1, 2]));
+                }
                 Ok(())
             }
             Err(e) => writeln!(o, "{c:?}[{arg}]: {e}"),
@@ -917,6 +977,25 @@ mod tests {
         assert!(got.contains("kind 1 up"), "{got}");
         // the delay spans the low nibble of byte 0 and the two after it: 0x1 2710 = 75536
         assert!(got.contains("75536ms"), "{got}");
+    }
+
+    #[test]
+    fn a_game_block_reads_as_a_colour_per_key_not_as_a_key_table() {
+        // one key lit red at LED 0 and one blue at LED 2, laid out the way the driver lays
+        // them: a plane per channel, 0x3f apart, indexed by the key's LED index
+        let mut b = [0u8; 0x200];
+        b[0] = 0xff;
+        b[0x3f * 2 + 2] = 0xff;
+        let got = game(&b, [0, 1, 2]);
+        assert!(got.contains("   0 ff0000"), "{got}");
+        assert!(got.contains("   2 0000ff"), "{got}");
+        // and nothing else is claimed to be lit
+        assert_eq!(got.matches("ff").count(), 2, "{got}");
+    }
+
+    #[test]
+    fn a_game_block_of_a_keyboard_with_no_game_colours_says_so() {
+        assert!(game(&[0u8; 0x200], [0, 1, 2]).contains("every key is off"));
     }
 
     #[test]
