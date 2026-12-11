@@ -2028,9 +2028,39 @@ impl State {
                 }
             }
         }
+        // 193 keys across 40 products have no usable rectangle on their photo: 139 are 0x0,
+        // and the K670-RGB's entry has 14 measured against a photo that is not the one
+        // shipped, one of them at (1220, 480) on a 650x211 image. A zero-area rect is never
+        // hit by hover or pressed and one off the photo is drawn outside the band, so those
+        // keys could not be remapped at all. They get a cell below the photo instead, which
+        // is the whole point of this tab. Only when remapping: a key with no place on the
+        // photo has nowhere to show a colour, and the palette sits in this band.
+        let orphan = |k: &crate::kbd::Key| {
+            k.w <= 0 || k.h <= 0 || k.x as i32 + k.w as i32 > pw || k.y as i32 + k.h as i32 > ph
+        };
+        let mut spare = kb.keys.iter().enumerate().filter(|(_, k)| orphan(k)).map(|(i, _)| i);
+        let mut cells = std::collections::BTreeMap::new();
+        for (n, i) in spare.by_ref().enumerate() {
+            cells.insert(i, Rect::new(62 + 30 * (n as i32 % 22), 470 + 20 * (n as i32 / 22), 28, 18));
+        }
+        if !paint && !cells.is_empty() {
+            p.text_in(Rect::new(62, 452, 675, 16), &s.s("KBD", 28), &T_INFO);
+        }
         let mut hot = None;
         for (i, k) in kb.keys.iter().enumerate() {
-            let r = Rect::new(ox + k.x as i32, oy + k.y as i32, k.w as i32, k.h as i32);
+            let r = match cells.get(&i) {
+                // nowhere to paint one, so it is not offered in that mode
+                Some(_) if paint => continue,
+                Some(c) => {
+                    // on the photo a key is known by where it sits. Here it is named by its
+                    // slot in the keyboard's own table: short enough to fit, and the number
+                    // to quote in a report. Hovering still gives the function, as on the photo
+                    p.cv.frame(*c, 1, rgb(0x555555));
+                    p.text_in(*c, &k.matrix.to_string(), &T_INFO);
+                    *c
+                }
+                None => Rect::new(ox + k.x as i32, oy + k.y as i32, k.w as i32, k.h as i32),
+            };
             let code = self.kcode(i);
             if paint {
                 if let Some(c) = self.kcolour(kb, i) {

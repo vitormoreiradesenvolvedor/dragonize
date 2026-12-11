@@ -455,6 +455,57 @@ mod tests {
         assert!(vendor_kin(0xffff).is_empty());
     }
 
+    /// No two keys may claim the same slot of the keyboard's table.
+    ///
+    /// The K670-RGB had one: slot 124 appeared twice with the same default, once in a stray
+    /// column of rectangles measured against a photo that is not the one shipped. Two cells
+    /// for one key means remapping either writes the same byte, and the one the user did not
+    /// touch then shows the other's function.
+    #[test]
+    fn no_keyboard_claims_one_slot_twice() {
+        for m in MODELS {
+            let Some(k) = m.kb else { continue };
+            let mut slots: Vec<u8> = k.keys.iter().map(|x| x.matrix).collect();
+            slots.sort_unstable();
+            let before = slots.len();
+            slots.dedup();
+            assert_eq!(slots.len(), before, "{} claims a slot twice", m.key);
+        }
+    }
+
+    /// Every key is reachable: either it has a rectangle that fits its photo, or the keys tab
+    /// gives it a cell of its own below the photo.
+    ///
+    /// 193 keys across 40 products have no usable rectangle, 139 of them 0x0. A zero-area
+    /// rect is never hit by hover or pressed, and one off the photo is drawn outside the
+    /// band, so before the spare cells those keys could not be remapped at all. This holds
+    /// the count: it may fall, and a rise means a new entry brought more unplaced keys in.
+    #[test]
+    fn keys_with_no_place_on_the_photo_are_counted_so_they_stay_reachable() {
+        let mut n = 0;
+        let mut worst = ("", 0);
+        for m in MODELS {
+            let Some(k) = m.kb else { continue };
+            let bad = k
+                .keys
+                .iter()
+                .filter(|x| {
+                    x.w <= 0
+                        || x.h <= 0
+                        || x.x as i32 + x.w as i32 > k.photo_w as i32
+                        || x.y as i32 + x.h as i32 > k.photo_h as i32
+                })
+                .count();
+            n += bad;
+            if bad > worst.1 {
+                worst = (m.key, bad);
+            }
+        }
+        assert!(n <= 192, "{n} keys have no place on their photo, was 192 ({worst:?})");
+        // and the tab lays them out 22 to a row in two rows, so no product may exceed that
+        assert!(worst.1 <= 44, "{} has {} unplaced keys, more than two rows", worst.0, worst.1);
+    }
+
     #[test]
     fn registry_matches_rdcfg() {
         // + KUMARA K552-RGB-1, read off the keyboard (tools/re/fleet/gen_hidserv_live.py), and
