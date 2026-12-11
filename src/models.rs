@@ -192,6 +192,20 @@ pub fn identify_kbds(vid: u16, pid: u16, psd: [u8; 6]) -> Vec<&'static Model> {
 }
 
 /// (VID, PID) of every model.
+/// The products this knows that share a usb id's vendor, for an id it does not know.
+///
+/// Issue #43 is why: a Vishnu K596RGB answers 062a:38b3, and --diagnose called it "a dongle or
+/// a Bluetooth link?" because the id is not in the registry. But 062a is MosArt, a vendor three
+/// products here are built on, and the K596 entries are other silicon entirely. Saying which
+/// vendor it is, and that this knows that vendor but not this id, is the difference between a
+/// reporter guessing and a reporter knowing what to tell me.
+pub fn vendor_kin(vid: u16) -> Vec<&'static str> {
+    let mut v: Vec<&str> = MODELS.iter().filter(|m| m.vid == vid).map(|m| m.name).collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
 pub fn product_ids() -> Vec<(u16, u16)> {
     let mut v: Vec<(u16, u16)> =
         MODELS.iter().flat_map(|m| std::iter::once(m.pid).chain(m.alt_pids.iter().copied()).map(|p| (m.vid, p))).collect();
@@ -428,6 +442,17 @@ mod tests {
         // and the older revision keeps its own password to itself
         let old = identify_kbds(0x258a, 0x010c, [0x03, 0x00, 0x00, 0x00, 0x00, 0x9d]);
         assert_eq!(old.iter().map(|m| m.key).collect::<Vec<_>>(), ["k618rgb-pro"]);
+    }
+
+    /// The reporter in issue #43 was told his keyboard might be a dongle. It is not.
+    #[test]
+    fn an_unknown_id_of_a_vendor_this_knows_names_that_vendor() {
+        // 062a is MosArt; his keyboard answers 062a:38b3 and 062a:8519, neither in the registry
+        let kin = vendor_kin(0x062a);
+        assert!(!kin.is_empty(), "062a should name the products built on it");
+        assert!(identify_kbds(0x062a, 0x38b3, [0; 6]).is_empty(), "his pid is not here");
+        // and a vendor nothing is built on stays silent rather than inventing a relative
+        assert!(vendor_kin(0xffff).is_empty());
     }
 
     #[test]
