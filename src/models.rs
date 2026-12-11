@@ -473,6 +473,34 @@ mod tests {
         }
     }
 
+    /// Every product's picture is the size the pages are laid out for.
+    ///
+    /// A keyboard's drawing is the vendor's own, fitted into 650 x 300, and a mouse's is a
+    /// 189 x 270 render with the button marks placed on it. Both numbers are what the pages
+    /// reserve, so a picture over them is drawn past its panel and the rectangles stop
+    /// landing on the keys they name. The sizes are read out of each PNG's header rather
+    /// than decoded, which is all this needs.
+    #[test]
+    fn every_picture_is_the_size_its_page_reserves() {
+        for m in MODELS {
+            let Some(photo) = m.photo else { continue };
+            let Some((_, png)) = crate::assets::FILES.iter().find(|(n, _)| *n == photo) else {
+                panic!("{} names a picture that is not embedded: {photo}", m.key);
+            };
+            // PNG: 8 bytes of signature, then the IHDR length and tag, then width and height
+            let w = u32::from_be_bytes(png[16..20].try_into().unwrap());
+            let h = u32::from_be_bytes(png[20..24].try_into().unwrap());
+            if m.kb.is_some() {
+                assert!(w <= 650 && h <= 300, "{} draws a {w}x{h} keyboard", m.key);
+                let k = m.kb.unwrap();
+                assert_eq!((w, h), (k.photo_w as u32, k.photo_h as u32),
+                           "{}: the entry says {}x{} and the picture is {w}x{h}", m.key, k.photo_w, k.photo_h);
+            } else {
+                assert_eq!((w, h), (189, 270), "{} draws a {w}x{h} mouse", m.key);
+            }
+        }
+    }
+
     /// Every key is reachable: either it has a rectangle that fits its photo, or the keys tab
     /// gives it a cell of its own below the photo.
     ///
