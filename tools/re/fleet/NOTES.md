@@ -785,3 +785,48 @@ disagree, 0 packages without an entry.**
 the Lowerdev builds, and demanding it meant a DEV_n product could not be generated without
 a dump it never needed.
 
+## Macro, Game and ScreenParam: what is decoded and what is not (2026-12-11)
+
+Sizes and command numbers were already confirmed (`Macro = 5` at 4 x 0x900, `Game = 6` at
+0x200 per index with the index in `arg`, `ScreenParam = 0x0b` at 0x20). These are the
+contents, read out of the G5 driver de7646c7.
+
+### The macro block container -- decoded
+
+`CDevG5KB`'s own logger gives the layout away. It prints each entry as
+`Macro[%d]: addr=0x%x(%d), size=0x%x(%d include name size), name=` and then the data, and the
+code behind it (`FUN_0048cf77` region) reads:
+
+- a directory at the start of the block, **4 bytes per entry**: `u16 addr`, `u16 size`.
+  `addr` is the record's offset inside the block, `size` its whole length, name included
+- at `base + addr`: `u8 name_len`, then the name as UTF-16 (`FUN_00407c10` prints it wide),
+  then the data at `base + addr + 1 + name_len` running for `size - name_len - 1` bytes
+- the whole block goes out through vtable slot 0x58 with the total size, not per entry
+
+Named declarations that belong to this: `MacroBufferSize` (1024 per the KB.ini files) and
+`MacroInsertMask`.
+
+### The macro action, in memory -- decoded
+
+The editor holds actions as a count at `+0x58` and an array at `+0x5c`, **12 bytes each**:
+
+    u16 code | u16 flags | u32 delay | u32 param
+
+`code < 0xf5` is a key and `>= 0xf5` is not (only then is `param` read); `flags & 1` marks
+the variant that takes `delay + 3`. The delays accumulate, so each item's `delay` is relative.
+
+### Still not decoded, and not guessed at
+
+- **the on-wire bytes of an action.** The 12-byte struct above is the editor's, not the
+  block's. Writing the serializer from the struct alone would be a guess, and a wrong macro
+  byte is written into a keyboard's flash.
+- **the Game block's contents.** Its transport is confirmed (`FUN_0048aeb0`, command 6, delay
+  0x14, index in `arg`) but nothing references that function directly: it is reached through
+  vtable slot 0x68, so `callers:` finds nothing and the builder has to be found another way.
+
+### ScreenParam -- what it is for
+
+Not a parameter block in the sense I had assumed. The declarations around it are `ScreenCX`,
+`ScreenCY`, `MaxScreenFrame` and `RGBScreen`, and the driver writes `%sscreen_img%d.png`, so
+these are the keyboards with a small RGB display and this is its geometry and frame count.
+Dragonize dumps the 0x20 bytes; it does not yet know which field is which.
