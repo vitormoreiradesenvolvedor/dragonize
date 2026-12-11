@@ -85,6 +85,8 @@ Runs now:
 - `fetch_all.py`, `extract_all.py`, `fingerprint.py`, `classify.py`
 - `fix_installshield.py`, the InstallShield second pass (below)
 - `audit_registry.py`, which needs nothing but the packages and the registry
+- `audit_emu.py`, the same for the generator dumps already under `emu/`
+- `gen_via.py OUT.json PHOTO_DIR` and `gen_duilib_kb.py OUT.json`
 - `gen_compx_ids.py`, which fetches its own packages
 - `gen_hidserv.py`, once `fix_installshield.py` has run: 32 builds out of 46 packages
 
@@ -997,6 +999,10 @@ these are the keyboards with a small RGB display and this is its geometry and fr
 Dragonize dumps the 0x20 bytes; it does not yet know which field is which.
 
 ### Every remaining family read, and the fit rule corrected (2026-12-11)
+
+`audit_emu.py` is that sweep, kept runnable: it compares every generator dump under `emu/`
+against the registry and says `360 agree, 4 differ, 1 with no entry`, the four being the two
+double-drawings below reported out of two dumps each. Run it after any registry edit.
 
 With the keyboard families done, the rest of the fleet was compared the same way, build by
 build, against what `emu/` already holds. Nothing had to be emulated again:
