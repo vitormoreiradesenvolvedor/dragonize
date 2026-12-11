@@ -148,9 +148,37 @@ rectangle, as 40 products already do, so the spare cells in the key tab reach th
 them out of the entry is what would make them unassignable. That is why the unplaced-key
 ratchet in `models.rs` went from 192 to 213.
 
-Both entry writers were held to the entries already there: `hs_entry.py` reproduces KB173
-(K589-RGB) and `xy_entry.py` reproduces KB131 (K521-E) byte for byte, including every
-rectangle and every lighting mode.
+### The duilib keyboards, which the generator could not see (2026-12-11)
+
+`gen_duilib_kb.py` reported zero keyboards, and the reason was one line: it kept only packages
+whose path starts with `Teclados/`, the old download layout. `fetch_all.py` writes everything
+under `x/all/` now, so the filter matched nothing and the generator said zero without failing.
+With it gone, 12 builds come out, and three of them are in no registry entry:
+
+| product | id | keys |
+|---|---|---|
+| K774-WL | 320f:22ab (alt 22aa) | 84 |
+| K711GBP-WL | 320f:511b (alt 511c) | 87 |
+| the S164W / S163 combo's keyboard | 320f:22ab (alt 22aa) | 90 |
+
+The S164W combo's keyboard ships in four packages (S164W, S163, S164 and the MIRAGE MAX
+M690-MAX), byte-identical skin and layout in all of them, so it is one entry. The registry held
+only the mouse half of that combo, at 22a9.
+
+Two things found on the way:
+
+- The K774-WL came out with 166 rectangles over 86 slots, 80 of them twice. These skins repeat
+  the whole layout once per legend set, each set in a `SelectPanel`, and the generator cut at
+  the panel literally named `keyboard_device_key_light_1`; this skin's second set is in panel 3.
+  It now cuts at whichever panel opens after the first key button, which takes the K774-WL to 84
+  and leaves the other eleven builds untouched.
+- The "K708AK-RGB-PRO / K708GF-RGB-PRO" build is the entry already there as
+  `k724sp-rgb-pro-k708rgb-pro`: 81 keys, same rectangles. The vendor sells one keyboard under
+  several names, and matching on the name alone would have added a duplicate.
+
+The three entry writers were held to the entries already there: `hs_entry.py` reproduces KB173
+(K589-RGB), `xy_entry.py` reproduces KB131 (K521-E) and `du_entry.py` reproduces KB197
+(K654-RGB), byte for byte, including every rectangle and every lighting mode.
 
 `hs_entry.py` writes one entry from one package. The geometry rule it uses was confirmed against
 the entries already there: crop the vendor photo to the bounding box of its keys plus a 14 pixel
