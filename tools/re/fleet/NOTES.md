@@ -16,6 +16,32 @@ regenerated, because nothing in the tree knew how to fetch its input again.
 The inputs are back: 640 of the 649 packages the vendor lists are downloaded and 641 unpacked.
 The pipeline on top of them is not whole yet, so `regen.sh` cannot be run as it stands.
 
+### The installers need an innoextract newer than the packaged one
+
+The vendor ships Inno Setup 6.3 installers and `innoextract 1.9`, which is what Fedora packages,
+reads up to 6.0.5. It does not fail loudly: it prints `Unexpected setup data version: 6.3.0`,
+extracts nothing, and `extract_all.py` then falls back to `7z`, which happily unpacks the PE
+sections (`.text`, `.itext`, `.data`) instead of the payload. The result looks like a package
+that unpacked, so this hid 173 of the 641 packages until they were counted.
+
+`extract_all.py` takes the binary from `$INNO`:
+
+    INNO=~/.cache/dragonize-tools/innoextract-6.3/run \
+      python3 -I tools/re/fleet/extract_all.py ~/.cache/redragon-all/src
+
+That one is `innoextract 1.10-dev` (reads up to 6.3.3), built from dscharrer/innoextract master
+in the `wine` Fedora 44 toolbox, which is where the Boost the host does not have lives:
+
+    podman start wine
+    podman exec wine bash -lc 'sudo dnf install -y cmake gcc-c++ boost-devel xz-devel'
+    podman exec wine bash -lc 'git clone --depth 1 https://github.com/dscharrer/innoextract D &&
+      cmake -S D -B D/b -DCMAKE_BUILD_TYPE=Release && cmake --build D/b -j4'
+
+The container runs under a mapped uid, so its build tree is not writable from the host: tar the
+binary and its Boost libraries out of it and unpack them where the host can run them, with a
+wrapper that sets `LD_LIBRARY_PATH`. `~/.cache/dragonize-tools/innoextract-6.3/run` is that.
+Re-extracting a package already marked done means deleting its `.done` first.
+
 Runs now:
 - `fetch_all.py`, `extract_all.py`, `fingerprint.py`, `classify.py`
 - `audit_registry.py`, which needs nothing but the packages and the registry
