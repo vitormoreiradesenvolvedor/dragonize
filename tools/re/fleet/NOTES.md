@@ -11,6 +11,31 @@ This replaces the old `~/Downloads/Regradon_Softwares` (494 downloads, `INDICE.c
 deleted; for a while that made `src/models_data.rs` a generated file that could not be
 regenerated, because nothing in the tree knew how to fetch its input again.
 
+## What regenerates today, and what does not (2026-12-11)
+
+The inputs are back: 640 of the 649 packages the vendor lists are downloaded and 641 unpacked.
+The pipeline on top of them is not whole yet, so `regen.sh` cannot be run as it stands.
+
+Runs now:
+- `fetch_all.py`, `extract_all.py`, `fingerprint.py`, `classify.py`
+- `audit_registry.py`, which needs nothing but the packages and the registry
+- `gen_compx_ids.py`, which fetches its own packages
+
+Does not run yet, and why:
+- `emu/` is empty. Every `gen_*.py` writes a json there and `regen.sh` reads all of them, so the
+  json files have to be rebuilt before the registry can be.
+- `emu/9e8c21b1`, the RDCfg emulation dump that `regen.sh` passes as `--emu`, is gone with it.
+  Rebuilding it means importing that RDCfg build into Ghidra, running `resolve_rdcfg.py` for its
+  map, then `emu_rdcfg_build.sh`.
+- `regen_args.txt` pointed at the old `x/<category>/<package>` layout. Re-pointed at the new one
+  (the S129W package unpacks to the same shape under `x/all/1109-...`), and both paths exist
+  again, so this one is done.
+
+And one thing to get right when it does run: the 649 are more than the 494 the registry was
+built from, but not necessarily a superset. A product the vendor has stopped listing would
+disappear from a straight regeneration, so the result has to be diffed against the registry and
+merged, never swapped in. `audit_registry.py` names what is missing in the other direction.
+
 Re-downloading one package by hand: `https://www.redragonzone.com/download/list?page=1&categoryId=&keyword=M916`
 (the JSON behind software.html; `data.list[].driverUrl` is a `/fs/show/<id>.{exe,zip,rar}` path,
 `data.pageCount` pages). Unpacking: Inno `innoextract -s`, NSIS niuniu `7z x` then `7z x app.7z`
