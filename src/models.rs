@@ -434,7 +434,7 @@ mod tests {
     fn registry_matches_rdcfg() {
         // + KUMARA K552-RGB-1, read off the keyboard (tools/re/fleet/gen_hidserv_live.py), and
         // the seven keyboards of the vendor's current catalogue that this had never held
-        assert_eq!(MODELS.len(), 382);
+        assert_eq!(MODELS.len(), 386);
         let cobra = identify(VID, 0xfc30, 0x0100).unwrap();
         assert_eq!(cobra.key, "m711");
         assert_eq!(cobra.slot_count(), 10);
