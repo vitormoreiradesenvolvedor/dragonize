@@ -1994,7 +1994,14 @@ impl State {
             let mouse = [1, 2, 3, 5, 4].iter().enumerate().map(|(i, &n)| MenuItem::leaf(fs(n), MenuAct::KSet(kb.code(&KFunc::Mouse(i as u8))))).collect();
             v.push(MenuItem::sub(s.s("KBD", 3), mouse));
         }
-        let media = MEDIA.iter().map(|&(u, _)| MenuItem::leaf(media_label(s, u), MenuAct::KSet(kb.code(&KFunc::Media(u))))).collect();
+        // a function this keyboard's family cannot hold encodes as u32::MAX, which the write
+        // then leaves alone: offering it would be a menu entry that silently does nothing
+        let media = MEDIA
+            .iter()
+            .map(|&(u, _)| (u, kb.code(&KFunc::Media(u))))
+            .filter(|&(_, c)| c != u32::MAX)
+            .map(|(u, c)| MenuItem::leaf(media_label(s, u), MenuAct::KSet(c)))
+            .collect();
         v.push(MenuItem::sub(fs(10), media));
         v.push(MenuItem::leaf(fs(16), MenuAct::KSet(kb.code(&KFunc::Disabled))));
         v
@@ -3423,7 +3430,8 @@ fn kbd_key_name(u: u8) -> String {
 fn media_label(s: &Strings, u: u16) -> String {
     match crate::kbd::MEDIA.iter().position(|m| m.0 == u) {
         Some(i) if i < 8 => s.g("MEDIA", i as u32 + 1),
-        Some(i) => s.s("KBD", 12 + (i as u32 - 8)),
+        Some(i) if i < crate::kbd::MEDIA_COMMON => s.s("KBD", 12 + (i as u32 - 8)),
+        Some(i) => s.s("KMEDIA", (i - crate::kbd::MEDIA_COMMON) as u32 + 1),
         None => format!("0x{u:03X}"),
     }
 }

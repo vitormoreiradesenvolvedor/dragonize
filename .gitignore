@@ -8,3 +8,4 @@ __pycache__/
 /tools/re/*
 !/tools/re/rdcfg/
 !/tools/re/fleet/
+!/tools/re/emu/

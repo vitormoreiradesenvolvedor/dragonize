@@ -177,6 +177,15 @@ pub struct Kbd {
 impl Kbd {
     /// Firmware code of `f` for this keyboard.
     pub fn code(&self, f: &KFunc) -> u32 {
+        if let KFunc::Media(u) = *f {
+            let extra = MEDIA.iter().position(|m| m.0 == u).is_some_and(|i| i >= MEDIA_COMMON);
+            // the xyui and VIA tables answer for themselves; the default path is CDev916KB /
+            // CDevG5KB, whose driver encodes all twenty
+            let proven = self.xy || self.via.is_some() || !(self.byk || self.hs.is_some() || self.du);
+            if extra && !proven {
+                return u32::MAX;
+            }
+        }
         if self.byk {
             byk_code(f)
         } else if self.xy {
@@ -284,11 +293,23 @@ pub enum KFunc {
 }
 
 /// Media keys offered in the menu (usage, name).
-pub const MEDIA: [(u16, &str); 11] = [
+///
+/// The first eleven every keyboard family has. The rest are the ones the vendor's own drivers
+/// add on top, and only where a driver shows it: CDev916KB and CDevG5KB answer all twenty (both
+/// `keyinfo_to_hardware_code` run under emulation, tools/re/emu/k2h.py), the xyui and VIA
+/// keyboards the web ones of their own tables (`XY_MEDIA`, `VIA_MEDIA`). `Kbd::code` turns an
+/// extra away on the other families rather than send a usage their driver was never seen to.
+pub const MEDIA: [(u16, &str); 20] = [
     (0xcd, "Play/Pause"), (0xb7, "Stop"), (0xb6, "Previous"), (0xb5, "Next"), (0xe9, "Volume +"),
     (0xea, "Volume -"), (0xe2, "Mute"), (0x183, "Media player"), (0x18a, "Mail"), (0x192, "Calculator"),
     (0x223, "Browser"),
+    (0x194, "My computer"), (0x221, "Search"), (0x224, "Web back"), (0x225, "Web forward"),
+    (0x226, "Web stop"), (0x227, "Web refresh"), (0x22a, "Favorites"), (0x6f, "Brightness +"),
+    (0x70, "Brightness -"),
 ];
+
+/// Where the media keys every family has end in `MEDIA`.
+pub const MEDIA_COMMON: usize = 11;
 
 impl KFunc {
     pub fn decode(c: u32) -> KFunc {

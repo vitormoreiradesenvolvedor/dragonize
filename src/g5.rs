@@ -201,8 +201,17 @@ pub fn psd(d: &Device) -> Option<[u8; 6]> {
 /// * a modifier pressed on its own is a bit here (`00 02 00 00` for left shift) and the usage
 ///   0xe0 + that bit's place there (`06 00 00 e1`), which is what cost ten of the ninety-nine
 ///   keys when the dump in issue #2 was first scored against the registry;
-/// * a media key is kind 2 with one usage byte here, kind 4 with two there;
+/// * a media key is kind 2 here and kind 4 there, its 16-bit usage in the same two bytes
+///   (`02 00 01 83` / `04 00 01 83`, the 0x183 of the media player);
+/// * a mouse button is `01 n 01 00` here, n from 1, and `07 00 00 f0+n-1` there;
 /// * the Fn key is kind 0x0d here and the bare 0x20 there.
+///
+/// Every one of these was checked against the driver itself rather than read off it: both of its
+/// `keyinfo_to_hardware_code` (CDev916KB's FUN_004872f0, which is the registry's format, and
+/// CDevG5KB's FUN_0048b7c0, which is this block's) were run under emulation over 67636 key
+/// bindings (tools/re/emu/k2h.py), and the test against `g5_driver_keys.in` holds the result.
+/// That run is what found the mouse buttons going out in the registry's own shape and the
+/// two-byte media keys read back as the wrong key.
 ///
 /// Anything else, which is the kinds 7 and 8 that only the Fn layer uses, is left as it is and
 /// reads back as `KFunc::Raw`, since nothing here knows what it means yet.
@@ -225,7 +234,10 @@ pub fn unentry(v: u32) -> Option<[u8; 4]> {
         (0x20, 0, 0, 0) => [0x0d, 0, 0, 0],
         (6, 0, 0, u) if (0xe0..=0xe7).contains(&u) => [0, 1 << (u - 0xe0), 0, 0],
         (0, 0, m, u) => [0, m, 0, u],
-        (4, 0, 0, u) => [2, 0, 0, u],
+        (4, 0, hi, lo) => [2, 0, hi, lo],
+        // left, right, middle, back, forward: `07 00 00 f0` is the registry's left button, and
+        // passing it through as it is would put a kind 7 here, which is a Fn-layer function
+        (7, 0, 0, u) if (0xf0..=0xf4).contains(&u) => [1, u - 0xef, 1, 0],
         (k, m, x, u) if !matches!(k, 0 | 2 | 4 | 6 | 0x0d | 0x20) => [k, m, x, u],
         _ => return None,
     })
@@ -245,7 +257,9 @@ pub fn entry(e: &[u8]) -> u32 {
         (0x0d, 0, 0) => 0x20,
         (0, m, 0) if m.count_ones() == 1 => u32::from_le_bytes([6, 0, 0, 0xe0 + m.trailing_zeros() as u8]),
         (0, m, u) => u32::from_le_bytes([0, 0, m, u]),
-        (2, 0, u) => u32::from_le_bytes([4, 0, 0, u]),
+        // the high byte of the usage is `x`: dropping it read the media player's 0x183 as 0x83
+        (2, 0, u) => u32::from_le_bytes([4, 0, x, u]),
+        (1, n @ 1..=5, 0) if x == 1 => u32::from_le_bytes([7, 0, 0, 0xef + n]),
         _ => u32::from_le_bytes([kind, mods, x, usage]),
     }
 }
@@ -1103,6 +1117,49 @@ mod tests {
         assert!(shapes.len() >= 4, "only these kinds were exercised: {shapes:?}");
     }
 
+    include!("g5_driver_keys.in");
+
+    /// Every key binding the registry can hold goes out as the bytes the vendor's own driver
+    /// writes for it, and reads back as the same binding.
+    ///
+    /// The table is the driver's two converters run side by side under emulation over 67636
+    /// bindings (tools/re/emu/k2h.py): for each, what CDev916KB makes of it, which is what the
+    /// registry holds, and what CDevG5KB makes of it, which is what this block holds. Before it,
+    /// the five mouse buttons went out in the registry's shape (`07 00 00 f0` where the driver
+    /// writes `01 01 01 00`) and the eleven media keys with a 16-bit usage were refused.
+    #[test]
+    fn every_binding_is_written_as_the_drivers_own_converter_writes_it() {
+        let mut n = 0;
+        for &u in &PLAIN_USAGES {
+            for m in 0..=255u8 {
+                let reg = u32::from_le_bytes([0, 0, m, u]);
+                assert_eq!(unentry(reg), Some([0, m, 0, u]), "{reg:#010x}");
+                assert_eq!(entry(&[0, m, 0, u]), reg, "{reg:#010x} read back");
+                n += 1;
+            }
+        }
+        for &(reg, g5) in &OTHER {
+            let want = g5.to_le_bytes();
+            assert_eq!(unentry(reg), Some(want), "registry {reg:#010x}: the driver writes {want:02x?}");
+            assert_eq!(entry(&want), reg, "the driver's {want:02x?} reads back as another binding");
+            n += 1;
+        }
+        assert_eq!(n, 28672 + 37);
+    }
+
+    /// Every media key the window offers a CDev916KB or CDevG5KB keyboard is one the driver's
+    /// converter makes, and goes out as the bytes it makes for it.
+    #[test]
+    fn every_media_key_offered_is_one_the_driver_encodes() {
+        for &(u, name) in crate::kbd::MEDIA.iter() {
+            let reg = crate::kbd::KFunc::Media(u).encode();
+            let Some(&(_, g5)) = OTHER.iter().find(|p| p.0 == reg) else {
+                panic!("{name} ({u:#x}) is {reg:#010x}, which neither converter of the driver makes");
+            };
+            assert_eq!(unentry(reg), Some(g5.to_le_bytes()), "{name}");
+        }
+    }
+
     /// What cannot be reproduced is refused rather than guessed.
     #[test]
     fn a_key_whose_bytes_cannot_be_known_is_not_offered() {
@@ -1111,6 +1168,7 @@ mod tests {
         assert_eq!(unentry(u32::from_le_bytes([6, 0, 0, 0x04])), None);
         assert_eq!(unentry(u32::from_le_bytes([4, 1, 0, 0x04])), None);
         assert_eq!(unentry(u32::from_le_bytes([2, 0, 0, 0x04])), None);
+        assert_eq!(unentry(u32::from_le_bytes([7, 0, 0, 0xf5])), Some([7, 0, 0, 0xf5]), "not a button");
         // and the shapes it does fold come back exactly
         assert_eq!(unentry(u32::from_le_bytes([6, 0, 0, 0xe1])), Some([0, 2, 0, 0]));
         assert_eq!(unentry(u32::from_le_bytes([4, 0, 0, 0xb5])), Some([2, 0, 0, 0xb5]));

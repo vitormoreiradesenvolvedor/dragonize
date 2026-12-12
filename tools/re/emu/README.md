@@ -1,0 +1,47 @@
+# Running the vendor's own code
+
+The protocols in `src/` were read out of the Windows drivers with Ghidra. That says what a
+function does as far as a reading of it goes; it does not say the reading is right. These
+scripts run the function itself, under [unicorn](https://www.unicorn-engine.org/), and compare
+what it writes with what Dragonize writes, over every input that matters.
+
+Nothing here needs Windows, the driver installed, or the device.
+
+## Setting up
+
+```sh
+python3 -m venv ~/.cache/dragonize-re/venv
+~/.cache/dragonize-re/venv/bin/pip install unicorn capstone pefile
+```
+
+The drivers are the packages `tools/re/fleet/fetch_all.py` downloads. Treat them as untrusted:
+run the scripts from this directory with `python -I`, and pass the driver's path as an argument.
+
+## What is here
+
+- `pe_emu.py` maps a 32-bit PE at its image base and calls one function in it. Imports are not
+  resolved; a call into an unmapped page stops with its address, and `stub` covers a function
+  pointer the code calls through.
+- `k2h.py DIR DRIVER.exe OUT.json` runs both `keyinfo_to_hardware_code` of OemDrv build
+  de7646c7 -- CDev916KB's (`FUN_004872f0`), whose output is what the registry holds, and
+  CDevG5KB's (`FUN_0048b7c0`), whose output is what an `Fw=24` keyboard holds -- over 67636 key
+  bindings: every major/minor, every modifier byte with every virtual key, two-key combos, and
+  the parameterised kinds.
+- `k2h_fixture.py K2H.json src/g5_driver_keys.in` turns that into the table `g5.rs` is tested
+  against, asserting on the way that the plain keys follow one formula for all 256 modifier
+  bytes.
+- `g5_macro.py DIR DRIVER.exe SEED COUNT` runs the macro serializer (`FUN_0048be50`) on random
+  macros and compares each with a model of it, byte for byte.
+
+## What it found
+
+- A mouse button put on a key of a CDevG5KB keyboard went out in the registry's own shape,
+  `07 00 00 f0`, where the driver writes `01 01 01 00`. Kind 7 in that block is a Fn-layer
+  function, so the key would have done something else entirely.
+- The eleven media keys whose usage needs two bytes (media player 0x183, mail, calculator, the
+  web keys) were refused on those keyboards, and read back from one as the wrong key, because
+  the high byte was dropped.
+- The macro wire format had been written down with ordinary keys as kind 1. They are kind 0;
+  kind 1 is the modifiers alone, 2 the mouse buttons. 9300 random macros now agree with the
+  driver byte for byte.
+- The driver offers twenty media functions on these keyboards, where the window offered eleven.
