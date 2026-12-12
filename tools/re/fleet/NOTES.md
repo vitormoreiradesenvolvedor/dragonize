@@ -1193,3 +1193,32 @@ Not emulated (the image is built from the JSON objects); du.rs follows the disas
 
 xy.rs builds the block for a window macro; the codecs are held to the driver under emulation
 (tools/re/emu/xy_macro_fixture.py).
+
+## Macros not written yet: what is known (2026-12-11)
+
+### BYDUI mice (DeviceDriver.exe with its .pdb, M998-ULT)
+`DeviceMainDlg::SetMouseKeyMacroData` -> `SetMouseMacroData` builds one image of up to 0x2000
+bytes (refused past 4000) from `KeyboardDB::QueryMacroRecordData`:
+- directory first, 4 bytes a macro (macros of `m_mapMacroIndex2` in map order): offset (LE),
+  size (LE) = 1 + 4 * events;
+- a macro: `06 'A' 'B' 'C' 'D' 'E' 'F'` (a placeholder name of 6), then 4 bytes an event:
+  flags, delay after it (big-endian, starts at 1; delay records add to the event before, a
+  trailing delay is dropped), code;
+- record type (RecordInfo.link_app): 1 delay (status = ms), 2 key down (flags 0) / 3 key up
+  (0x80), | 0x10 for VK 0xa0..0xa7, 0x5b, 0x5d, code `ProtocolData::GetFlashKeyCode(VK)`;
+  4 mouse down (0x20) / 5 mouse up (0xa0), code = button; "Scroll Up" / "Scroll Down" in the
+  name -> flags 0x50, code 1 / 0xff; 6 / 7 wheel up / down (0x50, 1 / 0xff).
+- send: `SetMacroConfigData(len)` (wired: `03 00 65 3a 01 cmd 57 01 06 57 03 len_lo len_hi`;
+  2.4 GHz: Start24GRFFastData then `03 00 65 3a 02 cmd 52 02 02 52`), then 0x19-byte packets
+  `03 00 65 3a 00 cmd 50 04 19 data` (30 ms apart, 50 on 2.4 GHz), then a sum of the first
+  0x3ee bytes; then `03 00 65 3a 03 cmd 55 03 09 55`, byte 15 = 0x10.
+- keys: `03 01 01 n` (NOTES "BYDUI mice").
+Still to read: `DriverComm::SendFeatureReport` framing of these `65 3a` reports (bd.rs speaks
+`03 CHK 50 LEN TAG CMD AT`), `GetFlashKeyCode`, the end-of-image check reply.
+
+### PixArt mice (PXICtrl3169.dll, M709-1)
+FUN_1001ae70 rebuilds a 0x1000-byte settings struct from the JSON ("Macros", "Profiles",
+"System") and FUN_10016370 writes the macros into it: up to 10, at struct 0x400 + 0x100 i
+(6 of 0xe events, 2 of 0x1e) and 0x200-byte ones after; names (8 bytes) at +0xf8. The struct
+is then turned into the EEPROM's register pairs by FUN_10015de0, which pxi.rs does not model:
+the struct-to-EEPROM mapping has to be read before a macro can be written.
