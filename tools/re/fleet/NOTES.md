@@ -510,7 +510,19 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   (0x29 bytes: [0] LedOpt mode, [1] ColorGroupHw[colour] (firmware colour groups 1..15), [2] speed
   via FUN_004031d0 (1->5 .. 5->1), [3] unclear), report 11 = per-key colour group (0x7e), report 12 =
   macro buffer (0x780). No password: 258a:013b / 002a shared by 4 / 3 keyboards, the first entry is
-  picked. Only the key matrix is supported (Kbd.byk, Lighting tab shows a notice). +7 keyboards.
+  picked. The key matrix and macros are supported (Kbd.byk, Lighting tab shows a notice). +7 keyboards.
+- BYK901 macros (2026-12-12, kbd.rs `byk_record`, `byk_macros`): ApplySetting walks the 0x7e keys;
+  each macro gets the next buffer id from 1 (FUN_0042a600, up to Cfg [OPT] MacroBufferNum: 10 when
+  absent, 4 on the 258a:013b keyboards) and its record (FUN_00402e90) at the next MacroBufferSize
+  (0xc0 when absent) bytes; report 12 (0x780 + id) is sent before report 9, only when a key plays a
+  macro. Key: FUN_00402b30 gives `02 00 MODE 00` (macro type 0 / 1 / 2 -> 1 / 2 / 4), ApplySetting
+  puts id - 1 in byte 1 and, for type 0, the play count's low byte in byte 3. Record, no header,
+  3 bytes an event: `0x80 released | d/10 & 0x7f, d/10 >> 7 & 0xf | 0xf0 modifier, usage or the
+  modifier's bit` (VK 10/a0 Shift 2, 11/a2 Ctrl 1, 12/a4 Alt 4, 5b 8, a3 10, a1 20, a5 40, 5c 80;
+  f0..f2 buttons); an unknown key is skipped with its 0x80 left behind; it stops before the last
+  3 bytes. Emulated on the four builds (tools/re/emu/byk_macro_fixture.py, 300 macros ->
+  src/byk_driver_macros.in): identical, but 6fccdd79 (K718, K636GLR-R) lacks F13-F24 in its table,
+  so the app refuses those keys on all of them.
 - Mode names: Text/en/text.xml tc_led_mode<n> (KeyboardDrv) or tc_kb_led<n> (OemDrv), n = LedOpt number.
   21 builds have no Text/ (names drawn in skins): name voted from the hardware code, which maps to the
   same name in 78 of 79 named builds (hw 0 OFF, 1 Fixed on, 2 Respire, ... 21 Self-define).

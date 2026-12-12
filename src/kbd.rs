@@ -183,7 +183,7 @@ pub struct Kbd {
 impl Kbd {
     /// Firmware code of `f` for this keyboard.
     pub fn code(&self, f: &KFunc) -> u32 {
-        if matches!(f, KFunc::Macro(_)) && (self.byk || self.st || self.du) {
+        if matches!(f, KFunc::Macro(_)) && (self.st || self.du) {
             return u32::MAX;
         }
         if let KFunc::Media(u) = *f {
@@ -380,12 +380,15 @@ fn byk_code(f: &KFunc) -> u32 {
         KFunc::Media(u) => ((u & 0xff) as u32) << 24 | ((u >> 8) as u32) << 16 | 1,
         KFunc::Fn => 0xb00000,
         KFunc::Disabled => 0,
-        KFunc::Macro(_) => u32::MAX,
+        KFunc::Macro(i) => macro_code(i),
         KFunc::Raw(c) => c,
     }
 }
 
 fn byk_func(c: u32) -> KFunc {
+    if let Some(i) = macro_index(c) {
+        return KFunc::Macro(i);
+    }
     let b = c.to_le_bytes();
     match b[0] {
         _ if c == 0 => KFunc::Disabled,
@@ -2144,9 +2147,17 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
         return Ok(());
     }
     if kb.byk {
-        if new.matrix[..BYK_MATRIX] != current.matrix[..BYK_MATRIX] {
+        let (area, matrix) = byk_macros(kb, new)?;
+        if let Some(area) = area {
+            // ApplySetting FUN_00403210: the macro buffers before the key matrix
+            let mut pkt = vec![12u8];
+            pkt.extend_from_slice(&area);
+            d.set_feature(&pkt, pkt.len())?;
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        if matrix[..BYK_MATRIX] != current.matrix[..BYK_MATRIX] {
             let mut pkt = vec![9u8];
-            pkt.extend(new.matrix[..BYK_MATRIX].iter().flat_map(|c| c.to_le_bytes()));
+            pkt.extend(matrix[..BYK_MATRIX].iter().flat_map(|c| c.to_le_bytes()));
             d.set_feature(&pkt, pkt.len())?;
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -2289,6 +2300,120 @@ pub fn kd_macros(kb: &Kbd, c: &KbConfig) -> std::io::Result<(Vec<(u8, Vec<u8>)>,
         (a, v)
     });
     Ok((blocks.collect(), matrix))
+}
+
+// ------------------------------------------------------------------ BYK901 macros
+//
+// ApplySetting (FUN_00403210 of the K552-KR build c755de9a): walking the 0x7e keys of the layout,
+// each macro a key plays gets the next buffer id from 1 (up to Cfg [OPT] MacroBufferNum, 10 when
+// absent, 4 on the 258a:013b keyboards) and its record, StMacro_To_HdMacro (FUN_00402e90), at the
+// next 0xc0 bytes (MacroBufferSize); the 0x780 bytes go out as feature report 12 before the key
+// matrix, and only when a key plays a macro. The key's code is keyinfo_to_hardware_code's
+// (FUN_00402b30: `02 00 MODE 00`, macro type 0 / 1 / 2 -> 1 / 2 / 4) with the id - 1 in byte 1
+// and, for type 0, the play count's low byte in byte 3. A record has no header: three bytes an
+// event, `0x80 when released | delay / 10 & 0x7f, delay / 10 >> 7 & 0xf | 0xf0 for a modifier,
+// usage` (a modifier's byte is its bit, 1 << (usage - e0); f0..f2 the mouse buttons), as long as
+// the next event leaves three bytes free.
+
+const BYK_RECORD: usize = 0xc0;
+const BYK_AREA: usize = 0x780;
+
+/// StMacro_To_HdMacro: the record of events (usage, e0..e7 a modifier, f0..f2 a mouse button, 0
+/// a key the driver does not know; pressed; delay ms), and whether every event went in.
+pub fn byk_record(events: &[(u8, bool, u32)]) -> ([u8; BYK_RECORD], bool) {
+    let mut r = [0u8; BYK_RECORD];
+    let mut at = 0;
+    for &(usage, pressed, delay) in events {
+        if BYK_RECORD - 3 <= at {
+            return (r, false);
+        }
+        if !pressed {
+            r[at] |= 0x80;
+        }
+        // the driver skips it, its flag left where the next event goes
+        if usage == 0 {
+            continue;
+        }
+        let d = delay / 10;
+        let (high, value) = match usage {
+            0xe0..=0xe7 => (0xf0, 1 << (usage - 0xe0)),
+            u => (0, u),
+        };
+        r[at] |= d as u8 & 0x7f;
+        r[at + 1] = (d >> 7) as u8 & 0xf | high;
+        r[at + 2] = value;
+        at += 3;
+    }
+    (r, true)
+}
+
+/// The usages the driver's table gives a key (USAGES of the fixture) but F13-F24, which the
+/// table of the K718 and K636GLR-R build (6fccdd79) lacks.
+fn byk_recordable(u: u8) -> bool {
+    matches!(u, 0x04..=0x57 | 0x59..=0x65 | 0x85 | 0x87..=0x8b | 0xe0..=0xe7)
+}
+
+const BYK_BUTTONS: [(&str, u8); 3] = [("Mouse Left", 0xf0), ("Mouse Right", 0xf1), ("Mouse Middle", 0xf2)];
+
+/// The window's macro as its record, the key's mode and play count, or nothing when a step has
+/// no event in the record, a delay passes the record's 11 bits of tens of ms, or the record
+/// cannot hold them all. A delay belongs to the event before it.
+pub fn byk_macro(m: &crate::model::Macro) -> Option<([u8; BYK_RECORD], u8, u8)> {
+    use crate::model::{Action, PlayMode};
+    let mut ev: Vec<(u8, bool, u32)> = Vec::new();
+    for s in &m.steps {
+        let pressed = match s.action {
+            Action::Delay => {
+                let e = ev.last_mut()?;
+                e.2 = e.2.saturating_add(s.ms);
+                if e.2 > 20479 {
+                    return None;
+                }
+                continue;
+            }
+            Action::Down => true,
+            Action::Up => false,
+        };
+        let u = match BYK_BUTTONS.iter().find(|b| b.0 == s.key) {
+            Some(&(_, u)) => u,
+            None => crate::device::key_usage(&s.key).filter(|&u| byk_recordable(u))?,
+        };
+        ev.push((u, pressed, 0));
+    }
+    let (mode, count) = match m.mode {
+        PlayMode::Loop => (1, m.loops.clamp(1, 255) as u8),
+        PlayMode::WhileHeld => (2, 0),
+        PlayMode::Toggle => (4, 0),
+    };
+    let (r, all) = byk_record(&ev);
+    (!ev.is_empty() && all).then_some((r, mode, count))
+}
+
+/// The macro buffers to write, if a key plays a macro, and the key matrix that plays them
+/// (`order_macros` numbered the macros as the driver hands out its ids).
+pub fn byk_macros(kb: &Kbd, c: &KbConfig) -> std::io::Result<(Option<Vec<u8>>, Vec<u32>)> {
+    let mut matrix = c.matrix.clone();
+    if !c.matrix.iter().any(|&v| macro_index(v).is_some()) {
+        return Ok((None, matrix));
+    }
+    if c.macros.len() > kb.mbuf as usize {
+        return Err(std::io::Error::other(format!("{} macros bound, the keyboard holds {}", c.macros.len(), kb.mbuf)));
+    }
+    let mut area = vec![0u8; BYK_AREA];
+    let mut keys = Vec::new();
+    for (i, m) in c.macros.iter().enumerate() {
+        let (r, mode, count) = byk_macro(m).ok_or_else(|| {
+            std::io::Error::other(format!("macro \"{}\" does not fit the keyboard's {BYK_RECORD} bytes, or holds a key it cannot play", m.name))
+        })?;
+        area[i * BYK_RECORD..(i + 1) * BYK_RECORD].copy_from_slice(&r);
+        keys.push(u32::from_le_bytes([2, i as u8, mode, count]));
+    }
+    for v in matrix.iter_mut() {
+        if let Some(i) = macro_index(*v) {
+            *v = keys[i as usize];
+        }
+    }
+    Ok((Some(area), matrix))
 }
 
 // ------------------------------------------------------------------ MosArt (K598-KNS / K599)
@@ -2839,10 +2964,10 @@ mod tests {
         assert_eq!(kb.code(&KFunc::Macro(2)), macro_code(2));
         for m in crate::models::MODELS {
             let Some(k) = m.kb else { continue };
-            if k.byk || k.st || k.du {
+            if k.st || k.du {
                 assert_eq!(k.code(&KFunc::Macro(0)), u32::MAX, "{}", m.name);
             }
-            if k.via.is_some() || k.xy && !k.st || k.hs.is_some() {
+            if k.via.is_some() || k.xy && !k.st || k.hs.is_some() || k.byk {
                 assert_eq!(k.func(k.code(&KFunc::Macro(3))), KFunc::Macro(3), "{}", m.name);
                 assert!(k.takes_macros(), "{}: the write would refuse what the menu offers", m.name);
             }
@@ -3431,6 +3556,68 @@ mod tests {
         let p = hs_packets(kb, kb.hs.as_ref().unwrap(), &vec![0; HS_ENTRIES], &[], &c, &c, &[DEFAULT_PALETTE; 2], &[7], Some(&a));
         assert_eq!(&p[1][3..8], &[0x0a, 0x38, 0, 0, 0]);
         assert!(p.iter().any(|q| q[3] == 8 && q[8..].chunks(3).any(|e| e == [5, 1, 7])), "the key plays library macro 7");
+    }
+
+    mod byk {
+        use super::super::*;
+        include!("byk_driver_macros.in");
+
+        /// StMacro_To_HdMacro of the K552-KR build run on random macros (keys it knows and keys
+        /// it does not, modifiers, mouse buttons, delays past the 11 bits, records that
+        /// overflow), against `byk_record`; the K779 / S177 and K671 builds give the same bytes,
+        /// the K718 one too but for F13-F24, which it lacks.
+        #[test]
+        fn the_byk_record_is_the_drivers_own() {
+            for (n, (ev, want)) in DRIVER_RECORDS.iter().enumerate() {
+                let hex: String = byk_record(ev).0.iter().map(|b| format!("{b:02x}")).collect();
+                assert_eq!(hex, *want, "case {n}");
+            }
+            for u in (0..=0xffu8).filter(|&u| byk_recordable(u) && !(0xe0..=0xe7).contains(&u)) {
+                assert!(USAGES.contains(&u), "{u:#04x} is not in the driver's table");
+            }
+            for &u in USAGES.iter().filter(|&&u| !(0x68..=0x73).contains(&u)) {
+                assert!(byk_recordable(u), "{u:#04x}");
+            }
+        }
+
+        /// The window's macros into the 0x780 bytes of report 12 and the keys' `02 ID-1 MODE N`.
+        #[test]
+        fn byk_macros_fill_report_12() {
+            use crate::model::{Action, Macro, MacroStep, PlayMode};
+            let st = |action, key: &str, ms| MacroStep { action, key: key.into(), ms };
+            let mut m = Macro::new("Burst");
+            m.loops = 3;
+            m.steps = vec![st(Action::Down, "RShift", 0), st(Action::Delay, "", 1500), st(Action::Down, "A", 0), st(Action::Up, "A", 0),
+                           st(Action::Up, "RShift", 0), st(Action::Down, "Mouse Middle", 0)];
+            let (r, mode, count) = byk_macro(&m).unwrap();
+            assert_eq!((mode, count), (1, 3));
+            assert_eq!(r[..15], [0x16, 0xf1, 0x20, 0, 0, 4, 0x80, 0, 4, 0x80, 0xf0, 0x20, 0, 0, 0xf2]);
+            m.steps[1].ms = 20480;
+            assert!(byk_macro(&m).is_none(), "eleven bits of tens of ms");
+            m.steps[1].ms = 0;
+            m.steps.push(st(Action::Down, "F13", 0));
+            assert!(byk_macro(&m).is_none(), "F13-F24: not in every build's table");
+            let kb = crate::models::MODELS.iter().filter_map(|m| m.kb).find(|k| k.byk && k.mbuf == 4).unwrap();
+            assert!(kb.takes_macros());
+            let mut c = KbConfig::blank(kb);
+            assert!(byk_macros(kb, &c).unwrap().0.is_none());
+            for n in 0..4u8 {
+                c.matrix[kb.keys[n as usize].matrix as usize] = kb.code(&KFunc::Macro(n));
+                let mut x = Macro::new(&format!("m{n}"));
+                x.mode = if n == 1 { PlayMode::WhileHeld } else { PlayMode::Loop };
+                x.steps = vec![st(Action::Down, "B", 0), st(Action::Up, "B", 0)];
+                c.macros.push(x);
+            }
+            let (area, matrix) = byk_macros(kb, &c).unwrap();
+            let area = area.unwrap();
+            assert_eq!(area.len(), 0x780);
+            assert_eq!((area[0xc0..0xc6].to_vec(), area[0x300]), (vec![0, 0, 5, 0x80, 0, 5], 0));
+            assert_eq!(matrix[kb.keys[1].matrix as usize].to_le_bytes(), [2, 1, 2, 0]);
+            assert_eq!(matrix[kb.keys[3].matrix as usize].to_le_bytes(), [2, 3, 1, 1]);
+            c.matrix[kb.keys[4].matrix as usize] = macro_code(4);
+            c.macros.push(Macro::new("fifth"));
+            assert!(byk_macros(kb, &c).is_err(), "four buffers on this keyboard");
+        }
     }
 
     include!("kd_driver_macros.in");

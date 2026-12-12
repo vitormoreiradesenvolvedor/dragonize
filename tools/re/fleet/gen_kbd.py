@@ -210,6 +210,7 @@ def byk_entry(opt, keysec, photo, exe, build, family):
     title = re.sub(r'^Redragon\s+|\s+(Mechanical\s+)?(Gaming\s+)?Keyboard$', '', title, flags=re.I).strip()
     return dict(name=title, psd=[0] * 6, family=family, build=build, vid=vid, pid=pid, glen=0, pro=0, key=0, rgb=0,
                 rgb_read=False, led_off=0, keys=keys, leds=[], light=[], speed=[], rgbi=[0, 1, 2], random=7,
+                mbuf=int(opt.get('MacroBufferNum', '10'), 0),
                 photo=str(photo) if photo.exists() else None, exe=str(exe), proto='byk'), None
 
 
