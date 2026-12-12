@@ -1218,8 +1218,15 @@ check fails takes the defaults 2 / 0x80 / 3 / 1 and 1 / ff ff ff / 8 / 9 / 1. Pr
   flicker (speed 1..5). Hidden when SensorUI's third value is 0 (`compx::DPI_LIGHT_KEYS`, 18).
 - Dragonize: `compx::lights_to_profile` / `lights_from_profile`, the Lighting tab lists the modes
   like a keyboard's (`Model::mouse_lights`); a saved profile that never held these lights
-  (`Profile::lights_known`) writes none. The Qt (hidusb) packages' light page (Config.ini
-  LightMode / MouseLight / RecevieLight / OneLed / ThreeLed) is not decoded yet.
+  (`Profile::lights_known`) writes none.
+- Qt (hidusb) drivers (M913-WL.exe, FUN_0042f350): [Drive1] MouseLight, RecevieLight, OneLed and
+  ThreeLed each show one frame (missing = 0); LightMode is read alongside (its value 2 everywhere
+  = the DPI light's default, the effect combo FUN_00512d90 has the same off / steady / breathing
+  0 / 1 / 2). The mouse frames write the same flash through HIDUsb.dll's ProtocolDataUpdate, so
+  MouseLight = 1 joins BAR_KEYS (6) and a LightMode key DPI_LIGHT_KEYS (11). The receiver's own
+  lights (HIDUsb UsbServer_Set4KDongleRGB cmd 0x14 `mode + 3 RGB`, SetDongleRGBBarMode 0x18,
+  SetDongleIndicatorLed 0x2c: off / polling / battery / link / DPI) are off in every package
+  (RecevieLight = 0), so not offered.
 
 ## CompX macros (2026-12-11)
 

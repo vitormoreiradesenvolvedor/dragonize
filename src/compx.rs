@@ -449,11 +449,18 @@ pub static DPI_LIGHT: crate::models::MouseLight = crate::models::MouseLight {
     speed: &[1, 2, 3, 4, 5],
 };
 
-/// The "Mouse Drive Beta" mice whose window has the light page (DisplayLight = 1).
-pub const BAR_KEYS: &[&str] = &["m612rgb-pro", "m693-rgb", "m719-wl", "m810rgb-max", "m816-pro", "m816-std", "m914p-rgb-ks", "m991rgb-pro"];
+/// The mice whose window has the light bar: "Mouse Drive Beta" with Config.ini DisplayLight = 1,
+/// the Qt drivers with [Drive1] MouseLight = 1 (FUN_0042f350 of the M913-WL's shows the
+/// MouseLight frame by it; the same HIDUsb.dll ProtocolDataUpdate writes it).
+pub const BAR_KEYS: &[&str] = &[
+    "m612rgb-pro", "m693-rgb", "m719-wl", "m810rgb-max", "m816-pro", "m816-std", "m914p-rgb-ks", "m991rgb-pro",
+    "m729-wl", "m732-wl", "m733-ult", "m913-wl", "m913w-wl", "m921-wl",
+];
 
-/// The "Mouse Drive Beta" mice whose window shows the DPI light's effects.
+/// The mice whose window shows the DPI light's effects: "Mouse Drive Beta" by SensorUI, the Qt
+/// drivers whose Config.ini sets its default (LightMode).
 pub const DPI_LIGHT_KEYS: &[&str] = &[
+    "m729-wl", "m732-wl", "m733-ult", "m734wb-wl", "m913-wl", "m913w-wl", "m919-ult", "m919ob-ult", "m919w-ult", "m921-wl", "m990-wl",
     "m612rgb-pro", "m693-rgb", "m719-wl", "m810rgb-max", "m815-pro", "m815-std", "m816-std", "m817ak-pro-std", "m818-pro",
     "m913-max", "m914p-rgb-ks", "m916-pro-1k", "m916-std-1k", "m918-pro", "m991rgb-pro", "m997-pr0-1k", "m997-ult", "m998-std-1k",
 ];
@@ -820,6 +827,14 @@ mod tests {
     /// The light bar (a0..a8) and DPI light (4c..53) as ProtocolDataParser reads them and
     /// ProtocolDataUpdate writes them: each value with its check byte, nothing written when the
     /// window shows what the mouse holds.
+    #[test]
+    fn every_compx_light_key_is_a_compx_mouse() {
+        for k in BAR_KEYS.iter().chain(DPI_LIGHT_KEYS) {
+            let m = crate::models::by_key(k).unwrap_or_else(|| panic!("{k}"));
+            assert_eq!(m.proto, crate::models::Proto::Compx, "{k}");
+        }
+    }
+
     #[test]
     fn compx_lights_are_the_drivers_fields() {
         use crate::model::{LightMode, Profile};
