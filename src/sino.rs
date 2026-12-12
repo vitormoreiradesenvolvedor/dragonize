@@ -294,10 +294,11 @@ pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> s
         return s8801_write(d, new);
     }
     let new = &number_macros(model, new)?;
-    // the macros first, as the driver sends them (20 ms before each)
+    // the macros first, as the driver sends them (20 ms before each); CDrvBY24G sends the same
+    // bytes as its data report 8 (SetMacro FUN_0040a710, SendData FUN_0040a100)
     for (id, rec) in &new.blocks {
         std::thread::sleep(std::time::Duration::from_millis(20));
-        let mut pkt = vec![4, 0x30, 2, 0, 0, 0, 0, 0, *id as u8];
+        let mut pkt = vec![if by24g(model) { 8 } else { 4 }, 0x30, 2, 0, 0, 0, 0, 0, *id as u8];
         pkt.extend_from_slice(rec);
         pkt.resize(9 + MACRO_BUF, 0);
         d.set_feature(&pkt, 520)?;
@@ -359,7 +360,8 @@ const MAC_BUTTONS: [(&str, u8); 5] =
 
 /// The window's macro as record actions, or nothing when the mouse cannot hold it: a delay
 /// belongs to the action before it and has 12 bits; right-hand modifiers are the left ones.
-pub fn macro_acts(m: &crate::model::Macro) -> Option<Vec<SinoAct>> {
+/// The CDrvBY24G driver's table (by24g_driver_macros.in) lacks five of CDev8948's keys.
+pub fn macro_acts(model: &Model, m: &crate::model::Macro) -> Option<Vec<SinoAct>> {
     use crate::model::Action;
     let mut v: Vec<SinoAct> = Vec::new();
     for s in &m.steps {
@@ -376,7 +378,7 @@ pub fn macro_acts(m: &crate::model::Macro) -> Option<Vec<SinoAct>> {
             Some(&(_, bit)) => (1, bit),
             None => match crate::device::key_usage(&s.key)? {
                 u @ 0xe0..=0xe7 => (6, [1, 2, 4, 8][(u & 3) as usize]),
-                u if MACRO_KEYS.contains(&u) => (5, u),
+                u if MACRO_KEYS.contains(&u) && !(by24g(model) && matches!(u, 0x58 | 0x64 | 0x85 | 0x87 | 0x89)) => (5, u),
                 _ => return None,
             },
         };
@@ -388,9 +390,9 @@ pub fn macro_acts(m: &crate::model::Macro) -> Option<Vec<SinoAct>> {
 /// The key code of a macro before `number_macros` gives it its buffer: `70 n mode loops`, n
 /// 0x80 + the macro's place in the app's list, apart from the buffers (1-14) a mouse holds.
 /// Modes as the G5 driver's (FUN_004140d0).
-pub fn macro_key(n: usize, m: &crate::model::Macro) -> Option<[u8; 4]> {
+pub fn macro_key(model: &Model, n: usize, m: &crate::model::Macro) -> Option<[u8; 4]> {
     use crate::model::PlayMode;
-    macro_acts(m)?;
+    macro_acts(model, m)?;
     let (mode, loops) = match m.mode {
         PlayMode::Loop => (1, m.loops.clamp(1, 255) as u8),
         PlayMode::WhileHeld => (2, 1),
@@ -995,10 +997,10 @@ mod tests {
         let mut m = Macro::new("Q");
         m.steps = vec![st(Action::Down, "RShift", 0), st(Action::Down, "Q", 0), st(Action::Delay, "", 300),
                        st(Action::Up, "Q", 0), st(Action::Delay, "", 9000), st(Action::Up, "RShift", 0)];
-        let acts = macro_acts(&m).unwrap();
+        let acts = macro_acts(model, &m).unwrap();
         assert_eq!(macro_record(&acts), vec![0, 4, 0xe0, 1, 2, 0xd1, 0x2c, 0x14, 0x5f, 0xff, 0x14, 0x60, 1, 2]);
         m.mode = PlayMode::WhileHeld;
-        assert_eq!(macro_key(3, &m), Some([0x70, 0x83, 2, 1]));
+        assert_eq!(macro_key(model, 3, &m), Some([0x70, 0x83, 2, 1]));
         let prof = |b: Vec<[u8; 4]>| DeviceProfile { stage: 0, stages: [[0; 5]; 5], polling_ms: 1, buttons: b, led: [0; 7], image: Vec::new() };
         let new = DeviceConfig {
             active: 0,
@@ -1016,7 +1018,7 @@ mod tests {
         foreign.blocks.clear();
         assert_eq!(number_macros(model, &foreign).unwrap(), foreign, "nothing of ours bound: left as it is");
         m.steps.push(st(Action::Down, "F13", 0));
-        assert_eq!(macro_key(3, &m), None, "a key outside the driver's table is not bound");
+        assert_eq!(macro_key(model, 3, &m), None, "a key outside the driver's table is not bound");
     }
 
     mod s8832 {
@@ -1076,6 +1078,44 @@ mod tests {
             many.profiles[0].buttons = (0..9).map(|n| [0x70, 0x80 + n, 1, 0]).collect();
             many.blocks = (0..9).map(|n| (0x80 + n, vec![0; REC8832])).collect();
             assert!(s8832_matrix(model, &many).is_err(), "eight buffers");
+        }
+    }
+
+    mod by24g {
+        use super::super::*;
+        include!("by24g_driver_macros.in");
+
+        /// The CDrvBY24G serializer of the M602-KS's driver (the M910-KS, M811-RGB-PRO and
+        /// M690-PRO builds give the same bytes) run on random macros of keys, modifiers and
+        /// mouse buttons, against `macro_record`; and the keys `macro_acts` lets through are
+        /// the ones its table holds.
+        #[test]
+        fn by24g_records_are_the_drivers_own() {
+            for (n, (ev, want)) in DRIVER_RECORDS.iter().enumerate() {
+                let acts: Vec<SinoAct> = ev
+                    .iter()
+                    .map(|&(u, flags, delay)| {
+                        let (kind, value) = match u {
+                            0xf0..=0xf4 => (1, 1 << (u - 0xf0)),
+                            0xe0..=0xe7 => (6, [1, 2, 4, 8][(u & 3) as usize]),
+                            u => (5, u),
+                        };
+                        SinoAct { kind, value, press: flags == 0, delay }
+                    })
+                    .collect();
+                let hex: String = macro_record(&acts).iter().map(|b| format!("{b:02x}")).collect();
+                assert_eq!(hex, *want, "case {n}");
+            }
+            let model = crate::models::MODELS.iter().find(|m| m.proto == crate::models::Proto::SinoBy24g).unwrap();
+            let one = |u: u8| {
+                let mut m = crate::model::Macro::new("k");
+                let key = crate::device::usage_key(u);
+                m.steps = vec![crate::model::MacroStep { action: crate::model::Action::Down, key, ms: 0 }];
+                macro_acts(model, &m).is_some()
+            };
+            for &u in MACRO_KEYS.iter().filter(|&&u| crate::device::key_usage(&crate::device::usage_key(u)) == Some(u)) {
+                assert_eq!(one(u), USAGES.contains(&u), "{u:#04x}");
+            }
         }
     }
 

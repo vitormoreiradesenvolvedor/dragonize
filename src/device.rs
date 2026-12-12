@@ -1263,7 +1263,7 @@ pub fn apply_to_profile_with(dp: &DeviceProfile, p: &mut Profile, macros: &[Macr
     for (i, b) in dp.buttons.iter().enumerate() {
         // Sinowealth, duilib: the mouse is not asked which macro a key plays, the window knows
         let m = models::current();
-        if b[0] == 0x70 && matches!(m.proto, models::Proto::Sino | models::Proto::Sino8832 | models::Proto::Sino8801) || matches!(b[0], 0x70 | 0x71) && m.is_du() || b[0] == 3 && m.is_bd() || m.is_px() && b[0] != 0xff && b[2] != 0 {
+        if b[0] == 0x70 && matches!(m.proto, models::Proto::Sino | models::Proto::SinoBy24g | models::Proto::Sino8832 | models::Proto::Sino8801) || matches!(b[0], 0x70 | 0x71) && m.is_du() || b[0] == 3 && m.is_bd() || m.is_px() && b[0] != 0xff && b[2] != 0 {
             if let (Some(f), Some(Func::Macro(name))) = (p.buttons.get_mut(i), before.get(i)) {
                 *f = Func::Macro(name.clone());
             }
@@ -1374,7 +1374,7 @@ pub fn profile_to_device_with(p: &Profile, current: &DeviceProfile, macros: &[Ma
             }
         }
     }
-    if model.is_compx() || model.is_du() || model.is_bd() || model.is_px() || matches!(model.proto, models::Proto::Sino | models::Proto::Sino8832 | models::Proto::Sino8801) {
+    if model.is_compx() || model.is_du() || model.is_bd() || model.is_px() || matches!(model.proto, models::Proto::Sino | models::Proto::SinoBy24g | models::Proto::Sino8832 | models::Proto::Sino8801) {
         for (i, f) in p.buttons.iter().enumerate().take(d.buttons.len()) {
             if let Func::Macro(name) = f {
                 let Some(n) = macros.iter().position(|m| &m.name == name) else { continue };
@@ -1389,7 +1389,7 @@ pub fn profile_to_device_with(p: &Profile, current: &DeviceProfile, macros: &[Ma
                 } else if matches!(model.proto, models::Proto::Sino8832 | models::Proto::Sino8801) {
                     crate::sino::macro80_key(model, n, &macros[n])
                 } else {
-                    crate::sino::macro_key(n, &macros[n])
+                    crate::sino::macro_key(model, n, &macros[n])
                 };
                 if let Some(b) = b {
                     d.buttons[i] = b;
@@ -1430,7 +1430,7 @@ pub fn profile_to_device_with(p: &Profile, current: &DeviceProfile, macros: &[Ma
 /// What a protocol writes for the macros of `p` outside its settings (`DeviceConfig::blocks`).
 pub fn macro_blocks(profiles: &[Profile], macros: &[Macro]) -> Vec<(u16, Vec<u8>)> {
     let model = models::current();
-    if matches!(model.proto, models::Proto::Sino | models::Proto::Sino8832 | models::Proto::Sino8801) {
+    if matches!(model.proto, models::Proto::Sino | models::Proto::SinoBy24g | models::Proto::Sino8832 | models::Proto::Sino8801) {
         // every macro a mode's key plays, by 0x80 + its place in the app's list (sino::macro_key,
         // sino::macro80_key)
         let mut v: Vec<(u16, Vec<u8>)> = Vec::new();
@@ -1442,7 +1442,7 @@ pub fn macro_blocks(profiles: &[Profile], macros: &[Macro]) -> Vec<(u16, Vec<u8>
                     let rec = if matches!(model.proto, models::Proto::Sino8832 | models::Proto::Sino8801) {
                         crate::sino::macro80(model, &macros[n]).map(|r| r.0.to_vec())
                     } else {
-                        crate::sino::macro_acts(&macros[n]).map(|a| crate::sino::macro_record(&a))
+                        crate::sino::macro_acts(model, &macros[n]).map(|a| crate::sino::macro_record(&a))
                     };
                     if let Some(rec) = rec {
                         v.push((0x80 + n as u16, rec));

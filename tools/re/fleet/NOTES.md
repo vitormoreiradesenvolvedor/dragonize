@@ -316,6 +316,13 @@ M901P-KS (5710f22a) joined BUILDS 2026-11-06 (8 functions hash-identical to 6707
   @8), general block 0x92 with the enabled stages compacted as 16-bit DPI values (FUN_0040b700),
   matrix 0x50 + 0xa5; mode = connection (wired 0x11, dongle 0x21). DPI tables: FUN_0040c500 in
   EmuCall (EMU_DUMP=5d1928:8558) -> emu/by24g_builtin.json; Cfg DPISET overrides (gen_sino.py).
+  Macros (2026-12-12): as CDev8948's. FillMatrix FUN_0040b560 gives each macro a buffer id from 1
+  over the keys of both connections, the key `70 ID MODE LOOPS` (FUN_0040a9c0: type 0 / 1 / 2 ->
+  1 / 2 / 4, loops = the count's low byte, 0 -> 1); the record (vtable slot 3, FUN_0040afc0) is
+  `sino::macro_record` for keys, modifiers and buttons (its movement actions f5..fa take other
+  kinds); SetMacro FUN_0040a710 sends `30 02 00 00 00 00 00 ID` + record as data report 8 (520).
+  Its table lacks usages 58, 64, 85, 87, 89. Emulated on the four builds (987426b5, c1111b9b,
+  030c3779, ff62fb10: tools/re/emu/by24g_macro_fixture.py, 300 macros -> src/by24g_driver_macros.in).
 - Still unsupported: ac3d8a3f (M712, hMatrix/hGeneral/hNotify/hMode). 030c3779 / ff62fb10
   (M811-RGB-PRO, M690-PRO) are CDrvBY24G (Apply_24G FUN_0040bcb0 = 987426b5's FUN_0040bd20; GetSensor
   FUN_0040e810 adds 0x17 = 3395): in gen_sino.py BY24G. Kind 2 K lines (keys) = FUN_004140d0:
