@@ -1123,3 +1123,27 @@ Dragonize: `compx::macro_buffer` is held to MacroKeyToBuffer run under emulation
 (tools/re/emu/compx_macro_fixture.py, 300 macros, byte for byte); a button bound to a macro of
 the window gets `06 k cycles` and its macro is written first, and only when the mouse holds
 other bytes there; reading a mouse names its macro buttons after the macros it holds.
+
+## Sinowealth mouse macros (OemDrv 7875e77b, CDev8948; 2026-12-11)
+
+vtable 0x5e8fb8 (RTTI .?AVCDev8948@@): slot 4 FUN_004140d0 = keyinfo_to_hardware_code, slot 5
+FUN_00414810 = StMacro_To_HdMacro. CDev816 (vtable 0x5e8f8c) has its own (FUN_00410f80).
+
+- Key code: macro (key type 5) `70 id mode loops`, mode from the macro object +0x10 (0 -> 1,
+  1 -> 2, 2 -> 4), loops +0x68 (0 -> 1); fire / bullet (type 0xc) `60 id|0x80 mode loops`.
+  The id is filled in by FUN_00415610: buffers from 1 by first appearance over modes 1..n and
+  each mode's key list; bullets after the macros (or from 11 on firmware type 2).
+- SetMacro FUN_00413960 (ecx = id, esi = record, length 0x1fe): feature report 4,
+  `04 30 02 00 00 00 00 00 id` + 0x1fe bytes (FUN_00413430 sends 0x207 bytes). Apply sends
+  the macros (20 ms before each), the bullets, then each mode's matrix.
+- Record (FUN_00414810): count big-endian, then 3 bytes an action while it fits under 0x1fa
+  (168 actions): `kind << 4 | (delay >> 8) & 0xf`, `| 0x80` when the action is a press of kind
+  1, 5 or 6; delay low byte (0 written as 1); value. Kinds: 1 mouse button (f0-f4 -> 1, 2, 4,
+  8, 0x10), 2 / 3 / 4 movements (f9/fa, f7/f8, f5/f6, value = parameter or its negation; 0
+  falls to the key table), 5 key (HID from the VK table DAT_005e8618, 0x6c pairs), 6 modifier
+  (Shift 2, Ctrl 1, Alt 4, Win 8; left and right alike).
+- The mouse is never asked for its buffers; Dragonize keeps the window's macro names for keys
+  that read back as `70 ..`.
+
+Held to the driver: tools/re/emu/sino_macro_fixture.py runs FUN_00414810 on 400 random
+objects, `sino::the_records_are_the_drivers_own` makes every record again.

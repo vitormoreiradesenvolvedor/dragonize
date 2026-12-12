@@ -41,6 +41,11 @@ run the scripts from this directory with `python -I`, and pass the driver's path
   what it made, which `compx::the_macros_are_the_drivers_own` makes again in Rust. `memcpy` is
   the one import it calls; `Emu.memcpy` does its work (`stub(..., fn=...)`).
 
+- `sino_macro_fixture.py DIR OemDrv.exe src/sino_driver_macros.in` runs the macro serializer
+  of the Sinowealth mice's OemDrv (7875e77b, CDev8948 vtable slot 5 = FUN_00414810) on 400
+  random macro objects, with the driver's VK -> HID table, held by
+  `sino::the_records_are_the_drivers_own`.
+
 ## What it found
 
 - A mouse button put on a key of a CDevG5KB keyboard went out in the registry's own shape,
@@ -61,3 +66,5 @@ run the scripts from this directory with `python -I`, and pass the driver's path
 - CompX mice (58 entries) can be given macros. Button k plays the macro at 0x300 + 0x180 * k
   (`06 k cycles`, KC_MacroKey of the .NET driver; cycles 1-250, 253 until pressed again, 254
   while held, 255 until any key), in the bytes MacroKeyToBuffer makes, now held to it.
+- Sinowealth mice (OemDrv CDev8948) can be given macros: a buffer each, numbered by first
+  appearance over the modes' keys, sent before the matrices; the key holds `70 id mode loops`.

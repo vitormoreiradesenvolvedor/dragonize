@@ -1258,8 +1258,16 @@ pub fn read_config(d: &Device) -> std::io::Result<DeviceConfig> {
 /// Updates the UI profile from what the device holds. Macro buttons resolve
 /// to the name of the macro stored in that slot (see `macros_from_device`).
 pub fn apply_to_profile_with(dp: &DeviceProfile, p: &mut Profile, macros: &[Macro]) {
+    let before = p.buttons.clone();
     apply_to_profile(dp, p);
     for (i, b) in dp.buttons.iter().enumerate() {
+        // Sinowealth: the mouse cannot say which macro a buffer holds, the window can
+        if b[0] == 0x70 && models::current().proto == models::Proto::Sino {
+            if let (Some(f), Some(Func::Macro(name))) = (p.buttons.get_mut(i), before.get(i)) {
+                *f = Func::Macro(name.clone());
+            }
+            continue;
+        }
         if b[0] == 0x91 {
             let slot = b[1] & 0x3f;
             let name = macros.iter().find(|m| m.slot == Some(slot)).map(|m| m.name.clone());
@@ -1346,10 +1354,17 @@ pub fn apply_to_profile(dp: &DeviceProfile, p: &mut Profile) {
 /// Like `profile_to_device`, also encoding macro buttons and lighting.
 pub fn profile_to_device_with(p: &Profile, current: &DeviceProfile, macros: &[Macro]) -> DeviceProfile {
     let mut d = profile_to_device(p, current);
-    if models::current().is_compx() {
+    let model = models::current();
+    if model.is_compx() || model.proto == models::Proto::Sino {
         for (i, f) in p.buttons.iter().enumerate().take(d.buttons.len()) {
             if let Func::Macro(name) = f {
-                if let Some(b) = macros.iter().find(|m| &m.name == name).and_then(|m| crate::compx::macro_key(models::current(), i, m)) {
+                let Some(n) = macros.iter().position(|m| &m.name == name) else { continue };
+                let b = if model.is_compx() {
+                    crate::compx::macro_key(model, i, &macros[n])
+                } else {
+                    crate::sino::macro_key(n, &macros[n])
+                };
+                if let Some(b) = b {
                     d.buttons[i] = b;
                 }
             }
@@ -1386,11 +1401,28 @@ pub fn profile_to_device_with(p: &Profile, current: &DeviceProfile, macros: &[Ma
 }
 
 /// What a protocol writes for the macros of `p` outside its settings (`DeviceConfig::blocks`).
-pub fn macro_blocks(p: &Profile, macros: &[Macro]) -> Vec<(u16, Vec<u8>)> {
+pub fn macro_blocks(profiles: &[Profile], macros: &[Macro]) -> Vec<(u16, Vec<u8>)> {
     let model = models::current();
+    if model.proto == models::Proto::Sino {
+        // every macro a mode's key plays, by 0x80 + its place in the app's list (sino::macro_key)
+        let mut v: Vec<(u16, Vec<u8>)> = Vec::new();
+        for p in profiles.iter().take(model.modes.max(1) as usize) {
+            for f in &p.buttons {
+                let Func::Macro(name) = f else { continue };
+                let Some(n) = macros.iter().position(|m| &m.name == name) else { continue };
+                if n < 0x80 && v.iter().all(|b| b.0 != 0x80 + n as u16) {
+                    if let Some(acts) = crate::sino::macro_acts(&macros[n]) {
+                        v.push((0x80 + n as u16, crate::sino::macro_record(&acts)));
+                    }
+                }
+            }
+        }
+        return v;
+    }
     if !model.is_compx() {
         return Vec::new();
     }
+    let Some(p) = profiles.first() else { return Vec::new() };
     p.buttons
         .iter()
         .enumerate()
@@ -1503,7 +1535,7 @@ pub fn apply_profiles(
         active,
         profiles: (0..5).map(|i| profile_to_device_with(&profiles[i], &current.profiles[i], macros)).collect(),
         macros: images,
-        blocks: macro_blocks(&profiles[0], macros),
+        blocks: macro_blocks(profiles, macros),
     };
     if skip_same && !d.found.model.write_only() && live_image(d.found.model, &new) == current {
         return Ok((d, current));
