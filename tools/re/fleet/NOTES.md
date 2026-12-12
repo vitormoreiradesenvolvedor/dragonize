@@ -792,9 +792,24 @@ collections of usage page 0xff00 usage 1 told apart by feature length (LAB_0040b
 id first): 4 general, 6 matrix, 8 mode. General (FUN_0040e980): [1] low nibble = enabled count, [2] low
 nibble = X/Y, [4..] 8 DPI codes (X/Y pairs when separate) & 0x7f | 0x80 disabled, [0x14..] LED, [0x2b..]
 DPI colour indexes. Mode (SetMode FUN_0040c4f0): [1] mode + 1, [2..4] rate codes (0x125/0x250/0x500/0x1000
--> 1..4), [5] current DPI + 1. Matrix (FUN_0040d990/FUN_0040d400): 3 modes x 10 dwords (sino codes,
-0x150 = disabled), then macro buffers. DPI codes = 86e99000's built-in table (3325: cpi/100-1).
-sino.rs s8832_*: reads 4 + 8, writes 4, 8, 6 (matrix from the UI, macros zero). Not on hardware.
+-> 1..4), [5] current DPI + 1. Report 6 (FUN_0040c2b0 copies the data after the id): 0x400 bytes of
+macro buffers, then the matrix (FUN_0040d990/FUN_0040d400): 3 modes x 10 dwords (sino codes, 0x150 =
+disabled); Apply copies the matrix to 0x400 of the buffer (`rep movs` to esp+0x4c0, the buffer at
+esp+0xc0) and sends 0x478 bytes (0x428, one mode, for MsFw 2 / 3 / 8). The first release put the
+matrix at 0. DPI codes = 86e99000's built-in table (3325: cpi/100-1).
+- Macros (2026-12-12, sino.rs `s8832_record`, `s8832_matrix`): FillMatrix walks the keys of mode 1,
+  2, 3 in UI order; each macro gets the next buffer id from 1 (FUN_00460e40, up to MacroBufferNum:
+  8, 0x40 with Cfg [OPT] KbFw) and its record (vtable 0x5c71d4 slot 5 = FUN_0040d090) at the next
+  0x80 bytes (MacroBufferSize, fixed 0x80 here); ids are cleared after Apply. The key: the keyinfo
+  code (FUN_0040caa0, macro type 0 / 1 / 2 -> 0x190 / 0x290 / 0x490) with the id in bits 12-15:
+  `90 MODE|ID<<4 00 00`. The record follows Cfg [OPT] MacProtocol (2 for the M712; 1 counts tens
+  of ms up to 1270): count u16 BE (0 -> 00 01), per event `0x80 released | delay (0 -> 1), usage`
+  up to 0x7f ms, else `.. | delay % 100, usage, delay / 100 (one byte), 03`; stops before the
+  last 3 (5) bytes, ends `00 00`. Table DAT_005c6b10 (0x6b pairs): usages 04..31, 33..65, 85, 87,
+  right-hand modifiers as left, Win e3, f0..f2 mouse buttons; an unknown key is written as usage 0.
+  Emulated (tools/re/emu/s8832_macro_fixture.py, 300 random macros -> src/s8832_driver_macros.in).
+  The other vtable (0x5c704c) holds the KeyboardDrv-style FUN_0040a600 with the same table.
+sino.rs s8832_*: reads 4 + 8, writes 4, 8, 6. Not on hardware.
 
 ## CDrv8948 (OemDrv 66995128, S101-4-DE combo mouse "M601RGB", 258a:1007, MsFw=3) -> Proto::Sino
 - FindDev FUN_00412370 (PIDs 0x1007 / 0x28, m_hCmd / m_hData / m_hNotify on usage page 0xff00 usage 1),
