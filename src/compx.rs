@@ -20,7 +20,8 @@
 //! refused rather than answered (issue #9). Same flash map and key codes.
 //! Macros (KC_MacroKey = 6): button k holds `06 k cycles`, its macro the bytes HIDUsb.dll's
 //! MacroKeyToBuffer makes at 0x300 + 0x180 * k (`macro_buffer`, held to that function run
-//! under emulation). Lighting and the sensor extras are left as the mouse holds them.
+//! under emulation). Lighting: `BAR` and `DPI_LIGHT` below. The sensor extras are left as the
+//! mouse holds them.
 
 use crate::device::{Device, DeviceConfig, DeviceProfile, MACRO_SLOT, MACRO_SLOTS};
 use crate::model::Func;
@@ -409,6 +410,157 @@ pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> s
     Ok(back)
 }
 
+// ------------------------------------------------------------------ lighting
+//
+// "Mouse Drive Beta.exe" (FormMain light page, _2In1 / _3In1 "DPI Light Effects") through
+// HIDUsb.dll's ProtocolDataParser and ProtocolDataUpdate (FUN_10006d40 of the M991RGB-PRO's
+// costura32.hidusb32.dll), each value followed by its check byte:
+//   4c mode, 4e brightness, 50 speed, 52 enable: the DPI light (DPILed). The window offers off
+//      (enable 0, the mode kept), 1 fixed (its 1..10 brightness steps: DPIIndexToBrightness) and
+//      2 flicker (speed 1..5).
+//   a0 mode R G B speed brightness CHK, a7 enable CHK: the light bar (LedBar). Modes 0..6 (the
+//      language file's customComboBox_LEDMode values), 0 = off with enable 0; speed and
+//      brightness 0..9; which of colour / speed / brightness a mode takes: ValueConvert.SetLEDMode.
+// A field whose check fails reads as the driver's default (DPILed 2, 0x80, 3, 1; LedBar 1, white,
+// 8, 9, 1). The bar is on the page of the packages with Config.ini [Device1] DisplayLight = 1,
+// the DPI light on those whose SensorUI's third value is not 0 (or that have none).
+
+const fn led_mode(hw: u8, name: &'static str, color: bool, speed: bool, light: bool) -> crate::kbd::LedOpt {
+    crate::kbd::LedOpt { hw, name, speed, light, color, random: false, rgb: false }
+}
+
+pub static BAR: crate::models::MouseLight = crate::models::MouseLight {
+    modes: &[
+        led_mode(0, "Off", false, false, false),
+        led_mode(1, "Rainbow Moving", false, true, true),
+        led_mode(2, "Single color", true, true, true),
+        led_mode(3, "Rainbow Fixed", true, false, true),
+        led_mode(4, "Neon", false, true, true),
+        led_mode(5, "Rainbow Flicker", false, true, true),
+        led_mode(6, "Colorful Fixed", false, false, true),
+    ],
+    light: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    speed: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+};
+
+pub static DPI_LIGHT: crate::models::MouseLight = crate::models::MouseLight {
+    modes: &[led_mode(0, "Off", false, false, false), led_mode(1, "Fixed light", false, false, true), led_mode(2, "Flicker", false, true, false)],
+    light: &[16, 30, 60, 90, 128, 150, 180, 210, 230, 255],
+    speed: &[1, 2, 3, 4, 5],
+};
+
+/// The "Mouse Drive Beta" mice whose window has the light page (DisplayLight = 1).
+pub const BAR_KEYS: &[&str] = &["m612rgb-pro", "m693-rgb", "m719-wl", "m810rgb-max", "m816-pro", "m816-std", "m914p-rgb-ks", "m991rgb-pro"];
+
+/// The "Mouse Drive Beta" mice whose window shows the DPI light's effects.
+pub const DPI_LIGHT_KEYS: &[&str] = &[
+    "m612rgb-pro", "m693-rgb", "m719-wl", "m810rgb-max", "m815-pro", "m815-std", "m816-std", "m817ak-pro-std", "m818-pro",
+    "m913-max", "m914p-rgb-ks", "m916-pro-1k", "m916-std-1k", "m918-pro", "m991rgb-pro", "m997-pr0-1k", "m997-ult", "m998-std-1k",
+];
+
+const BAR_AT: usize = 0xa0;
+const DPI_LIGHT_AT: usize = 0x4c;
+
+/// Bytes `at..at + n` of the image when their check byte holds, else `default`.
+fn field_or(f: &[u8], at: usize, default: &[u8]) -> Vec<u8> {
+    let n = default.len();
+    match f.get(at..=at + n) {
+        Some(b) if chk(&b[..n]) == b[n] => b[..n].to_vec(),
+        _ => default.to_vec(),
+    }
+}
+
+/// The light bar as the driver reads it: (mode, R, G, B, speed, brightness), enable.
+fn bar_of(f: &[u8]) -> ([u8; 6], u8) {
+    let b = field_or(f, BAR_AT, &[1, 0xff, 0xff, 0xff, 8, 9]);
+    (b[..].try_into().unwrap(), field_or(f, BAR_AT + 7, &[1])[0])
+}
+
+/// The DPI light as the driver reads it: mode, brightness, speed, enable.
+fn dpi_light_of(f: &[u8]) -> [u8; 4] {
+    let v = |i: usize, d: u8| field_or(f, DPI_LIGHT_AT + 2 * i, &[d])[0];
+    [v(0, 2), v(1, 0x80), v(2, 3), v(3, 1)]
+}
+
+fn place(t: &[u8], v: u8) -> u8 {
+    t.iter().position(|&x| x == v).unwrap_or(t.len()) as u8
+}
+
+/// The window's lighting from the flash image (each mode shows the one setting the mouse holds).
+pub fn lights_to_profile(model: &Model, f: &[u8], p: &mut crate::model::Profile) {
+    let (bar, dpi) = model.mouse_lights();
+    p.lights_known |= bar.is_some() || dpi.is_some();
+    if let Some(ml) = bar {
+        let (b, enable) = bar_of(f);
+        let hw = if enable == 0 { 0 } else { b[0] };
+        if let Some(i) = ml.modes.iter().position(|m| m.hw == hw) {
+            p.light_mode = i;
+            let color = (b[1] as u32) << 16 | (b[2] as u32) << 8 | b[3] as u32;
+            let l = crate::model::LightMode { color, brightness: place(ml.light, b[5]), speed: place(ml.speed, b[4]) };
+            p.lights.resize(p.lights.len().max(ml.modes.len()), l.clone());
+            for x in p.lights.iter_mut().take(ml.modes.len()) {
+                *x = l.clone();
+            }
+        }
+    }
+    if let Some(ml) = dpi {
+        let d = dpi_light_of(f);
+        let hw = if d[3] == 0 { 0 } else { d[0] };
+        if let Some(i) = ml.modes.iter().position(|m| m.hw == hw) {
+            p.dpi_light = (i, crate::model::LightMode { color: 0, brightness: place(ml.light, d[1]), speed: place(ml.speed, d[2]) });
+        }
+    }
+}
+
+/// The window's lighting put into the flash image the way ProtocolDataUpdate does it: a value
+/// the mode does not take, or a step past the table, stays as the mouse holds it, and nothing
+/// changes when the window shows what the mouse already does.
+pub fn lights_from_profile(model: &Model, p: &crate::model::Profile, f: &mut Vec<u8>) {
+    if f.len() < FLASH || !p.lights_known {
+        return;
+    }
+    // like the driver, against what it read (a field it could not read counts as its default)
+    let put = |f: &mut Vec<u8>, at: usize, v: &[u8], was: &[u8]| {
+        if v != was {
+            f[at..at + v.len()].copy_from_slice(v);
+            f[at + v.len()] = chk(v);
+        }
+    };
+    let (bar, dpi) = model.mouse_lights();
+    if let Some(m) = bar.and_then(|ml| ml.modes.get(p.light_mode).map(|m| (ml, m))) {
+        let (ml, m) = m;
+        let (was, on) = bar_of(f);
+        let mut b = was;
+        let l = p.lights.get(p.light_mode).cloned().unwrap_or(crate::model::LightMode { color: 0, brightness: 0, speed: 0 });
+        // off and already off: the mode byte stays
+        if m.hw != 0 || on != 0 {
+            b[0] = m.hw;
+        }
+        if m.color {
+            b[1..4].copy_from_slice(&[(l.color >> 16) as u8, (l.color >> 8) as u8, l.color as u8]);
+        }
+        if let (true, Some(&s)) = (m.speed, ml.speed.get(l.speed as usize)) {
+            b[4] = s;
+        }
+        if let (true, Some(&v)) = (m.light, ml.light.get(l.brightness as usize)) {
+            b[5] = v;
+        }
+        put(f, BAR_AT, &b, &was);
+        put(f, BAR_AT + 7, &[(m.hw != 0) as u8], &[on]);
+    }
+    if let Some((ml, (i, l))) = dpi.map(|ml| (ml, &p.dpi_light)) {
+        let Some(m) = ml.modes.get(*i) else { return };
+        let d = dpi_light_of(f);
+        // off keeps the mode the light had (customComboBox_DPIEffect: index 0 = enable 0)
+        let mode = if m.hw == 0 { d[0] } else { m.hw };
+        let bright = ml.light.get(l.brightness as usize).filter(|_| m.light).copied().unwrap_or(d[1]);
+        let speed = ml.speed.get(l.speed as usize).filter(|_| m.speed).copied().unwrap_or(d[2]);
+        for (k, v) in [mode, bright, speed, (m.hw != 0) as u8].into_iter().enumerate() {
+            put(f, DPI_LIGHT_AT + 2 * k, &[v], &[d[k]]);
+        }
+    }
+}
+
 /// What reading the profile back should give (enabled stages move to the front).
 fn encode_back(model: &Model, p: &DeviceProfile) -> DeviceProfile {
     let (f, shortcuts) = encode(model, p);
@@ -664,6 +816,54 @@ pub fn decode_func(b: [u8; 4]) -> Option<Func> {
 mod tests {
 
     include!("compx_driver_macros.in");
+
+    /// The light bar (a0..a8) and DPI light (4c..53) as ProtocolDataParser reads them and
+    /// ProtocolDataUpdate writes them: each value with its check byte, nothing written when the
+    /// window shows what the mouse holds.
+    #[test]
+    fn compx_lights_are_the_drivers_fields() {
+        use crate::model::{LightMode, Profile};
+        let m = crate::models::by_key("m991rgb-pro").unwrap();
+        assert!(matches!(m.mouse_lights(), (Some(_), Some(_))));
+        let mut f = vec![0u8; FLASH];
+        let mut put = |at: usize, v: &[u8]| {
+            f[at..at + v.len()].copy_from_slice(v);
+            f[at + v.len()] = chk(v);
+        };
+        put(0xa0, &[2, 0x10, 0x20, 0x30, 4, 7]);
+        put(0xa7, &[1]);
+        for (k, v) in [1u8, 90, 3, 1].into_iter().enumerate() {
+            put(0x4c + 2 * k, &[v]);
+        }
+        let mut p = Profile::default();
+        let mut g = f.clone();
+        lights_from_profile(m, &p, &mut g);
+        assert_eq!(g, f, "a profile that never held these lights writes none");
+        lights_to_profile(m, &f, &mut p);
+        assert_eq!(p.light_mode, 2);
+        assert_eq!(p.lights[2], LightMode { color: 0x102030, brightness: 7, speed: 4 });
+        assert_eq!(p.dpi_light, (1, LightMode { color: 0, brightness: 3, speed: 2 }));
+        lights_from_profile(m, &p, &mut g);
+        assert_eq!(g, f, "nothing changed, nothing written");
+        // Rainbow Fixed takes colour and brightness: the speed stays as the mouse has it
+        p.light_mode = 3;
+        p.lights[3] = LightMode { color: 0xff0000, brightness: 9, speed: 0 };
+        p.dpi_light = (2, LightMode { color: 0, brightness: 0, speed: 4 });
+        lights_from_profile(m, &p, &mut g);
+        let want = [3, 0xff, 0, 0, 4, 9];
+        assert_eq!(g[0xa0..0xa7], [&want[..], &[chk(&want)]].concat()[..]);
+        assert_eq!(g[0xa7..0xa9], [1, chk(&[1])]);
+        assert_eq!(g[0x4c..0x54], [2, chk(&[2]), 90, chk(&[90]), 5, chk(&[5]), 1, chk(&[1])]);
+        // off: the bar's mode 0 and enable 0; the DPI light keeps its mode, enable 0
+        p.light_mode = 0;
+        p.dpi_light.0 = 0;
+        lights_from_profile(m, &p, &mut g);
+        assert_eq!((g[0xa0], g[0xa7], g[0x4c], g[0x52]), (0, 0, 2, 0));
+        // a field whose check fails reads as the driver's default (LedBar 1, white, 8, 9)
+        f[0xa6] ^= 1;
+        lights_to_profile(m, &f, &mut p);
+        assert_eq!((p.light_mode, p.lights[1].color, p.lights[1].brightness, p.lights[1].speed), (1, 0xffffff, 9, 8));
+    }
 
     /// Every macro HIDUsb.dll's MacroKeyToBuffer made, made again here from the same input.
     #[test]

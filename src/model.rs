@@ -177,6 +177,12 @@ pub struct Profile {
     pub buttons: Vec<Func>,
     pub light_mode: usize,
     pub lights: Vec<LightMode>,
+    /// A mouse with a DPI light of its own (`Model::mouse_lights`): its mode and steps
+    pub dpi_light: (usize, LightMode),
+    /// The lights of `Model::mouse_lights` were read from the mouse or set in the window. A
+    /// profile saved before those lights were decoded holds defaults that mean "off", and
+    /// writing them would darken the mouse.
+    pub lights_known: bool,
 }
 
 /// Slider ranges (min, max) of the general page. Defaults come from the
@@ -233,6 +239,8 @@ impl Default for Profile {
             buttons: default_buttons(),
             light_mode: 0,
             lights: (0..LIGHT_MODES).map(|_| LightMode { color: 0xff0000, brightness: 0, speed: 0 }).collect(),
+            dpi_light: (0, LightMode { color: 0, brightness: 0, speed: 0 }),
+            lights_known: false,
         }
     }
 }
@@ -404,6 +412,10 @@ impl Profile {
             g.push((format!("LedBrightness{}", i + 1), l.brightness.to_string()));
             g.push((format!("LedSpeed{}", i + 1), l.speed.to_string()));
         }
+        let (m, l) = &self.dpi_light;
+        if self.lights_known {
+            g.push(("DpiLight".into(), format!("{m},{},{}", l.brightness, l.speed)));
+        }
         let mut secs = vec![(format!("GROUP{group}"), g)];
         for (i, f) in self.buttons.iter().enumerate() {
             secs.push((format!("ButtonAssigned{group}_{}", i + 1), vec![("Func".into(), f.encode())]));
@@ -437,8 +449,16 @@ impl Profile {
         }
         for (i, l) in p.lights.iter_mut().enumerate() {
             l.color = num(&format!("LedColor{}", i + 1), 0xff0000);
-            l.brightness = num(&format!("LedBrightness{}", i + 1), 0).min(2) as u8;
-            l.speed = num(&format!("LedSpeed{}", i + 1), 0).min(2) as u8;
+            // the Holtek effects have three steps, other mice up to ten (each use clamps its own)
+            l.brightness = num(&format!("LedBrightness{}", i + 1), 0).min(15) as u8;
+            l.speed = num(&format!("LedSpeed{}", i + 1), 0).min(15) as u8;
+        }
+        if let Some(v) = g.get("DpiLight") {
+            let n: Vec<u8> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if let [m, b, s] = n[..] {
+                p.dpi_light = (m as usize, LightMode { color: 0, brightness: b.min(15), speed: s.min(15) });
+                p.lights_known = true;
+            }
         }
         for i in 0..p.buttons.len() {
             let sec = ini.get(&format!("ButtonAssigned{group}_{}", i + 1));
