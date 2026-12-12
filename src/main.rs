@@ -288,7 +288,7 @@ fn main() {
                 continue;
             }
             println!("{:<13} {:04x}:{:04x} rev {}  {:<22} {} buttons, {}-{} CPI{}", m.key, m.vid, m.pid, rev, m.name,
-                m.buttons.len(), m.dpi_min(), m.dpi_max(), if m.light_modes().is_none() { ", lighting not supported" } else { "" });
+                m.buttons.len(), m.dpi_min(), m.dpi_max(), if m.light_modes().is_none() && matches!(m.mouse_lights(), (None, None)) { ", lighting not supported" } else { "" });
         }
         return;
     }

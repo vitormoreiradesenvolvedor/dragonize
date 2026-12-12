@@ -243,6 +243,15 @@ pub fn wireless_siblings(m: &'static Model) -> Vec<&'static Model> {
         .unwrap_or_default()
 }
 
+/// A mouse light the window edits as a list of modes, like a keyboard's: each mode's number in
+/// the firmware and which of colour, speed and brightness it takes, and the firmware value of
+/// each brightness and speed step.
+pub struct MouseLight {
+    pub modes: &'static [crate::kbd::LedOpt],
+    pub light: &'static [u8],
+    pub speed: &'static [u8],
+}
+
 impl Model {
     pub fn is_m801(&self) -> bool {
         self.key == M801
@@ -394,6 +403,16 @@ impl Model {
         let t = self.table();
         let hi = (self.dpi.1 as usize).min(t.len().saturating_sub(1));
         (self.dpi.0 as usize..=hi).find(|&i| t[i].1 == reg).map(|i| t[i].0).unwrap_or_else(|| self.dpi_min())
+    }
+
+    /// Lighting other than the Holtek driver's eight effects: the mouse's light, then its DPI
+    /// light, each as the driver offers it.
+    pub fn mouse_lights(&self) -> (Option<&'static MouseLight>, Option<&'static MouseLight>) {
+        if self.proto == Proto::Compx {
+            let has = |keys: &[&str]| keys.contains(&self.key);
+            return (has(crate::compx::BAR_KEYS).then_some(&crate::compx::BAR), has(crate::compx::DPI_LIGHT_KEYS).then_some(&crate::compx::DPI_LIGHT));
+        }
+        (None, None)
     }
 
     /// Lighting modes (UI tab indices) this firmware has, None = not supported here.

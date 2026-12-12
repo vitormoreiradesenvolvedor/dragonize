@@ -1199,6 +1199,28 @@ renumbered), and keeps the block it replaces beside the key table. The records a
 driver byte for byte (`g5_driver_macros.in`, 400 macros); the assembler and the binding are
 read, not run, since the assembler walks the app's macro manager objects.
 
+## CompX lighting (2026-12-12)
+
+"Mouse Drive Beta.exe" of the M991RGB-PRO (ilspycmd 8.2 in the dotnet sdk 8.0 container) and the
+HIDUsb.dll it carries (Costura `costura32.hidusb32.dll`, plain PE; Ghidra): `FlashDataMap` holds
+`DPILed dpiLed` (mode, brightness, breathSpeed, enable) and `LedBar ledBar` (mode, color[3],
+speed, brightness, enable). ProtocolDataParser puts them at flash 0x4c / 0x4e / 0x50 / 0x52 (one
+value + check byte each) and 0xa0 (six bytes + check) / 0xa7 (enable + check); a field whose
+check fails takes the defaults 2 / 0x80 / 3 / 1 and 1 / ff ff ff / 8 / 9 / 1. ProtocolDataUpdate
+(FUN_10006d40) writes a field only when the window's value differs from what it parsed.
+- Light bar (FormMain): customComboBox_LEDMode values 0..6 (language file: OFF, Rainbow Moving,
+  Single color, Rainbow Fixed, Neon, Rainbow Flicker, Colorful Fixed); 0 -> enable 0, else
+  enable 1 and mode = value. Speed and brightness trackbars 0..9 (shown + 1), RGB free.
+  ValueConvert.SetLEDMode: colour on 2 and 3, speed on 1, 2, 4, 5, brightness on all but 0.
+  Shown when Config.ini [Device1] DisplayLight = 1 (8 registry entries, `compx::BAR_KEYS`).
+- DPI light (_2In1 / _3In1 "DPI Light Effects"): index 0 off (enable 0, mode kept), 1 fixed
+  (brightness trackbar 1..10 -> DPIIndexToBrightness 16 30 60 90 128 150 180 210 230 255), 2
+  flicker (speed 1..5). Hidden when SensorUI's third value is 0 (`compx::DPI_LIGHT_KEYS`, 18).
+- Dragonize: `compx::lights_to_profile` / `lights_from_profile`, the Lighting tab lists the modes
+  like a keyboard's (`Model::mouse_lights`); a saved profile that never held these lights
+  (`Profile::lights_known`) writes none. The Qt (hidusb) packages' light page (Config.ini
+  LightMode / MouseLight / RecevieLight / OneLed / ThreeLed) is not decoded yet.
+
 ## CompX macros (2026-12-11)
 
 Read out of three places that agree: HIDUsb.dll (M814W-WL package, 7f28887f; exports

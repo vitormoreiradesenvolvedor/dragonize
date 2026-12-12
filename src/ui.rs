@@ -527,6 +527,8 @@ pub struct State {
     /// palette slot a click paints with (`Kbd::custom_hw`).
     kpaint: bool,
     kbrush: usize,
+    /// Lighting tab of a mouse with two lights (`Model::mouse_lights`): 1 = the DPI light
+    light_zone: usize,
     pub profiles: Vec<Profile>,
     saved: Vec<Profile>,
     pub cur: usize,
@@ -614,6 +616,7 @@ impl State {
             cmds: Vec::new(),
             press_at: None,
             drag: None,
+            light_zone: 0,
             dpi_edit: None,
             requests: Vec::new(),
             lang_changed: false,
@@ -1843,6 +1846,11 @@ impl State {
 
     fn draw_light(&mut self, p: &mut P) {
         let s = &p.r.strs;
+        let (bar, dpi) = crate::models::current().mouse_lights();
+        if bar.is_some() || dpi.is_some() {
+            self.draw_mouse_light(p, bar, dpi);
+            return;
+        }
         let Some(modes) = crate::models::current().light_modes() else {
             // zone lighting (RDCfg variant 4 / the 2850): not decoded, the device keeps its setting
             p.fill(Rect::ltrb(100, 236, 699, 479), rgb(0x272727));
@@ -1939,6 +1947,120 @@ impl State {
                     if is_speed { l.speed = k } else { l.brightness = k }
                 }
             }
+        }
+    }
+
+    /// Lighting tab of a mouse whose lights are lists of modes (`Model::mouse_lights`), drawn as
+    /// the keyboards' tab: the modes, then the colour, brightness and speed the mode takes.
+    fn draw_mouse_light(&mut self, p: &mut P, bar: Option<&'static crate::models::MouseLight>, dpi: Option<&'static crate::models::MouseLight>) {
+        let s = &p.r.strs;
+        p.fill(Rect::ltrb(100, 190, 699, 508), rgb(0x272727));
+        let mut y = 195;
+        if let (Some(_), Some(_)) = (bar, dpi) {
+            for (z, label) in [(0, s.s("KBD", 29)), (1, s.s("KBD", 30))] {
+                let r = Rect::new(105 + 150 * z as i32, y, 146, 23);
+                let on = self.light_zone == z;
+                p.fill(r, if on { RED } else if self.hover(0, r) { rgb(0x3a3a3a) } else { rgb(0x262626) });
+                p.cv.frame(r, 1, if on { rgb(0xff4d5a) } else { rgb(0x444444) });
+                p.text_in(r, &label, &T_LROW);
+                if self.pressed(0, r) {
+                    self.light_zone = z;
+                }
+            }
+            y += 32;
+        } else {
+            self.light_zone = dpi.is_some() as usize;
+        }
+        let zone = self.light_zone;
+        let Some(ml) = (if zone == 1 { dpi } else { bar }) else { return };
+        let pr = &self.profiles[self.cur];
+        let (mut mode, mut nl) = if zone == 1 {
+            pr.dpi_light.clone()
+        } else {
+            (pr.light_mode, pr.lights.get(pr.light_mode).cloned().unwrap_or(LightMode { color: 0xff0000, brightness: 0, speed: 0 }))
+        };
+        mode = mode.min(ml.modes.len() - 1);
+        let rh = 26;
+        for (i, l) in ml.modes.iter().enumerate() {
+            let r = Rect::new(105 + 148 * (i % 4) as i32, y + rh * (i / 4) as i32, 144, rh - 3);
+            let on = mode == i;
+            p.fill(r, if on { RED } else if self.hover(0, r) { rgb(0x3a3a3a) } else { rgb(0x262626) });
+            p.cv.frame(r, 1, if on { rgb(0xff4d5a) } else { rgb(0x444444) });
+            let name = if l.hw == 0 { s.s("KBD", 6) } else { l.name.to_string() };
+            p.text_in(r, &p.ellipsize(&name, &T_LROW, r.w - 6), &T_LROW);
+            if self.pressed(0, r) && mode != i {
+                mode = i;
+                if zone == 0 {
+                    nl = self.profiles[self.cur].lights.get(i).cloned().unwrap_or(nl);
+                }
+            }
+        }
+        let y0 = y + rh * ml.modes.len().div_ceil(4) as i32 + 8;
+        let l = &ml.modes[mode];
+        if l.hw == 0 {
+            p.text(110, y0 + 10, &s.s("General", 88), &T_LLABEL);
+        }
+        if l.color {
+            p.text(110, y0 + 8, &s.s("General", 23), &T_LLABEL);
+            for (k, c) in SWATCHES.iter().enumerate() {
+                let r = Rect::new(110 + 26 * k as i32, y0 + 30, 24, 24);
+                p.tint("swatch_mask", r.x, r.y, rgb(*c));
+                if nl.color == *c {
+                    let luma = ((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255);
+                    p.tint("check_mask", r.x + 4, r.y + 4, if luma > 1500 { rgb(0x000000) } else { WHITE });
+                }
+                if self.pressed(0, r) {
+                    nl.color = *c;
+                }
+            }
+            let pk = Rect::new(330, y0 + 14, PICKER.w, PICKER.h);
+            p.picker(pk, nl.color);
+            if self.pressed(0, pk) {
+                self.drag = Some((DRAG_PICKER, 2));
+            }
+            if self.drag == Some((DRAG_PICKER, 2)) && self.inp.down {
+                let u = ((self.inp.mouse.0 - pk.x) as f32 / (pk.w - 1) as f32).clamp(0.0, 1.0);
+                let v = ((self.inp.mouse.1 - pk.y) as f32 / (pk.h - 1) as f32).clamp(0.0, 1.0);
+                let (r0, g0, b0) = hue_of(nl.color);
+                let mix = |c: f32| ((255.0 + (c - 255.0) * u) * (1.0 - v)).round() as u32;
+                nl.color = (mix(r0) << 16) | (mix(g0) << 8) | mix(b0);
+            }
+            if !SWATCHES.contains(&nl.color) {
+                p.fill(Rect::new(110, y0 + 60, 23, 8), rgb(nl.color));
+            }
+        }
+        let cols = [(l.light, 485, 25, ml.light.len()), (l.speed, 595, 29, ml.speed.len())];
+        for (k, &(shown, x, title, levels)) in cols.iter().enumerate() {
+            if !shown {
+                continue;
+            }
+            p.text(x, y0 + 8, &s.s("General", title), &T_LLABEL);
+            // ten steps under two rows of modes and the two lights' tabs: closer rows
+            let step = ((500 - y0 - 30) / levels as i32).min(20);
+            for lv in 0..levels {
+                let ry = y0 + 30 + step * lv as i32;
+                let cur = if k == 0 { nl.brightness } else { nl.speed };
+                p.img(if cur as usize == lv { "lrow_on" } else { "lrow_off" }, x, ry - 1);
+                p.text_in(Rect::new(x + 20, ry + 1, 70, 14), &(lv + 1).to_string(), &T_LROW);
+                if self.pressed(0, Rect::new(x, ry - 1, 91, step.min(18))) {
+                    if k == 0 { nl.brightness = lv as u8 } else { nl.speed = lv as u8 }
+                }
+            }
+        }
+        let pr = &self.profiles[self.cur];
+        if zone == 1 {
+            if pr.dpi_light != (mode, nl.clone()) {
+                self.p().dpi_light = (mode, nl);
+                self.p().lights_known = true;
+            }
+        } else if pr.light_mode != mode || pr.lights.get(mode) != Some(&nl) {
+            let pr = self.p();
+            pr.lights_known = true;
+            pr.light_mode = mode;
+            if pr.lights.len() <= mode {
+                pr.lights.resize(mode + 1, nl.clone());
+            }
+            pr.lights[mode] = nl;
         }
     }
 
