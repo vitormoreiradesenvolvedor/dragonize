@@ -1365,6 +1365,15 @@ pub fn profile_to_device_with(p: &Profile, current: &DeviceProfile, macros: &[Ma
             }
         }
     }
+    if model.is_dc() {
+        for (i, f) in p.buttons.iter().enumerate().take(d.buttons.len()) {
+            if let Func::Macro(name) = f {
+                if let Some((b, _)) = macros.iter().position(|m| &m.name == name).and_then(|n| crate::dc::macro_key(n, &macros[n])) {
+                    d.buttons[i] = b;
+                }
+            }
+        }
+    }
     if model.is_compx() || model.is_du() || model.proto == models::Proto::Sino {
         for (i, f) in p.buttons.iter().enumerate().take(d.buttons.len()) {
             if let Func::Macro(name) = f {
@@ -1426,6 +1435,20 @@ pub fn macro_blocks(profiles: &[Profile], macros: &[Macro]) -> Vec<(u16, Vec<u8>
                     if let Some(acts) = crate::sino::macro_acts(&macros[n]) {
                         v.push((0x80 + n as u16, crate::sino::macro_record(&acts)));
                     }
+                }
+            }
+        }
+        return v;
+    }
+    if model.is_dc() {
+        // the record of every macro a profile's button plays, by 0x80 + its place in the list
+        let mut v: Vec<(u16, Vec<u8>)> = Vec::new();
+        for f in profiles.iter().flat_map(|p| &p.buttons) {
+            let Func::Macro(name) = f else { continue };
+            let Some(n) = macros.iter().position(|m| &m.name == name) else { continue };
+            if let Some((_, b)) = crate::dc::macro_key(n, &macros[n]) {
+                if v.iter().all(|x| x.0 != b.0) {
+                    v.push(b);
                 }
             }
         }
