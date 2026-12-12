@@ -2176,8 +2176,8 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
 // (FUN_0040d3b0, FillMatrix FUN_0040ce80, K652RGB-PRO build): walking the keys in the layout's
 // order, each macro a key plays gets the next buffer id from 1 (up to Cfg [OPT] MacroBufferNum,
 // 32 when absent) and its record, StMacro_To_HdMacro (FUN_0040c9d0), in the next 0x80 bytes;
-// the key holds `10 00 MODE ID-1` (keyinfo_to_hardware_code: MODE 1 N times, 2 until any key,
-// 4 while held). The records go out eight to a 0x400-byte block, `06 05 ADDR 00 40 ..` with ADDR
+// the key holds `10 00 MODE ID-1` (keyinfo_to_hardware_code: macro type 0 / 1 / 2 -> MODE 1 N
+// times, 2 while held, 4 until another key, the G5 keyboards' modes). The records go out eight to a 0x400-byte block, `06 05 ADDR 00 40 ..` with ADDR
 // dc, e0, e4, e8, before the key matrix. A record: the play count, big-endian (0 sent as 1),
 // then two bytes an event, `0x80 when released | delay, usage` for a delay under 0x80 ms (under 4
 // sent as 3), else `.. | delay % 100 (at least 3), usage, 00 03, delay / 100 big-endian`; no
@@ -2249,8 +2249,8 @@ pub fn kd_macro(m: &crate::model::Macro, left: bool) -> Option<([u8; KD_RECORD],
     }
     let (count, mode) = match m.mode {
         PlayMode::Loop => (m.loops.clamp(1, 0xffff) as u16, 1),
-        PlayMode::Toggle => (1, 2),
-        PlayMode::WhileHeld => (1, 4),
+        PlayMode::WhileHeld => (1, 2),
+        PlayMode::Toggle => (1, 4),
     };
     let (r, all) = kd_record(count, &ev, left);
     all.then_some((r, mode))
@@ -3469,7 +3469,7 @@ mod tests {
         assert_eq!(r[..16], [0, 3, 3, 0xe1, 0, 3, 0, 3, 3, 4, 0x83, 4, 0x83, 0xe1, 3, 0xf0]);
         assert_eq!(r[16..18], [0x83, 0xf0]);
         m.mode = PlayMode::WhileHeld;
-        assert_eq!(kd_macro(&m, false).unwrap().1, 4);
+        assert_eq!(kd_macro(&m, false).unwrap().1, 2);
         m.steps = vec![st(Action::Down, "A", 0); 70];
         assert!(kd_macro(&m, false).is_none(), "63 events fill the record");
         let kb = crate::models::MODELS.iter().filter_map(|m| m.kb).find(|k| k.mbuf == 12).unwrap();
@@ -3487,7 +3487,7 @@ mod tests {
         let (blocks, matrix) = kd_macros(kb, &c).unwrap();
         assert_eq!(blocks.iter().map(|b| (b.0, b.1.len())).collect::<Vec<_>>(), [(0xdc, 0x400), (0xe0, 0x400)]);
         assert_eq!(blocks[1].1[..6], [0, 1, 3, 5, 0x83, 5]);
-        assert_eq!(matrix[kb.keys[1].matrix as usize].to_le_bytes(), [0x10, 0, 2, 1]);
+        assert_eq!(matrix[kb.keys[1].matrix as usize].to_le_bytes(), [0x10, 0, 4, 1]);
         assert_eq!(matrix[kb.keys[8].matrix as usize].to_le_bytes(), [0x10, 0, 1, 8]);
         for n in 9..13 {
             c.matrix[kb.keys[n].matrix as usize] = macro_code(n as u8);

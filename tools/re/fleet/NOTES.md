@@ -516,8 +516,8 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   (FUN_0040d3b0) -> FillMatrix (FUN_0040ce80) walks the keys in layout order; each macro a key
   plays gets the next buffer id from 1 (FUN_00442620, up to Cfg [OPT] MacroBufferNum: 32 when
   absent, 12 in 16 models) and its record, StMacro_To_HdMacro (FUN_0040c9d0), at 0x80 * (id-1).
-  The key holds `10 00 MODE ID-1` (FUN_0040c2a0: macro type 0 / 1 / 2 -> MODE 1 N times, 2 until
-  another key, 4 while held). SetMacroData (FUN_00445bd0) sends the records eight to a 0x400 block,
+  The key holds `10 00 MODE ID-1` (FUN_0040c2a0: macro type 0 / 1 / 2 -> MODE 1 N times, 2 while
+  held, 4 until another key: the UI's three radio buttons in text.xml order, and the G5 modes). SetMacroData (FUN_00445bd0) sends the records eight to a 0x400 block,
   `06 05 ADDR 00 40 00 00 00` + data, ADDR dc / e0 / e4 / e8, 50 ms apart, before the key matrix.
   Ids restart at every Apply, so they follow the key order (`order_macros`). Record: play count
   u16 BE (0 sent as 00 01), then per event (u16 vk, u16 state, u32 delay ms; state 0 = released =
