@@ -1571,6 +1571,9 @@ pub fn profile_to_device(p: &Profile, current: &DeviceProfile) -> DeviceProfile 
     if matches!(model.proto, crate::models::Proto::Sino | crate::models::Proto::SinoBy24g) {
         crate::sino::lights_from_profile(model, p, &mut d.image);
     }
+    if model.is_xy() {
+        crate::xy::lights_from_profile(model, p, &mut d.image);
+    }
     d
 }
 

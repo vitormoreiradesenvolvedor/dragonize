@@ -1314,6 +1314,22 @@ settings, 07 / 09 key table, 0a / 0b key table of keyboards per profile (offset 
 
 Not emulated (the image is built from the JSON objects); du.rs follows the disassembly.
 
+## xyui mouse lighting (DeviceDriver.exe b7c5782d, M821-AIR; XYUI.dll; 2026-12-12)
+- FUN_0042c060 sends the current mode's t_light_data row: `fc MODE-1 brightness speed colorful
+  direction R G B` (wired `08 fc ..`, dongle `bb aa 99 88 09 fc ..`), colour = color_value as a
+  COLORREF (low byte R). Row defaults (FUN_0041b0c0, DAT_005708a0): direction 0, colorful 7,
+  colorindex 0, color_value 0x51c9. Layout <light> attribute (FUN_0042b2c0 visibility): 1
+  brightness slider 0x4e0, 2 speed slider 0x4e8, 4 direction radios, 0x20 RGB palette 0x4f8, 0x40
+  eight colour buttons 0x514.. (ids 0x23c..0x243, FUN_0042cdc0 stores id - 0x23c in colorful;
+  FUN_0043cfe0 colours ff0000 0000ff 00ff00 00ffff ffff00 ff00ff ffffff + colourful, as RGB),
+  0x80 per-LED colours. Slider maxima = brightness_max / speed_max; XYUI.dll MSlider min 0
+  (ctor: +0x148 = 0, +0x14c = 10), SetProgress clamps 0..max. Names: language/*.lan 901..913, 521.
+- Integrated: xy.rs `lights_from_profile` (packet kept in the profile image, sent when it
+  changes), gen_xy_lights.py -> src/xy_lights.in (5 entries; 1a2c:9fff split by package name:
+  the S155-PRO family lists Flowing light first and gives Mixed color breathing the buttons;
+  M602P-KS = M602U-KS but for those buttons, the M602P list kept). The 8th button (colourful)
+  is not offered: the window's colour goes to the nearest of the seven.
+
 ## xyui mouse macros (DeviceDriver.exe, M821-AIR package; 2026-12-11)
 
 - The driver keeps keys and macros in SQLite (t_mousekey_macro_data, t_macro_data, t_macrorecord).

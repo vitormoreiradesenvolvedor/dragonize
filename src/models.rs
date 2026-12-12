@@ -418,6 +418,9 @@ impl Model {
         if matches!(self.proto, Proto::Sino | Proto::SinoBy24g) {
             return (crate::sino::light(self.key).map(|l| &l.light), None);
         }
+        if self.proto == Proto::Xyui {
+            return (crate::xy::light(self.key), None);
+        }
         (None, None)
     }
 
