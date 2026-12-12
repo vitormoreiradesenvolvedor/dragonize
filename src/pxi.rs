@@ -238,7 +238,18 @@ pub fn encode(model: &crate::models::Model, e: &[u8], p: usize, q: &DeviceProfil
     }
     for (i, (nb, ob)) in q.buttons.iter().zip(&cur.buttons).enumerate() {
         let k = model.slot(i).off as usize;
-        if k < 3 || nb == ob || nb[0] == 0xff || nb[2] != 0 {
+        if k < 3 || nb == ob || nb[0] == 0xff || nb[2] & 0x80 != 0 {
+            continue;
+        }
+        if nb[2] != 0 {
+            // a slot `number_macros` gave the app's macro
+            set_code(&mut e, b, k, 0);
+            for j in 0..MACROS {
+                if macro_mask(&e, b, j) == 1 << k {
+                    clear_macro(&mut e, b, j);
+                }
+            }
+            set_macro(&mut e, b, nb[2] as usize - 1, k);
             continue;
         }
         let c = nb[0] as u16 | (nb[1] as u16) << 8;
@@ -250,6 +261,205 @@ pub fn encode(model: &crate::models::Model, e: &[u8], p: usize, q: &DeviceProfil
         }
     }
     e
+}
+
+// ------------------------------------------------------------------ macros
+//
+// FUN_10016370 lays each macro of the driver's list out in its settings struct as 2-byte pairs:
+// a play count (big-endian, 0 = 1), then one pair an event: release << 7 | delay / 10, code
+// (HID usage, 0xe0 + bit for a modifier, 0xf0 + bit for a mouse button), a delay from 1270 ms on
+// as 0x7f and the next pair (delay / 10, big-endian). FUN_1001ae70 then compiles every one of the
+// ten into a program of register writes in the EEPROM (`macro_area`, held byte for byte to the
+// driver under emulation): macro j at 0x900 + 0x100 j (j < 6, 14 events), 0xf00 + 0x200 (j - 6)
+// (30), 0x1300 + 0x400 (j - 8) (62): a header (start, end, count), 16 bytes an event (timer =
+// delay + 10 ms, then the event's registers between two writes of register 0x50, whose low bit
+// flips and whose other bits carry over from one macro to the next) and a trailer with the
+// name. A button plays macro j when its code is 0 and the profile's mask of j is its bit. There
+// is one play mode: N times.
+
+pub const MACRO_AREA: std::ops::Range<usize> = 0x900..0x1b00;
+pub const MACROS: usize = 10;
+
+/// Macro j's (header address, events, pairs, trailer address).
+fn macro_slot(j: usize) -> (usize, usize, usize, usize) {
+    match j {
+        0..=5 => (0x900 + 0x100 * j, 0xe, 0x78, 0x9f0 + 0x100 * j),
+        6 | 7 => (0xf00 + 0x200 * (j - 6), 0x1e, 0x78, 0x10f0 + 0x200 * (j - 6)),
+        _ => (0x1300 + 0x400 * (j - 8), 0x3e, 0xf8, 0x16f0 + 0x400 * (j - 8)),
+    }
+}
+
+/// The ten macros (their struct pairs and 8-byte names) as FUN_1001ae70 compiles them into
+/// `MACRO_AREA`, starting from register 0x50 state `t`; with the state it leaves.
+pub fn macro_area(src: &[(Vec<u8>, [u8; 8])], mut t: u8) -> (Vec<u8>, u8) {
+    let mut e = vec![0xffu8; MACRO_AREA.len()];
+    let at0 = MACRO_AREA.start;
+    for j in 0..MACROS {
+        let (h, cap, npairs, tr) = macro_slot(j);
+        let (h, tr) = (h - at0, tr - at0);
+        let empty = (Vec::new(), [0u8; 8]);
+        let (s, name) = src.get(j).unwrap_or(&empty);
+        let pr = |k: usize| (s.get(2 * k).copied().unwrap_or(0), s.get(2 * k + 1).copied().unwrap_or(0));
+        e[tr + 8..tr + 16].copy_from_slice(name);
+        // the driver points the program at its slot from 0x9f0 + 0x100 j, whatever the slot
+        let p31 = 0x9f0 + 0x100 * j;
+        let (start, end) = ((p31 - 0xe0) / 8, (p31 - 8) / 8);
+        let c = (pr(0).0 as usize) << 8 | pr(0).1 as usize;
+        let n = c.saturating_sub(1);
+        e[h..h + 16].copy_from_slice(&[0x7f, 2, 0x70, 0, 0x73, 0x60, 0x71, start as u8, 0x72, end as u8, 0x29,
+            ((start >> 8) << 4 | (end >> 8) & 0xf) as u8, 0x70, n as u8 | 0x80, 0x73, (n >> 7) as u8 & 0x1f | 0x60]);
+        let (mut held, mut mods, mut btn, mut ev, mut at, mut k) = ([0u8; 6], 0u8, 0u8, 0, h + 0x10, 1);
+        while k < npairs && ev < cap {
+            let (b0, code) = pr(k);
+            let delay = |k: &mut usize| -> u16 {
+                let d = (b0 & 0x7f) as u16 * 10;
+                if d != 0x4f6 {
+                    return d;
+                }
+                *k += 1;
+                let (hi, lo) = pr(*k);
+                (u16::from_be_bytes([hi, lo]).wrapping_mul(10)).min(60000)
+            };
+            let up = b0 & 0x80 != 0;
+            let mid: Option<(u16, [u8; 4])> = match code {
+                0..=3 => None,
+                4..=0xdf if up => held.iter().position(|&x| x == code).map(|i| {
+                    held[i] = 0;
+                    (delay(&mut k), [0x0d - i as u8, 0, 0xff, 0xff])
+                }),
+                4..=0xdf => (!held.contains(&code)).then(|| {
+                    let i = held.iter().position(|&x| x == 0).unwrap_or(0);
+                    held[i] = code;
+                    (delay(&mut k), [0x0d - i as u8, code, 0xff, 0xff])
+                }),
+                0xe0..=0xe7 => {
+                    mods = if up { mods & !(1 << (code & 0xf)) } else { mods | 1 << (code & 0xf) };
+                    Some((delay(&mut k), [0x52, mods, 0xff, 0xff]))
+                }
+                0xf0..=0xf4 => {
+                    btn = if up { btn & !(1 << (code & 0xf)) } else { btn | 1 << (code & 0xf) };
+                    let d = delay(&mut k).wrapping_add(10);
+                    let r = btn.reverse_bits();
+                    let low = ((r << 4) ^ (t & 0xfe)) & 0x7f;
+                    let nt = low ^ (r << 4);
+                    e[at..at + 16].copy_from_slice(&[0x6d, d as u8, 0x6e, (d >> 8) as u8, 0x6a, 0x48, 0x6a, 0x40,
+                        0x50, t & 0xfe, 0x4f, r >> 4, 0x50, nt, 0x50, nt | 1]);
+                    (t, at, ev) = (nt | 1, at + 16, ev + 1);
+                    None
+                }
+                _ => None,
+            };
+            if let Some((d, m)) = mid {
+                let d = d.wrapping_add(10);
+                e[at..at + 16].copy_from_slice(&[0x6d, d as u8, 0x6e, (d >> 8) as u8, 0x6a, 0x48, 0x6a, 0x40,
+                    0x50, t & 0xfe, m[0], m[1], m[2], m[3], 0x50, t & 0xfe | 1]);
+                (t, at, ev) = (t & 0xfe | 1, at + 16, ev + 1);
+            }
+            k += 1;
+        }
+        t &= 0xfe;
+        e[tr..tr + 8].copy_from_slice(&[0x50, t, 0x6a, 0x40, 0xff, 0xff, 0xff, 0]);
+    }
+    (e, t)
+}
+
+const MAC_BUTTONS: [(&str, u8); 5] =
+    [("Mouse Left", 0), ("Mouse Right", 1), ("Mouse Middle", 2), ("Mouse Back", 3), ("Mouse Forward", 4)];
+
+/// The window's macro as FUN_10016370's pairs (play count first), or nothing when it has a step
+/// the driver cannot record or a play mode other than N times.
+pub fn macro_pairs(m: &crate::model::Macro) -> Option<Vec<u8>> {
+    use crate::model::{Action, PlayMode};
+    if m.mode != PlayMode::Loop {
+        return None;
+    }
+    let mut v = (m.loops.clamp(1, 0xffff) as u16).to_be_bytes().to_vec();
+    let (mut wait, mut events) = (0u32, 0);
+    for s in &m.steps {
+        let up = match s.action {
+            Action::Delay => {
+                wait = (wait + s.ms).min(60000);
+                continue;
+            }
+            Action::Down => 0,
+            Action::Up => 0x80,
+        };
+        let code = match MAC_BUTTONS.iter().find(|b| b.0 == s.key) {
+            Some(&(_, bit)) => 0xf0 + bit,
+            None => crate::device::key_usage(&s.key).filter(|&u| (4..=0xe7).contains(&u))?,
+        };
+        let d = (wait / 10) as u16;
+        if d < 0x7f {
+            v.extend_from_slice(&[up | d as u8, code]);
+        } else {
+            v.extend_from_slice(&[up | 0x7f, code]);
+            v.extend_from_slice(&d.to_be_bytes());
+        }
+        (wait, events) = (0, events + 1);
+    }
+    (events > 0).then_some(v)
+}
+
+/// Whether macro slot `j` holds `pairs`: its events and pairs within the slot's room.
+fn fits(j: usize, pairs: &[u8]) -> bool {
+    let (_, cap, npairs, _) = macro_slot(j);
+    let (mut k, mut events) = (1, 0);
+    while 2 * k < pairs.len() {
+        k += if pairs[2 * k] & 0x7f == 0x7f { 2 } else { 1 };
+        events += 1;
+    }
+    pairs.len() / 2 <= npairs && events <= cap
+}
+
+/// A button's bytes for the app's macro `n` before `number_macros` gives it a slot.
+pub fn macro_key(n: usize, m: &crate::model::Macro) -> Option<[u8; 4]> {
+    macro_pairs(m)?;
+    Some([0, 0, 0x80 | u8::try_from(n).ok().filter(|&n| n < 0x80)?, 0])
+}
+
+/// One macro's pairs and name as `DeviceConfig::blocks` carries them.
+pub fn macro_block(n: usize, m: &crate::model::Macro) -> Option<(u16, Vec<u8>)> {
+    let mut v = m.name.bytes().chain(std::iter::repeat(0xff)).take(8).collect::<Vec<u8>>();
+    v.extend(macro_pairs(m)?);
+    Some((0x80 + u16::try_from(n).ok().filter(|&n| n < 0x80)?, v))
+}
+
+/// Slots for the app's macros by first appearance over the three profiles, the buttons pointed
+/// at them, and the ten slots' sources for `macro_area` (the driver's list in that order).
+fn number_macros(new: &DeviceConfig) -> std::io::Result<(DeviceConfig, Vec<(Vec<u8>, [u8; 8])>)> {
+    let mut out = new.clone();
+    let mut order: Vec<u8> = Vec::new();
+    for p in out.profiles.iter_mut().take(PROFILES) {
+        for b in p.buttons.iter_mut().filter(|b| b[0] == 0 && b[1] == 0 && b[2] & 0x80 != 0) {
+            let j = order.iter().position(|&n| n == b[2]).unwrap_or_else(|| {
+                order.push(b[2]);
+                order.len() - 1
+            });
+            b[2] = j as u8 + 1;
+        }
+    }
+    if order.len() > MACROS {
+        return Err(std::io::Error::other(format!("{} macros bound, the mouse holds {MACROS}", order.len())));
+    }
+    let mut src = Vec::new();
+    for (j, n) in order.iter().enumerate() {
+        let rec = new.blocks.iter().find(|b| b.0 == *n as u16).map(|b| b.1.clone())
+            .ok_or_else(|| std::io::Error::other("a button plays a macro the app has no record of"))?;
+        let (name, pairs) = rec.split_at(8);
+        if !fits(j, pairs) {
+            return Err(std::io::Error::other(format!("macro {} has more events than its slot holds", j + 1)));
+        }
+        src.push((pairs.to_vec(), name.try_into().unwrap()));
+    }
+    Ok((out, src))
+}
+
+/// Makes macro `j` the one button `k` of the profile at `b` plays.
+fn set_macro(e: &mut [u8], b: usize, j: usize, k: usize) {
+    let m = 1u16 << k;
+    let (lo, hi) = (b + 0x51 + 6 * (j / 2) + 2 * (j % 2), b + 0x55 + 6 * (j / 2));
+    e[lo] = m as u8;
+    e[hi] = if j % 2 == 0 { e[hi] & 0x0f | ((m >> 8) as u8) << 4 } else { e[hi] & 0xf0 | (m >> 8) as u8 & 0xf };
 }
 
 /// Register write (FUN_100155b0).
@@ -351,20 +561,34 @@ pub fn read_config(d: &Device) -> std::io::Result<DeviceConfig> {
 /// The rows of `e` that differ from `old`, with the checksum row updated.
 pub fn rows(old: &[u8], e: &mut [u8]) -> Vec<usize> {
     let mut sum = u32::from_le_bytes(old[4..8].try_into().unwrap());
-    for w in (0x100..SIZE).step_by(4) {
+    for w in (0x100..old.len()).step_by(4) {
         sum ^= u32::from_le_bytes(old[w..w + 4].try_into().unwrap()) ^ u32::from_le_bytes(e[w..w + 4].try_into().unwrap());
     }
     e[4..8].copy_from_slice(&sum.to_le_bytes());
-    (0..SIZE).step_by(8).filter(|&a| old[a..a + 8] != e[a..a + 8]).collect()
+    (0..old.len()).step_by(8).filter(|&a| old[a..a + 8] != e[a..a + 8]).collect()
 }
 
-pub fn write_config(d: &Device, new: &DeviceConfig, _current: &DeviceConfig) -> std::io::Result<DeviceConfig> {
+pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> std::io::Result<DeviceConfig> {
     let model = d.found.model;
-    let old = read_image(d)?;
+    let (new, src) = number_macros(new)?;
+    let new = &new;
+    let mut old = read_image(d)?;
     if !known_layout(&old) {
         return Err(std::io::Error::other("unknown EEPROM layout: nothing written"));
     }
+    // the macro area only when the app's macros changed: it takes 576 rows to read
+    let macros = !src.is_empty() && new.blocks != current.blocks;
+    if macros {
+        old.resize(MACRO_AREA.start, 0);
+        open(d)?;
+        let r = MACRO_AREA.step_by(8).try_for_each(|a| read_row(d, a).map(|v| old.extend(v)));
+        close(d)?;
+        r?;
+    }
     let mut e = old.clone();
+    if macros {
+        e[MACRO_AREA].copy_from_slice(&macro_area(&src, 0).0);
+    }
     for p in 0..PROFILES {
         e = encode(model, &e, p, &new.profiles[p]);
     }
@@ -378,10 +602,11 @@ pub fn write_config(d: &Device, new: &DeviceConfig, _current: &DeviceConfig) -> 
         close(d)?;
         r?;
     }
-    let back = read_config(d)?;
-    if back.profiles[0].image != e {
+    let mut back = read_config(d)?;
+    if back.profiles[0].image != e[..SIZE] {
         return Err(std::io::Error::other("read-back differs from what was written"));
     }
+    back.blocks = new.blocks.clone();
     Ok(back)
 }
 
@@ -499,4 +724,64 @@ mod tests {
         assert_eq!(sum(&n) ^ checksum(&n), sum(&e) ^ checksum(&e));
         assert!(todo.iter().all(|&a| (0x400..0x500).contains(&a) || a == 0));
     }
+
+    include!("pxi_driver_macros.in");
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    /// The macro area is FUN_1001ae70's own: 120 random sets of ten macros compiled by the
+    /// driver under emulation, area and end state compared by hash.
+    #[test]
+    fn the_macro_area_is_the_drivers_own() {
+        for (n, (t0, srcs, names, want)) in DRIVER_MACROS.iter().enumerate() {
+            let src: Vec<(Vec<u8>, [u8; 8])> = srcs.iter().zip(names).map(|(s, m)| (unhex(s), unhex(m).try_into().unwrap())).collect();
+            let (area, t) = macro_area(&src, *t0);
+            let h = area.iter().chain([t].iter()).fold(0xcbf29ce484222325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x100000001b3));
+            assert_eq!(h, *want, "case {n}");
+        }
+    }
+
+    /// FUN_10016370's pairs for the window's steps, and the button and mask that play them.
+    #[test]
+    fn a_macro_is_laid_out_as_the_driver_lays_it() {
+        use crate::model::{Action, Macro, MacroStep, PlayMode};
+        let st = |action, key: &str, ms| MacroStep { action, key: key.into(), ms };
+        let mut m = Macro::new("abcdefghij");
+        m.loops = 3;
+        m.steps = vec![st(Action::Down, "LShift", 0), st(Action::Delay, "", 45), st(Action::Down, "A", 0),
+                       st(Action::Delay, "", 2000), st(Action::Up, "A", 0), st(Action::Up, "LShift", 0),
+                       st(Action::Down, "Mouse Left", 0), st(Action::Up, "Mouse Left", 0)];
+        assert_eq!(macro_pairs(&m).unwrap(), vec![0, 3, 0, 0xe1, 4, 4, 0xff, 4, 0, 200, 0x80, 0xe1, 0, 0xf0, 0x80, 0xf0]);
+        let (n, blk) = macro_block(4, &m).unwrap();
+        assert_eq!((n, &blk[..8]), (0x84, &b"abcdefgh"[..]));
+        assert_eq!(macro_key(4, &m), Some([0, 0, 0x84, 0]));
+        m.mode = PlayMode::WhileHeld;
+        assert_eq!(macro_key(4, &m), None, "the mouse plays a macro N times only");
+        // too many events for a small slot, enough room in a large one
+        let long: Vec<u8> = [0u8, 1].into_iter().chain((0..20).flat_map(|i| [0, 4 + i as u8])).collect();
+        assert!(!fits(0, &long) && fits(6, &long));
+        // the button, its mask and the area
+        let model = crate::models::MODELS.iter().find(|m| m.is_px()).unwrap();
+        let mut e = vec![0xffu8; SIZE];
+        for p in 0..PROFILES {
+            for &(o, v) in REGS.iter() {
+                e[block(p) + o] = v;
+            }
+        }
+        let mut q = decode(model, &e, 1);
+        let i = (0..model.slot_count()).find(|&i| model.slot(i).off >= 3).unwrap();
+        let k = model.slot(i).off as usize;
+        q.buttons[i] = [0, 0, 0x84, 0];
+        let cfg = DeviceConfig { active: 1, profiles: vec![decode(model, &e, 0), q, decode(model, &e, 2)], macros: Vec::new(), blocks: vec![(0x84, blk.clone())] };
+        let (out, src) = number_macros(&cfg).unwrap();
+        assert_eq!(out.profiles[1].buttons[i], [0, 0, 1, 0]);
+        assert_eq!(src, vec![(blk[8..].to_vec(), *b"abcdefgh")]);
+        let e2 = encode(model, &e, 1, &out.profiles[1]);
+        assert_eq!(code(&e2, block(1), k), 0);
+        assert_eq!(macro_mask(&e2, block(1), 0), 1 << k);
+        assert_eq!(decode(model, &e2, 1).buttons[i], [0, 0, 1, 0]);
+    }
+
 }
