@@ -177,7 +177,7 @@ pub struct Kbd {
 impl Kbd {
     /// Firmware code of `f` for this keyboard.
     pub fn code(&self, f: &KFunc) -> u32 {
-        if matches!(f, KFunc::Macro(_)) && (self.byk || self.st || self.hs.is_some() || self.du) {
+        if matches!(f, KFunc::Macro(_)) && (self.byk || self.st || self.du) {
             return u32::MAX;
         }
         if let KFunc::Media(u) = *f {
@@ -220,10 +220,10 @@ impl Kbd {
         }
     }
 
-    /// Macros reach the keyboard by a write of its own (VIA, xyui): the G5 blocks hold theirs
+    /// Macros reach the keyboard by a write of its own (VIA, xyui, HidServ): the G5 blocks hold theirs
     /// in `g5_write`, every other family is refused one in `code`.
     fn takes_macros(&self) -> bool {
-        self.via.is_some() || self.xy && !self.st
+        self.via.is_some() || self.xy && !self.st || self.hs.is_some()
     }
 
     /// Key combinations can be assigned.
@@ -473,13 +473,17 @@ fn hs_code(f: &KFunc) -> u32 {
         KFunc::Mouse(n) if n < 3 => 0x0101 | 1 << (16 + n),
         KFunc::Media(u) => 3 | (u as u32 & 0xffff) << 8,
         KFunc::Disabled => 0,
-        KFunc::Macro(_) => u32::MAX,
+        // [05 01 n] once the library is known (`hs_library`)
+        KFunc::Macro(i) => macro_code(i),
         KFunc::Raw(c) => c,
         KFunc::Key { .. } | KFunc::Mouse(_) | KFunc::Fn => u32::MAX,
     }
 }
 
 fn hs_func(c: u32) -> KFunc {
+    if let Some(i) = macro_index(c) {
+        return KFunc::Macro(i);
+    }
     let [a, b, v, _] = c.to_le_bytes();
     match (a, b) {
         _ if c == 0 => KFunc::Disabled,
@@ -1246,6 +1250,222 @@ pub fn hs_packet(cmd: u8, off: u16, len: u8, data: &[u8]) -> [u8; 64] {
     p
 }
 
+// ------------------------------------------------------------------ HidServ macros
+//
+// One library for the three profiles (K552RGB-1 build, FUN_004376f0 on Apply): the area command
+// 0a writes from offset 0 (09 reads it), laid out by FUN_004398b0: `aa 55`, its size, the count,
+// 1 when the names are kept, eight bytes not written (zero here), then an offset per macro. A
+// macro is its event count (u16), cycles, its name's length in UTF-16 units (0 with no names),
+// four bytes an event and the name. An event: u16 delay / 10 (12 bits, the wait before it, as
+// the recorder takes it) | kind << 12 | 0x8000 pressed, then [02 usage] a key, [01 mask] a
+// modifier (kind 2), [01 1/2/4] a mouse button, [05 01/ff] the wheel (kind 1), [usage 00] a
+// system key (kind 4). The names go when the area would not fit the keyboard's size (config byte
+// 3 * 128) with them, the area not at all when it would not fit without. A key plays macro n of
+// the library with [05 01 n].
+
+const HS_MACRO: u32 = 0x0105;
+
+/// A macro of the area: name, cycles, its events as the area holds them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HsMacro {
+    pub name: String,
+    pub cycles: u8,
+    pub events: Vec<[u8; 4]>,
+}
+
+/// An event from (delay ms, usage page, usage, released) as FUN_00402450 gives the recorder's
+/// key code, FUN_004398b0's way.
+pub fn hs_event(delay: u32, page: u8, usage: u8, released: bool) -> [u8; 4] {
+    let (kind, data): (u16, [u8; 2]) = match (page, usage) {
+        (7, 0xe0..=0xe7) => (2, [1, 1 << (usage - 0xe0)]),
+        (7, _) => (2, [2, usage]),
+        (1, _) => (4, [usage, 0]),
+        (2, 0xf1) => (1, [1, 1]),
+        (2, 0xf2) => (1, [1, 2]),
+        (2, 0xf3) => (1, [1, 4]),
+        (2, 0xf4) => (1, [5, 1]),
+        (2, 0xf5) => (1, [5, 0xff]),
+        _ => (0, [0, 0]),
+    };
+    let w = (delay / 10) as u16 & 0xfff | kind << 12 | if released { 0 } else { 0x8000 };
+    let [a, b] = w.to_le_bytes();
+    [a, b, data[0], data[1]]
+}
+
+/// The area's size with the names and without (FUN_00439c50).
+pub fn hs_area_sizes(lib: &[HsMacro]) -> (usize, usize) {
+    let bare = 0x10 + 2 * lib.len() + lib.iter().map(|m| 4 + 4 * m.events.len()).sum::<usize>();
+    (bare + lib.iter().map(|m| 2 * m.name.encode_utf16().count()).sum::<usize>(), bare)
+}
+
+/// The area of `lib` (FUN_004398b0).
+pub fn hs_area(lib: &[HsMacro], names: bool) -> Vec<u8> {
+    let (full, bare) = hs_area_sizes(lib);
+    let size = if names { full } else { bare };
+    let mut a = vec![0u8; size];
+    for (i, v) in [0x55aa, size as u16, lib.len() as u16, names as u16].iter().enumerate() {
+        a[2 * i..2 * i + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    let mut at = 0x10 + 2 * lib.len();
+    for (i, m) in lib.iter().enumerate() {
+        a[0x10 + 2 * i..0x12 + 2 * i].copy_from_slice(&(at as u16).to_le_bytes());
+        let name: Vec<u16> = m.name.encode_utf16().collect();
+        let len = if names { name.len() as u8 } else { 0 };
+        a[at..at + 4].copy_from_slice(&[m.events.len() as u8, (m.events.len() >> 8) as u8, m.cycles, len]);
+        at += 4;
+        for e in &m.events {
+            a[at..at + 4].copy_from_slice(e);
+            at += 4;
+        }
+        for u in &name[..len as usize] {
+            a[at..at + 2].copy_from_slice(&u.to_le_bytes());
+            at += 2;
+        }
+    }
+    a
+}
+
+/// The macros of an area (FUN_004396c0); nothing when it is not one.
+pub fn hs_parse_area(a: &[u8]) -> Option<Vec<HsMacro>> {
+    let u16_at = |i: usize| a.get(i..i + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
+    if u16_at(0)? != 0x55aa {
+        return None;
+    }
+    let names = u16_at(6)? != 0;
+    (0..u16_at(4)?)
+        .map(|i| {
+            let at = u16_at(0x10 + 2 * i)?;
+            let n = u16_at(at)?;
+            let (cycles, len) = (*a.get(at + 2)?, *a.get(at + 3)? as usize);
+            let events = a.get(at + 4..at + 4 + 4 * n)?.chunks(4).map(|e| [e[0], e[1], e[2], e[3]]).collect();
+            let name = if names {
+                let w: Vec<u16> = a.get(at + 4 + 4 * n..at + 4 + 4 * n + 2 * len)?.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                String::from_utf16_lossy(&w)
+            } else {
+                String::new()
+            };
+            Some(HsMacro { name, cycles, events })
+        })
+        .collect()
+}
+
+const HS_BUTTONS: [(&str, u8); 3] = [("Mouse Left", 0xf1), ("Mouse Right", 0xf2), ("Mouse Middle", 0xf3)];
+
+/// The keys the recorder can give (FUN_00402450 over its key codes, page 7).
+fn hs_recordable(u: u8) -> bool {
+    matches!(u, 0x04..=0x65 | 0x73 | 0x85 | 0x87..=0x8b | 0x90 | 0x91 | 0xe0..=0xe7)
+}
+
+/// The window's macro as the area holds it, or nothing when a step has no event there or it
+/// plays other than N times (the cycles are all the area keeps).
+pub fn hs_macro(m: &crate::model::Macro) -> Option<HsMacro> {
+    use crate::model::{Action, PlayMode};
+    if m.mode != PlayMode::Loop {
+        return None;
+    }
+    let (mut events, mut wait) = (Vec::new(), 0u32);
+    for s in &m.steps {
+        let released = match s.action {
+            Action::Delay => {
+                wait = wait.saturating_add(s.ms);
+                continue;
+            }
+            Action::Down => false,
+            Action::Up => true,
+        };
+        let (page, usage) = match HS_BUTTONS.iter().find(|b| b.0 == s.key) {
+            Some(&(_, u)) => (2, u),
+            None => (7, crate::device::key_usage(&s.key).filter(|&u| hs_recordable(u))?),
+        };
+        events.push(hs_event(wait.min(40950), page, usage, released));
+        wait = 0;
+    }
+    (events.len() <= 0xffff).then(|| HsMacro { name: m.name.clone(), cycles: m.loops.clamp(1, 255) as u8, events })
+}
+
+/// A macro of the area as the window's steps (keys, modifiers and mouse buttons; the wheel and
+/// system keys have no step). Named as the driver names one with none.
+pub fn hs_unmacro(n: usize, h: &HsMacro) -> crate::model::Macro {
+    use crate::model::{Action, MacroStep};
+    let name = if h.name.is_empty() { format!("Macro{}", n + 1) } else { h.name.clone() };
+    let mut m = crate::model::Macro::new(&name);
+    m.loops = h.cycles.max(1) as u32;
+    for e in &h.events {
+        let w = u16::from_le_bytes([e[0], e[1]]);
+        let key = match ((w >> 12) & 7, e[2], e[3]) {
+            (2, 2, u) => crate::device::usage_key(u),
+            (2, 1, mask) if mask.count_ones() == 1 => crate::device::usage_key(0xe0 + mask.trailing_zeros() as u8),
+            (1, 1, b @ (1 | 2 | 4)) => HS_BUTTONS[b.trailing_zeros() as usize].0.to_string(),
+            _ => continue,
+        };
+        let ms = (w & 0xfff) as u32 * 10;
+        if ms > 0 {
+            m.steps.push(MacroStep { action: Action::Delay, key: String::new(), ms });
+        }
+        m.steps.push(MacroStep { action: if w & 0x8000 != 0 { Action::Down } else { Action::Up }, key, ms: 0 });
+    }
+    m
+}
+
+/// The library with the window's macros in it: one by the name of a macro already there takes
+/// its place (left as it is when the window holds it unchanged), any other goes at the end. The
+/// rest stay where they are, for the keys of the other profiles. Also the place of each.
+pub fn hs_library(lib: &[HsMacro], macros: &[crate::model::Macro]) -> std::io::Result<(Vec<HsMacro>, Vec<u8>)> {
+    let mut out = lib.to_vec();
+    let mut ids = Vec::new();
+    for m in macros {
+        let h = hs_macro(m).ok_or_else(|| {
+            std::io::Error::other(format!("macro \"{}\" plays only N times here, with keys and the left, right and middle buttons", m.name))
+        })?;
+        let at = match out.iter().enumerate().position(|(n, x)| hs_unmacro(n, x).name == m.name) {
+            Some(i) => {
+                if hs_macro(&hs_unmacro(i, &out[i])).map(|x| (x.events, x.cycles)) != Some((h.events.clone(), h.cycles)) {
+                    out[i] = HsMacro { name: out[i].name.clone(), ..h };
+                }
+                i
+            }
+            None => {
+                out.push(h);
+                out.len() - 1
+            }
+        };
+        ids.push(u8::try_from(at).map_err(|_| std::io::Error::other("more than 256 macros in the keyboard's library"))?);
+    }
+    Ok((out, ids))
+}
+
+/// The area as the keyboard holds it (09), when it holds one.
+fn hs_area_read(d: &Device) -> std::io::Result<Option<Vec<u8>>> {
+    let head = hs_cmds(d, 0x09, 0, 0x10)?;
+    if head[..2] != [0xaa, 0x55] {
+        return Ok(None);
+    }
+    hs_cmds(d, 0x09, 0, u16::from_le_bytes([head[2], head[3]]) as usize).map(Some)
+}
+
+/// The place of each of the window's macros in the library, and the area to write, when it
+/// changed. Nothing to do when no key plays a macro.
+fn hs_macros(d: &Device, new: &KbConfig) -> std::io::Result<(Vec<u8>, Option<Vec<u8>>)> {
+    if !new.matrix.iter().any(|&c| macro_index(c).is_some()) {
+        return Ok((Vec::new(), None));
+    }
+    let old = hs_area_read(d)?;
+    let lib = old.as_deref().and_then(hs_parse_area).unwrap_or_default();
+    let (lib, ids) = hs_library(&lib, &new.macros)?;
+    let max = hs_cmd(d, 0x03, 0, 0x2c, &[])?.get(8 + 3).copied().unwrap_or(0) as usize * 128;
+    let area = hs_fit(&lib, max)?;
+    Ok((ids, (old.as_ref() != Some(&area)).then_some(area)))
+}
+
+/// The area that fits `max` bytes: with the names, else without, else none (FUN_004376f0).
+pub fn hs_fit(lib: &[HsMacro], max: usize) -> std::io::Result<Vec<u8>> {
+    let (full, bare) = hs_area_sizes(lib);
+    if bare > max {
+        return Err(std::io::Error::other(format!("the macros take {bare} bytes, the keyboard holds {max}")));
+    }
+    Ok(hs_area(lib, full <= max))
+}
+
 /// Light block offsets (FUN_004190b0, FUN_0041e010, FUN_00420290).
 const HS_LIGHT: u16 = 0x2a;
 
@@ -1273,8 +1493,21 @@ fn hs_read(d: &Device, kb: &Kbd, h: &Hs) -> std::io::Result<KbConfig> {
             matrix[k.matrix as usize] = *v;
         }
     }
+    // keys playing a macro of the library: its steps, the key as `macro_code`
+    let mut macros = Vec::new();
+    if matrix.iter().any(|&v| v != u32::MAX && v & 0xffff == HS_MACRO) {
+        if let Some(lib) = hs_area_read(d).ok().flatten().as_deref().and_then(hs_parse_area) {
+            macros = lib.iter().enumerate().map(|(n, m)| hs_unmacro(n, m)).collect();
+            for v in matrix.iter_mut().filter(|v| **v != u32::MAX && **v & 0xffff == HS_MACRO) {
+                if ((*v >> 16) as usize) < macros.len() {
+                    *v = macro_code((*v >> 16) as u8);
+                }
+            }
+        }
+    }
     let mut c = KbConfig::new(vec![0; kb.glen as usize], matrix);
     c.colours = colours;
+    c.macros = macros;
     let b = &l[8..];
     c.general[..5].copy_from_slice(&[profile, b[5], b[6], b[7], b[4]]);
     if let Some(i) = kb.leds.iter().position(|m| m.hw == b[0]) {
@@ -1361,9 +1594,18 @@ pub fn hs_table(d: &Device, h: &Hs, profile: u8) -> std::io::Result<Vec<u32>> {
 /// `table` is the key table as the keyboard answered it, which is the only thing that may be
 /// written back over: a chunk carries the slots around the changed one too, and the app knows
 /// where only nine in ten of them belong (`hs_slot`).
-pub fn hs_packets(kb: &Kbd, h: &Hs, table: &[u32], kcol: &[u8], new: &KbConfig, current: &KbConfig, palettes: &[[u32; COLORS]]) -> Vec<[u8; 64]> {
+/// `ids` gives each of the window's macros its place in the library, and `area` is the macro
+/// area to write first (FUN_004376f0), when it changed.
+#[allow(clippy::too_many_arguments)]
+pub fn hs_packets(kb: &Kbd, h: &Hs, table: &[u32], kcol: &[u8], new: &KbConfig, current: &KbConfig, palettes: &[[u32; COLORS]], ids: &[u8], area: Option<&[u8]>) -> Vec<[u8; 64]> {
     let profile = current.general.first().copied().unwrap_or(0).min(2) as u16;
     let mut out = vec![hs_packet(0x01, 0, 0, &[])];
+    if let Some(a) = area {
+        for off in (0..a.len()).step_by(0x38) {
+            let end = (off + 0x38).min(a.len());
+            out.push(hs_packet(0x0a, off as u16, (end - off) as u8, &a[off..end]));
+        }
+    }
     // the keyboard's own order (`hs_slot`), not the layout's: a key with no slot of its own
     // is one the keyboard answers elsewhere and is left exactly as it holds it
     let old: Vec<u8> = (0..HS_ENTRIES)
@@ -1373,6 +1615,10 @@ pub fn hs_packets(kb: &Kbd, h: &Hs, table: &[u32], kcol: &[u8], new: &KbConfig, 
     let mut t = old.clone();
     for k in kb.keys {
         let (Some(s), v) = (hs_slot(k.matrix), new.matrix[k.matrix as usize]) else { continue };
+        let v = match macro_index(v) {
+            Some(i) => ids.get(i as usize).map_or(u32::MAX, |&n| HS_MACRO | (n as u32) << 16),
+            None => v,
+        };
         if v != u32::MAX && 3 * s + 3 <= t.len() {
             t[3 * s..3 * s + 3].copy_from_slice(&[v as u8, (v >> 8) as u8, (v >> 16) as u8]);
         }
@@ -1852,7 +2098,8 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
             Some(_) => hs_cmds(d, 0x05, HS_KEYCOLOR + profile as u16 * HS_KC_STRIDE, 3 * HS_ENTRIES)?,
             None => Vec::new(),
         };
-        for p in hs_packets(kb, h, &table, &kcol, new, current, palettes) {
+        let (ids, area) = hs_macros(d, new)?;
+        for p in hs_packets(kb, h, &table, &kcol, new, current, palettes, &ids, area.as_deref()) {
             hs_cmd(d, p[3], u16::from_le_bytes([p[5], p[6]]), p[4], &p[8..])?;
         }
         return Ok(());
@@ -2461,10 +2708,10 @@ mod tests {
         assert_eq!(kb.code(&KFunc::Macro(2)), macro_code(2));
         for m in crate::models::MODELS {
             let Some(k) = m.kb else { continue };
-            if k.byk || k.st || k.hs.is_some() || k.du {
+            if k.byk || k.st || k.du {
                 assert_eq!(k.code(&KFunc::Macro(0)), u32::MAX, "{}", m.name);
             }
-            if k.via.is_some() || k.xy && !k.st {
+            if k.via.is_some() || k.xy && !k.st || k.hs.is_some() {
                 assert_eq!(k.func(k.code(&KFunc::Macro(3))), KFunc::Macro(3), "{}", m.name);
                 assert!(k.takes_macros(), "{}: the write would refuse what the menu offers", m.name);
             }
@@ -2676,7 +2923,7 @@ mod tests {
         // the keyboard's table: Esc at slot 0, where the layout numbers it 8
         let mut table = vec![0u32; HS_ENTRIES];
         table[0] = 0x290202;
-        let p = hs_packets(&kb, kb.hs.as_ref().unwrap(), &table, &[], &new, &current, &[DEFAULT_PALETTE; 2]);
+        let p = hs_packets(&kb, kb.hs.as_ref().unwrap(), &table, &[], &new, &current, &[DEFAULT_PALETTE; 2], &[], None);
         // Esc is entry 8 of the layout and slot 0 of the keyboard, so the key table chunk
         // carries it first, not 24 bytes in
         assert_eq!(hs_slot(8), Some(0));
@@ -2771,7 +3018,7 @@ mod tests {
         let new = merged(&kb, &current, &want);
         assert_eq!(new.colours[18], 0x00ff00, "merged keeps the colours the window set");
         let kcol = vec![0u8; 3 * HS_ENTRIES];
-        let p = hs_packets(&kb, kb.hs.as_ref().unwrap(), &vec![0x140202; HS_ENTRIES], &kcol, &new, &current, &[DEFAULT_PALETTE; 2]);
+        let p = hs_packets(&kb, kb.hs.as_ref().unwrap(), &vec![0x140202; HS_ENTRIES], &kcol, &new, &current, &[DEFAULT_PALETTE; 2], &[], None);
         let c: Vec<_> = p.iter().filter(|q| q[3] == 6 && u16::from_le_bytes([q[5], q[6]]) >= HS_KEYCOLOR).collect();
         assert_eq!(c.len(), 1, "one colour chunk, the one holding byte 129");
         let off = u16::from_le_bytes([c[0][5], c[0][6]]) - HS_KEYCOLOR;
@@ -2779,7 +3026,7 @@ mod tests {
         assert_eq!(c[0][8 + 129 - 0x70..8 + 132 - 0x70], [0x00, 0xff, 0x00]);
         // nothing to say when no colour was set
         let plain = merged(&kb, &current, &KbConfig::blank(&kb));
-        let p = hs_packets(&kb, kb.hs.as_ref().unwrap(), &vec![0x140202; HS_ENTRIES], &kcol, &plain, &current, &[DEFAULT_PALETTE; 2]);
+        let p = hs_packets(&kb, kb.hs.as_ref().unwrap(), &vec![0x140202; HS_ENTRIES], &kcol, &plain, &current, &[DEFAULT_PALETTE; 2], &[], None);
         assert!(!p.iter().any(|q| q[3] == 6 && u16::from_le_bytes([q[5], q[6]]) >= HS_KEYCOLOR));
     }
 
@@ -2982,6 +3229,77 @@ mod tests {
         assert!(xy_packets(kb, &c, &[XY_PALETTE; 2]).iter().all(|p| p[1] != 0xfa || p[4] == 0), "a macro key is no simple slot");
         c.set_macro(kb.keys[XY_MACRO_SLOTS].matrix as usize, &Macro::new("one more"));
         assert!(xy_macro_keys(kb, &c).is_err());
+    }
+
+
+    include!("hs_driver_macros.in");
+
+    /// FUN_004398b0 run on random libraries (keys, modifiers, mouse buttons, the wheel, system
+    /// keys, delays past the 12 bits, names kept and dropped), against `hs_area`, and back.
+    #[test]
+    fn the_macro_area_is_the_drivers_own() {
+        for (n, (names, lib, sizes, want)) in DRIVER_AREAS.iter().enumerate() {
+            let lib: Vec<HsMacro> = lib
+                .iter()
+                .map(|(name, cycles, ev)| HsMacro { name: name.to_string(), cycles: *cycles, events: ev.iter().map(|&(d, p, u, r)| hs_event(d, p, u, r)).collect() })
+                .collect();
+            assert_eq!(hs_area_sizes(&lib), *sizes, "case {n}");
+            let a = hs_area(&lib, *names);
+            let hex: String = a.iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(hex, *want, "case {n}");
+            let back = hs_parse_area(&a).unwrap();
+            assert_eq!(back.len(), lib.len());
+            for (x, y) in back.iter().zip(&lib) {
+                assert_eq!((&x.events, x.cycles), (&y.events, y.cycles), "case {n}");
+                if *names {
+                    assert_eq!(x.name, y.name, "case {n}");
+                }
+            }
+        }
+    }
+
+    /// A window macro into the library and back; one already there by name keeps its place, and
+    /// its bytes when the window did not change it; the keys get [05 01 place].
+    #[test]
+    fn hidserv_macros_keep_the_library() {
+        use crate::model::{Action, Macro, MacroStep, PlayMode};
+        let st = |action, key: &str, ms| MacroStep { action, key: key.into(), ms };
+        let mut m = Macro::new("Burst");
+        m.loops = 3;
+        m.steps = vec![st(Action::Down, "LShift", 0), st(Action::Delay, "", 120), st(Action::Down, "A", 0), st(Action::Up, "A", 0),
+                       st(Action::Up, "LShift", 0), st(Action::Down, "Mouse Middle", 0), st(Action::Up, "Mouse Middle", 0)];
+        let h = hs_macro(&m).unwrap();
+        assert_eq!(h.events[..2], [[0x00, 0xa0, 1, 2], [0x0c, 0xa0, 2, 4]]);
+        assert_eq!(h.events[4..], [[0x00, 0x90, 1, 4], [0x00, 0x10, 1, 4]]);
+        assert_eq!(hs_unmacro(0, &h).steps, m.steps);
+        // a wheel event the window has no step for: the macro is left byte for byte
+        let other = HsMacro { name: String::new(), cycles: 0, events: vec![hs_event(30, 2, 0xf4, false), hs_event(0, 7, 4, false)] };
+        let lib = vec![other.clone(), h.clone()];
+        let read: Vec<Macro> = lib.iter().enumerate().map(|(n, x)| hs_unmacro(n, x)).collect();
+        assert_eq!(read[0].name, "Macro1");
+        let (out, ids) = hs_library(&lib, &[read[1].clone(), read[0].clone()]).unwrap();
+        assert_eq!((out, ids), (lib.clone(), vec![1, 0]));
+        let mut changed = m.clone();
+        changed.loops = 5;
+        let (out, ids) = hs_library(&lib, &[Macro::new("new one"), changed]).unwrap();
+        assert_eq!((out.len(), ids), (3, vec![2, 1]));
+        assert_eq!((out[0].clone(), out[1].cycles), (other, 5));
+        m.mode = PlayMode::WhileHeld;
+        assert!(hs_library(&lib, &[m]).is_err());
+        let a = hs_fit(&lib, 1024).unwrap();
+        assert_eq!(a[6], 1);
+        let (full, bare) = hs_area_sizes(&lib);
+        assert_eq!(hs_fit(&lib, full - 1).unwrap()[6], 0, "the names go first");
+        assert!(hs_fit(&lib, bare - 1).is_err());
+        // the key table entry
+        let kb = crate::models::MODELS.iter().filter_map(|m| m.kb).find(|k| k.hs.is_some()).unwrap();
+        assert_eq!(kb.func(kb.code(&KFunc::Macro(2))), KFunc::Macro(2));
+        let mut c = KbConfig::blank(kb);
+        let key = kb.keys.iter().find(|k| hs_slot(k.matrix).is_some()).unwrap();
+        c.matrix[key.matrix as usize] = macro_code(0);
+        let p = hs_packets(kb, kb.hs.as_ref().unwrap(), &vec![0; HS_ENTRIES], &[], &c, &c, &[DEFAULT_PALETTE; 2], &[7], Some(&a));
+        assert_eq!(&p[1][3..8], &[0x0a, 0x38, 0, 0, 0]);
+        assert!(p.iter().any(|q| q[3] == 8 && q[8..].chunks(3).any(|e| e == [5, 1, 7])), "the key plays library macro 7");
     }
 
 }
