@@ -510,7 +510,15 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   (0x29 bytes: [0] LedOpt mode, [1] ColorGroupHw[colour] (firmware colour groups 1..15), [2] speed
   via FUN_004031d0 (1->5 .. 5->1), [3] unclear), report 11 = per-key colour group (0x7e), report 12 =
   macro buffer (0x780). No password: 258a:013b / 002a shared by 4 / 3 keyboards, the first entry is
-  picked. The key matrix and macros are supported (Kbd.byk, Lighting tab shows a notice). +7 keyboards.
+  picked. The key matrix and macros are supported (Kbd.byk). +7 keyboards.
+- BYK901 lighting (2026-12-12, kbd.rs `byk_config`, `byk_light`): ApplySetting (flag 2) GETs
+  feature report 10 (0x29 bytes), sets [0] = the mode's LedOpt number (DAT_005b9c74), [1] =
+  ColorGroupHw[nCurGameGroup] (+0x145c, the game-mode key group; kept as read), [2] = FUN_004031d0
+  of the speed slider (1..5 -> 5..1), [3] = the brightness slider (LightVal 0..5, shown as
+  LightPercentage 0/20/40/60/80/100), and SETs it back. LedOpt<n> = `number, has speed, has
+  brightness` (FUN_00409f20 shows the sliders by fields 2 and 3), names tc_led_mode<n>. No colour
+  choice. Game mode's custom groups (report 11, 0x7e bytes of 0 / 7 per key, GameCustomMask /
+  ColorCustomIndex) are not written.
 - BYK901 macros (2026-12-12, kbd.rs `byk_record`, `byk_macros`): ApplySetting walks the 0x7e keys;
   each macro gets the next buffer id from 1 (FUN_0042a600, up to Cfg [OPT] MacroBufferNum: 10 when
   absent, 4 on the 258a:013b keyboards) and its record (FUN_00402e90) at the next MacroBufferSize
