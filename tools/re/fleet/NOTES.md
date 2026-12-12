@@ -785,7 +785,16 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   mouse). Key table as the mouse (126 entries).
 - Integrated: du.rs (mice: DPI, stages, rate, buttons; sensor table from the mouse's own info at
   runtime, models.rs `table`), kbd.rs `du_*` (keys + lighting), gen_duilib.py -> emu/du_mice.json
-  (--compx), gen_duilib_kb.py -> emu/du_kbd.json (--kbd). Mouse lighting not written. 350 models,
+  (--compx), gen_duilib_kb.py -> emu/du_kbd.json (--kbd).
+- Mouse lighting (2026-12-12, M916-LIT build = ghidra/bin/duilib-m916lit.exe): the reader
+  FUN_004aba70 copies the block and turns byte 01 into the index of the first
+  default_light.json group 1 entry whose "value" it is; the sliders (FUN_00470010 brightness,
+  FUN_00470100 speed, both 0..4 in LightControl.xml) store raw, the writer puts 4 - speed in 03.
+  What the page shows per mode (FUN_00415eb0 / FUN_004164f0 / FUN_004169b0 / FUN_00416e70, one
+  per device kind, switch on the combo index) goes by the mode's name: static colour +
+  brightness, mix_color / mix_color_breathe / 4color_* brightness + speed, off nothing, the rest
+  all three. gen_du_lights.py -> src/du_lights.in (16 mice); du.rs lights_to_profile /
+  lights_from_profile; 04 direction and 05 colourful (deng_7color_check) stay as read. 350 models,
   39 tests, M801 identical. Not on hardware.
 
 ## BYDUI mice (DeviceDriver.exe + BYDUI.dll + DeviceDriver.pdb; M998-ULT 372e:1060 USB / 105f 2.4 GHz)

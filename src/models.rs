@@ -412,6 +412,9 @@ impl Model {
             let has = |keys: &[&str]| keys.contains(&self.key);
             return (has(crate::compx::BAR_KEYS).then_some(&crate::compx::BAR), has(crate::compx::DPI_LIGHT_KEYS).then_some(&crate::compx::DPI_LIGHT));
         }
+        if self.is_du() {
+            return (crate::du::light(self.key), None);
+        }
         (None, None)
     }
 

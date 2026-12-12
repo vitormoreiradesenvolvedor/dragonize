@@ -425,7 +425,7 @@ pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> s
 // 8, 9, 1). The bar is on the page of the packages with Config.ini [Device1] DisplayLight = 1,
 // the DPI light on those whose SensorUI's third value is not 0 (or that have none).
 
-const fn led_mode(hw: u8, name: &'static str, color: bool, speed: bool, light: bool) -> crate::kbd::LedOpt {
+pub(crate) const fn led_mode(hw: u8, name: &'static str, color: bool, speed: bool, light: bool) -> crate::kbd::LedOpt {
     crate::kbd::LedOpt { hw, name, speed, light, color, random: false, rgb: false }
 }
 
@@ -482,7 +482,7 @@ fn dpi_light_of(f: &[u8]) -> [u8; 4] {
     [v(0, 2), v(1, 0x80), v(2, 3), v(3, 1)]
 }
 
-fn place(t: &[u8], v: u8) -> u8 {
+pub(crate) fn place(t: &[u8], v: u8) -> u8 {
     t.iter().position(|&x| x == v).unwrap_or(t.len()) as u8
 }
 

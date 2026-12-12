@@ -21,7 +21,10 @@
 //! `70 n mode` (mode 0 once, 1 until released, 2 until pressed again, 3 stop at release) or
 //! `71 n times`, n = the macro's place in an image of every macro the keys play, numbered by
 //! first appearance, written with command 0x15 from 0 between 01 and 02.
-//! Lighting and the sensor extras are left as the mouse holds them.
+//! Lighting (FUN_004aba70 reads, the slider handlers FUN_00470010 / FUN_00470100 set): block
+//! 01 = the mode's "value" in default_light.json group 1 (`du_lights.in`), 02 brightness 0..4,
+//! 03 = 4 - speed, 06-08 R G B; 04 direction and 05 colourful stay as the mouse holds them.
+//! The sensor extras are left as the mouse holds them.
 
 use std::sync::Mutex;
 
@@ -279,6 +282,49 @@ pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> s
     Ok(back)
 }
 
+// ------------------------------------------------------------------ lighting
+
+include!("du_lights.in");
+
+/// The light modes of a duilib mouse, if its package lists them.
+pub fn light(key: &str) -> Option<&'static crate::models::MouseLight> {
+    LIGHTS.iter().find(|(k, _)| *k == key).map(|(_, l)| l)
+}
+
+/// The window's lighting from the profile block (the mode is the first one of that value, as
+/// the driver's reader finds it; an unknown mode leaves the lighting unedited).
+pub fn lights_to_profile(model: &crate::models::Model, img: &[u8], p: &mut crate::model::Profile) {
+    let (Some(ml), Some(b)) = (model.mouse_lights().0, img.get(..BLOCK)) else { return };
+    let Some(i) = ml.modes.iter().position(|m| m.hw == b[1]) else { return };
+    p.lights_known = true;
+    p.light_mode = i;
+    let color = (b[6] as u32) << 16 | (b[7] as u32) << 8 | b[8] as u32;
+    let l = crate::model::LightMode { color, brightness: crate::compx::place(ml.light, b[2]), speed: crate::compx::place(ml.speed, b[3]) };
+    p.lights.resize(p.lights.len().max(ml.modes.len()), l.clone());
+    for x in p.lights.iter_mut().take(ml.modes.len()) {
+        *x = l.clone();
+    }
+}
+
+/// The window's lighting put into the profile block: what the mode does not take stays.
+pub fn lights_from_profile(model: &crate::models::Model, p: &crate::model::Profile, img: &mut [u8]) {
+    if !p.lights_known || img.len() < BLOCK {
+        return;
+    }
+    let Some((ml, m)) = model.mouse_lights().0.and_then(|ml| ml.modes.get(p.light_mode).map(|m| (ml, m))) else { return };
+    let Some(l) = p.lights.get(p.light_mode) else { return };
+    img[1] = m.hw;
+    if m.color {
+        img[6..9].copy_from_slice(&[(l.color >> 16) as u8, (l.color >> 8) as u8, l.color as u8]);
+    }
+    if let (true, Some(&v)) = (m.light, ml.light.get(l.brightness as usize)) {
+        img[2] = v;
+    }
+    if let (true, Some(&v)) = (m.speed, ml.speed.get(l.speed as usize)) {
+        img[3] = v;
+    }
+}
+
 // ------------------------------------------------------------------ macros
 //
 // The image FUN_004acd60 sends (command 0x15, offset 0):
@@ -475,6 +521,45 @@ pub fn decode_func(b: [u8; 4]) -> Option<Func> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Each mode's byte, and only what the mode takes, goes into the block; reading it back
+    /// gives the same window.
+    #[test]
+    fn lights_are_the_blocks_bytes() {
+        let m = crate::models::by_key("m916-lit").unwrap();
+        let ml = m.mouse_lights().0.expect("m916-lit lists its modes");
+        assert_eq!(ml.modes.iter().map(|x| x.hw).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+        let mut img = vec![0u8; BLOCK + 3];
+        img[1..9].copy_from_slice(&[3, 2, 1, 0, 0, 0x11, 0x22, 0x33]);
+        let mut p = crate::model::Profile::default();
+        lights_to_profile(m, &img, &mut p);
+        assert!(p.lights_known);
+        assert_eq!(p.light_mode, 3, "Normal");
+        assert_eq!((p.lights[3].color, p.lights[3].brightness, p.lights[3].speed), (0x112233, 2, 3));
+        let mut back = img.clone();
+        lights_from_profile(m, &p, &mut back);
+        assert_eq!(back, img, "unchanged window, unchanged block");
+        p.light_mode = 1;
+        p.lights[1] = crate::model::LightMode { color: 0xff0000, brightness: 4, speed: 4 };
+        lights_from_profile(m, &p, &mut back);
+        assert_eq!(&back[1..9], &[1, 4, 0, 0, 0, 0x11, 0x22, 0x33], "Spectrum takes no colour");
+        p.light_mode = 0;
+        p.lights[0] = crate::model::LightMode { color: 0x0000ff, brightness: 0, speed: 0 };
+        lights_from_profile(m, &p, &mut back);
+        assert_eq!(&back[1..9], &[0, 0, 4, 0, 0, 0, 0, 0xff]);
+        img[1] = 9;
+        let mut q = crate::model::Profile::default();
+        lights_to_profile(m, &img, &mut q);
+        assert!(!q.lights_known, "a mode the list lacks is left alone");
+    }
+
+    #[test]
+    fn every_duilib_light_key_is_a_duilib_mouse() {
+        for (k, l) in LIGHTS {
+            assert!(crate::models::by_key(k).is_some_and(|m| m.is_du()), "{k}");
+            assert!(!l.modes.is_empty(), "{k}");
+        }
+    }
 
     /// The image is laid out the way FUN_004acd60 lays it out, and the keys are numbered by
     /// first appearance as FUN_004ac3f0 numbers them.
