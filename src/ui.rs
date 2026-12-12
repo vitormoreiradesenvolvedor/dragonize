@@ -2181,7 +2181,7 @@ impl State {
         let Some(kb) = crate::models::current().kb else { return };
         let Some(pr) = self.kprof.clone() else { return };
         if kb.leds.is_empty() {
-            // BYK901 builds: lighting not decoded, the keyboard keeps its own
+            // no lighting modes known: the keyboard keeps its own
             p.fill(Rect::ltrb(100, 236, 699, 479), rgb(0x272727));
             let mut y = 330;
             for line in p.wrap_words(&s.s("KBD", 17), &T_INFO, 520) {

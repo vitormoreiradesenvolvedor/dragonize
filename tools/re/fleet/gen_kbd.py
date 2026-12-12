@@ -161,7 +161,10 @@ def mode_names(app):
 # "BYK901" OemDrv builds (045be641 6fccdd79 c755de9a 288e15ea, decompiled ghidra/out/kb-*.c):
 # key matrix = feature report 9, 0x7e LE u32 (FUN_00403210), keyinfo_to_hardware_code
 # FUN_00402b30: key [0, mods, usage(vk), usage(vk2)], Fn 0x00b00000, mouse [10 f0+n ..],
-# consumer [01 00 hi lo]. Lighting (report 10, 0x29 bytes, firmware colour groups) not decoded.
+# consumer [01 00 hi lo]. Lighting: report 10, 0x29 bytes read and written back with
+# [LedOpt number, ColorGroupHw of the game group, 6 - speed 1..5, brightness 0..5];
+# LedOpt<n> = number, has speed, has brightness (FUN_00409f20 shows the sliders by them).
+# The general block is 8 + 0x16 + 2 * modes (KbConfig's mode and pairs) + the 0x29 bytes.
 BYK_MOUSE = {0x11: 0xf010, 0x12: 0xf210, 0x13: 0xf110, 0x14: 0xf410, 0x15: 0xf310}
 
 
@@ -193,6 +196,13 @@ def byk_code(kind, vk, p, table):
 
 def byk_entry(opt, keysec, photo, exe, build, family):
     table = byk_table(exe)
+    names = mode_names(exe.parent)
+    leds = []
+    for i in range(1, 31):
+        v = nums(opt.get(f'LedOpt{i}'))
+        if len(v) >= 3:
+            leds.append(dict(n=i, hw=v[0], effect=0, speed=bool(v[1]), light=bool(v[2]), direct=False,
+                             random=False, color=False, name=names.get(i)))
     keys = []
     for i in range(1, 200):
         v = nums(keysec.get(f'K{i}'))
@@ -208,8 +218,9 @@ def byk_entry(opt, keysec, photo, exe, build, family):
         return None, 'no VID/PID'
     title = opt.get('Name') or opt.get('Title') or ''
     title = re.sub(r'^Redragon\s+|\s+(Mechanical\s+)?(Gaming\s+)?Keyboard$', '', title, flags=re.I).strip()
-    return dict(name=title, psd=[0] * 6, family=family, build=build, vid=vid, pid=pid, glen=0, pro=0, key=0, rgb=0,
-                rgb_read=False, led_off=0, keys=keys, leds=[], light=[], speed=[], rgbi=[0, 1, 2], random=7,
+    return dict(name=title, psd=[0] * 6, family=family, build=build, vid=vid, pid=pid,
+                glen=8 + 0x16 + 2 * len(leds) + 0x29, pro=0, key=0, rgb=0, rgb_read=False, led_off=4, keys=keys,
+                leds=leds, light=[0, 1, 2, 3, 4, 5], speed=[5, 4, 3, 2, 1], rgbi=[0, 1, 2], random=7,
                 mbuf=int(opt.get('MacroBufferNum', '10'), 0),
                 photo=str(photo) if photo.exists() else None, exe=str(exe), proto='byk'), None
 

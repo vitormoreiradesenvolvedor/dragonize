@@ -142,7 +142,7 @@ pub struct Kbd {
     pub rgb: u8,
     pub led_off: u8,
     /// "BYK901" OemDrv builds: key matrix through feature report 9, their own key codes
-    /// (`byk_code`), lighting not decoded (`leds` empty)
+    /// (`byk_code`), lighting feature report 10 (`byk_light`)
     pub byk: bool,
     /// xyui keyboard (`xy_code`, `write_config`): write-only, keys by HID usage
     pub xy: bool,
@@ -1877,7 +1877,8 @@ pub fn read_config(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
         let r = d.get_feature(9, 1 + 4 * BYK_MATRIX)?;
         let mut matrix: Vec<u32> = r[1..].chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
         matrix.resize(MATRIX, 0);
-        return Ok(KbConfig::new(Vec::new(), matrix));
+        let l = d.get_feature(10, 1 + BYK_LIGHT)?;
+        return Ok(byk_config(kb, matrix, &l[1..]));
     }
     let general = read(d, 0x83, kb.pro, kb.glen as usize)?;
     let m = read(d, 0x84, kb.key, MATRIX * 4)?;
@@ -2147,6 +2148,10 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
         return Ok(());
     }
     if kb.byk {
+        if let Some(pkt) = byk_light(kb, new, current) {
+            d.set_feature(&pkt, pkt.len())?;
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let (area, matrix) = byk_macros(kb, new)?;
         if let Some(area) = area {
             // ApplySetting FUN_00403210: the macro buffers before the key matrix
@@ -2300,6 +2305,51 @@ pub fn kd_macros(kb: &Kbd, c: &KbConfig) -> std::io::Result<(Vec<(u8, Vec<u8>)>,
         (a, v)
     });
     Ok((blocks.collect(), matrix))
+}
+
+// ------------------------------------------------------------------ BYK901 lighting
+//
+// ApplySetting (FUN_00403210 of c755de9a) reads feature report 10 (0x29 bytes), puts four bytes
+// over it and writes it back: the mode's Cfg [OPT] LedOpt<n> number, Cfg ColorGroupHw of the
+// game-mode key group (left as the keyboard has it: the app does not edit the groups), the speed
+// as 6 - the slider's 1..5 (FUN_004031d0) and the brightness, the slider's 0..5 (LightVal). A
+// mode's LedOpt is `number, has speed, has brightness`; the keyboards pick no colour.
+
+const BYK_LIGHT: usize = 0x29;
+
+/// The settings read from a BYK901 keyboard: its key matrix and report 10, kept as the last
+/// bytes of `general` with the mode and its speed / brightness in their places.
+fn byk_config(kb: &Kbd, matrix: Vec<u32>, l: &[u8]) -> KbConfig {
+    let mut c = KbConfig::new(vec![0; kb.glen as usize], matrix);
+    let Some(raw) = (kb.glen as usize).checked_sub(BYK_LIGHT) else { return c };
+    c.general[raw..].copy_from_slice(&l[..BYK_LIGHT]);
+    if let Some(i) = kb.leds.iter().position(|m| m.hw == l[0]) {
+        c.set_mode(kb, i, None);
+        let find = |t: &[u8], v: u8| t.iter().position(|&x| x == v).unwrap_or(t.len()) as u8;
+        let lt = Light { color: 0, speed: find(kb.speed, l[2]), bright: find(kb.light, l[3]) };
+        // the keyboard holds the speed and brightness of the mode it is in only
+        for j in 0..kb.leds.len() {
+            c.set_light(kb, j, lt);
+        }
+    }
+    c
+}
+
+/// Report 10 as ApplySetting sends it, if it differs from what the keyboard has.
+fn byk_light(kb: &Kbd, new: &KbConfig, current: &KbConfig) -> Option<Vec<u8>> {
+    let raw = (kb.glen as usize).checked_sub(BYK_LIGHT)?;
+    let i = new.mode(kb);
+    let m = kb.leds.get(i)?;
+    let lt = new.light(kb, i);
+    let mut l = current.general.get(raw..)?.to_vec();
+    l[0] = m.hw;
+    if let Some(&s) = kb.speed.get(lt.speed as usize) {
+        l[2] = s;
+    }
+    if let Some(&b) = kb.light.get(lt.bright as usize) {
+        l[3] = b;
+    }
+    (l != current.general[raw..]).then(|| [&[10u8][..], &l].concat())
 }
 
 // ------------------------------------------------------------------ BYK901 macros
@@ -3578,6 +3628,29 @@ mod tests {
             for &u in USAGES.iter().filter(|&&u| !(0x68..=0x73).contains(&u)) {
                 assert!(byk_recordable(u), "{u:#04x}");
             }
+        }
+
+        /// Report 10 read into the mode and its sliders, and written back with only the four
+        /// bytes ApplySetting puts over it changed.
+        #[test]
+        fn byk_light_is_report_10_read_and_written_back() {
+            let kb = crate::models::MODELS.iter().find(|m| m.name == "K552-KR").and_then(|m| m.kb).unwrap();
+            assert!(kb.byk && !kb.leds.is_empty() && kb.leds.iter().all(|l| !l.color));
+            let mut l: Vec<u8> = (0..BYK_LIGHT as u8).map(|b| b ^ 0x5a).collect();
+            l[..4].copy_from_slice(&[3, 1, 2, 5]);
+            let cur = byk_config(kb, vec![0; MATRIX], &l);
+            let i = cur.mode(kb);
+            assert_eq!(kb.leds[i].hw, 3);
+            assert_eq!(cur.light(kb, i), Light { color: 0, speed: 3, bright: 5 });
+            assert_eq!(byk_light(kb, &cur, &cur), None);
+            let mut want = cur.clone();
+            let j = kb.leds.iter().position(|m| m.hw == 5).unwrap();
+            want.set_mode(kb, j, None);
+            want.set_light(kb, j, Light { color: 0, speed: 0, bright: 1 });
+            let pkt = byk_light(kb, &merged(kb, &cur, &want), &cur).unwrap();
+            assert_eq!(pkt.len(), 1 + BYK_LIGHT);
+            assert_eq!(pkt[..5], [10, 5, 1, 5, 1], "slider speed 1 is 6 - 1");
+            assert_eq!(pkt[5..], l[4..], "the rest as the keyboard gave it");
         }
 
         /// The window's macros into the 0x780 bytes of report 12 and the keys' `02 ID-1 MODE N`.
