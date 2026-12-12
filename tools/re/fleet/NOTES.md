@@ -303,6 +303,22 @@ M901P-KS (5710f22a) joined BUILDS 2026-11-06 (8 functions hash-identical to 6707
   FUN_004094c0 inverted in gen_sino_old.py). Stage = x, y, flag(only X's), chk (FUN_00440a60).
   DPI: FUN_004369a0 tables (EmuCall memory dump -> emu/sino_old_builtin.json) + FUN_00437260 rules;
   the source arrays are byte-identical in the 6 builds. Cfg.ini [OPT] Sensor picks the [SENSOR_n].
+- Lighting of the Lowerdev builds (2026-12-12, 670711b3 FUN_0040acc0 "Set LED", 10-byte
+  WriteEEPROM each, check byte = 0x55 - sum): Cfg [OPT] ShowMainEffect / ShowLogoEffect /
+  ShowDpiEffect (default 1) gate three writes. Main 0xa0 = `hw R G B speed bright chk 0 0 0`
+  from profile +0xa88 (effect), +0xa8c speed step, +0xa90 brightness step (1..10; tables
+  DAT_005cb237+n ff e6 d2 be aa 96 82 6e 46 28, DAT_005cb22b+n 2d 28 23 1e 19 13 0f 0a 05 03 for
+  effect 3, DAT_005cb243+n 19 32 4b 64 7d 96 af c8 e1 ff), +0xa94 colour; effect 1 -> hw 2, 2 ->
+  1, 3 -> 0, 0 and 4: the 7 bytes read back at 0xa0, hw 4, check redone. Logo 0x54 (+0xac0
+  effect, +0xac4 brightness raw, +0xac8 speed step via DAT_005cb21f+n 01 1e 3c 5a 80 96 b4 d2
+  e6 ff, +0xacc colour; effects 2 / 3 also write 0x5c; effect 0 writes `00 55` at 0x58). DPI
+  0x4c (+0xaf8 effect, +0xafc, +0xb00 step via DAT_005ca40b+n). Effect defaults when changed
+  (FUN_00412850): 1 brightness 10; 2, 3 speed 6 and brightness 10. Not integrated: the
+  effect index of the custom combo (CComboBtn at dialog +0x8c, +0x118 = selection) is not
+  tied to its labels (text tc_led_mode1..5 = Steady, Respiration, Neon, Streaming, OFF, added
+  through FUN_00438bf0 / FUN_00434e00 whose stack arguments the decompile drops); FUN_00412670
+  maps effect 0 / 1 / 2 / 3 to LedOpt4 / 1 / 2 / 3. Next: emulate the page init or read the
+  combo items under a debugger-free run of FUN_00410fa0.
 - DEV_n builds 43d56b1f (decompiled) bede2dce (all protocol functions match) 2bb2937b (read side
   matches): same packets (SendCommand FUN_00451420, GetData FUN_00450130 = input report 9). One
   dongle id 25a7:fa7b/fa7c serves M994/M995/M917/M693/M806: CheckPsd FUN_0044ff10 = command 1
