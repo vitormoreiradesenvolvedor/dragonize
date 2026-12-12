@@ -43,6 +43,14 @@ public class Decomp extends GhidraScript {
                     if (c != null) fs.add(c);
                 }
             }
+        } else if (spec.startsWith("name:")) {
+            // functions whose name (namespace included) contains one of the parts, for the
+            // object files that ship with their symbols
+            for (String s : spec.substring(5).split(",")) {
+                for (Function f : currentProgram.getListing().getFunctions(true)) {
+                    if (f.getName(true).contains(s)) fs.add(f);
+                }
+            }
         } else if (spec.startsWith("str:")) {
             String sub = spec.substring(4);
             DataIterator it = currentProgram.getListing().getDefinedData(true);

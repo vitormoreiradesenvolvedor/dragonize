@@ -1094,3 +1094,32 @@ only over the cable, only when no key outside the window's layer 0 plays a macro
 renumbered), and keeps the block it replaces beside the key table. The records are held to the
 driver byte for byte (`g5_driver_macros.in`, 400 macros); the assembler and the binding are
 read, not run, since the assembler walks the app's macro manager objects.
+
+## CompX macros (2026-12-11)
+
+Read out of three places that agree: HIDUsb.dll (M814W-WL package, 7f28887f; exports
+`MacroKeyToBuffer` 0x10008440, `BufferToMacroKey` 0x10008510, `ProtocolDataUpdate`), the Qt
+driver's object files, which ship with their symbols (`Buttoninterface::MacroDownLoadData`,
+`FunctionSet::SetKeyFunction(int, KeyFunMap, MacroKey)` -> `m_Datamap.keys[k]` +
+`m_Datamap.macroKey[k]` -> `ProtocolDataUpdate`), and the .NET "Mouse Drive Beta.exe" decompiled
+with ilspycmd 8.2 in a `mcr.microsoft.com/dotnet/sdk:8.0` container (`DriverLib.KEY_CLASS`
+KC_MacroKey = 6, `KEY_STATE` KeyDown 0 / KeyUp 1 / NULL 2, `HID_CODE_TYPE` Modify 0, Normal 1,
+Media 2, Power 3, Mouse 4, MoveXY 5; `CustomKeyFunction.UpdateMacro`: `keys[k] = {6, k,
+CycleTimes}`; `FormMain`: CycleTimes 1-250, 255 until any key pressed, 254 until released, 253
+until this key pressed). Enum values come out of the metadata with `dnfile` too, without the
+container.
+
+- Flash: macro of button k at `0x300 + 0x180 * k` (ProtocolDataParser walks 16 of them),
+  `0x21 + 5 * N` bytes written (`ProtocolDataUpdate` fills a 0x180 buffer with 0xff, runs
+  MacroKeyToBuffer, writes that many).
+- Layout in compx.rs (`macro_buffer`). The check byte covers 0x1f (the count) to the last
+  action, not the name. A delay is the time after its action, 16 bits big-endian; the editor
+  clamps it to 65535 (`MacroKeyDriver.InsertDelay`) and folds a delay row into the action
+  before it (`AddMacroKey`, `Sorting`).
+- BufferToMacroKey refuses a macro of fewer than 2 or more than 70 actions, and a name of 0 or
+  more than 30 bytes, and the check byte.
+
+Dragonize: `compx::macro_buffer` is held to MacroKeyToBuffer run under emulation
+(tools/re/emu/compx_macro_fixture.py, 300 macros, byte for byte); a button bound to a macro of
+the window gets `06 k cycles` and its macro is written first, and only when the mouse holds
+other bytes there; reading a mouse names its macro buttons after the macros it holds.

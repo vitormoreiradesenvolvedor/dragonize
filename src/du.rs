@@ -235,7 +235,7 @@ pub fn read_config(d: &Device) -> std::io::Result<DeviceConfig> {
     image.extend(read(d, 7, 0, 3 * nkeys.min(0xaa))?);
     let p = decode(model, &image, inf.sensor == 0x8925);
     // the active profile only; the UI's other four stay local (like the CompX mice)
-    Ok(DeviceConfig { active: 0, profiles: vec![p; 5], macros: vec![[0u8; MACRO_SLOT]; MACRO_SLOTS] })
+    Ok(DeviceConfig { active: 0, profiles: vec![p; 5], macros: vec![[0u8; MACRO_SLOT]; MACRO_SLOTS], blocks: Vec::new() })
 }
 
 pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> std::io::Result<DeviceConfig> {

@@ -36,6 +36,11 @@ run the scripts from this directory with `python -I`, and pass the driver's path
   table and 400 random macros with the record the serializer made of each, which
   `g5::the_records_are_the_drivers_own` makes again in Rust.
 
+- `compx_macro_fixture.py DIR HIDUsb.dll src/compx_driver_macros.in` runs MacroKeyToBuffer,
+  which HIDUsb.dll (the CompX mice's driver library) exports, on 300 random macros and keeps
+  what it made, which `compx::the_macros_are_the_drivers_own` makes again in Rust. `memcpy` is
+  the one import it calls; `Emu.memcpy` does its work (`stub(..., fn=...)`).
+
 ## What it found
 
 - A mouse button put on a key of a CDevG5KB keyboard went out in the registry's own shape,
@@ -53,3 +58,6 @@ run the scripts from this directory with `python -I`, and pass the driver's path
   and the key entry `03 mode count id-1` is its `keyinfo_to_hardware_code` (mode 1 = count
   times, 2 = until released, 4 = until any key).
 - The driver offers twenty media functions on these keyboards, where the window offered eleven.
+- CompX mice (58 entries) can be given macros. Button k plays the macro at 0x300 + 0x180 * k
+  (`06 k cycles`, KC_MacroKey of the .NET driver; cycles 1-250, 253 until pressed again, 254
+  while held, 255 until any key), in the bytes MacroKeyToBuffer makes, now held to it.

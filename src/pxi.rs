@@ -345,7 +345,7 @@ pub fn read_config(d: &Device) -> std::io::Result<DeviceConfig> {
     let mut profiles: Vec<DeviceProfile> = (0..PROFILES).map(|p| decode(model, &e, p)).collect();
     profiles.resize(5, profiles[0].clone());
     profiles[0].image = e.clone();
-    Ok(DeviceConfig { active: (e[0xb] & 3).min(PROFILES as u8 - 1), profiles, macros: vec![[0u8; MACRO_SLOT]; MACRO_SLOTS] })
+    Ok(DeviceConfig { active: (e[0xb] & 3).min(PROFILES as u8 - 1), profiles, macros: vec![[0u8; MACRO_SLOT]; MACRO_SLOTS], blocks: Vec::new() })
 }
 
 /// The rows of `e` that differ from `old`, with the checksum row updated.

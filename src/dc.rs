@@ -86,7 +86,7 @@ fn prop(id: u16, data: &[u8]) -> Vec<u8> {
 fn blank(model: &crate::models::Model) -> DeviceConfig {
     let buttons = model.defaults.iter().map(|&c| c.to_le_bytes()).collect();
     let p = DeviceProfile { stage: 0xff, stages: [[0; 5]; 5], polling_ms: 0, buttons, led: [0; 7], image: Vec::new() };
-    DeviceConfig { active: 0, profiles: vec![p; 5], macros: vec![[0u8; MACRO_SLOT]; MACRO_SLOTS] }
+    DeviceConfig { active: 0, profiles: vec![p; 5], macros: vec![[0u8; MACRO_SLOT]; MACRO_SLOTS], blocks: Vec::new() }
 }
 
 pub fn read_config(d: &Device) -> std::io::Result<DeviceConfig> {

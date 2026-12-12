@@ -48,19 +48,23 @@ class Emu:
         return False
 
     def _stub(self, uc, addr, size, data):
-        name, ret, pop = self.stubs[addr]
+        name, ret, pop, fn = self.stubs[addr]
         esp = uc.reg_read(UC_X86_REG_ESP)
         back = struct.unpack('<I', uc.mem_read(esp, 4))[0]
-        self.calls.append((name, [struct.unpack('<I', uc.mem_read(esp + 4 + 4 * i, 4))[0] for i in range(4)]))
+        args = [struct.unpack('<I', uc.mem_read(esp + 4 + 4 * i, 4))[0] for i in range(4)]
+        self.calls.append((name, args))
+        if fn is not None:
+            ret = fn(self, args)
         uc.reg_write(UC_X86_REG_EAX, ret)
         uc.reg_write(UC_X86_REG_ESP, esp + 4 + pop)
         uc.reg_write(UC_X86_REG_EIP, back)
 
-    def stub(self, slot, name='stub', ret=0, pop=0):
-        """Write a stub's address into a function-pointer slot (cdecl: pop=0)."""
+    def stub(self, slot, name='stub', ret=0, pop=0, fn=None):
+        """Write a stub's address into a function-pointer slot (cdecl: pop=0). `fn(emu, args)`,
+        when given, does the work of the function and returns its result."""
         at = STUBS + 0x10 * len(self.stubs)
         self.uc.mem_write(at, b'\xc3')
-        self.stubs[at] = (name, ret, pop)
+        self.stubs[at] = (name, ret, pop, fn)
         self.uc.mem_write(slot, struct.pack('<I', at))
         return at
 
@@ -73,6 +77,17 @@ class Emu:
 
     def read(self, at, n):
         return bytes(self.uc.mem_read(at, n))
+
+    def imports(self, path):
+        """{name: IAT slot} of the module's imports."""
+        pe = pefile.PE(path)
+        return {i.name.decode(): i.address for d in getattr(pe, 'DIRECTORY_ENTRY_IMPORT', []) for i in d.imports if i.name}
+
+    @staticmethod
+    def memcpy(e, a):
+        dst, src, n = a[:3]
+        e.uc.mem_write(dst, bytes(e.uc.mem_read(src, n)))
+        return dst
 
     def call(self, fn, args=(), ecx=0, edx=0, conv='cdecl'):
         uc = self.uc
