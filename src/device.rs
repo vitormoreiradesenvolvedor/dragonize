@@ -1356,6 +1356,9 @@ pub fn apply_to_profile(dp: &DeviceProfile, p: &mut Profile) {
     if m.is_du() {
         crate::du::lights_to_profile(m, &dp.image, p);
     }
+    if matches!(m.proto, crate::models::Proto::Sino | crate::models::Proto::SinoBy24g) {
+        crate::sino::lights_to_profile(m, &dp.image, p);
+    }
 }
 
 /// Like `profile_to_device`, also encoding macro buttons and lighting.
@@ -1564,6 +1567,9 @@ pub fn profile_to_device(p: &Profile, current: &DeviceProfile) -> DeviceProfile 
     }
     if model.is_du() {
         crate::du::lights_from_profile(model, p, &mut d.image);
+    }
+    if matches!(model.proto, crate::models::Proto::Sino | crate::models::Proto::SinoBy24g) {
+        crate::sino::lights_from_profile(model, p, &mut d.image);
     }
     d
 }

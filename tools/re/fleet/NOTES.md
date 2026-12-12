@@ -1380,3 +1380,39 @@ state, a global (DAT_100cc0cc, 0 in a fresh process) carried from macro to macro
 macro j with code 0 and mask j = 1 << button (FUN_1001d230 type 6, value 0x47 + j). One play
 mode: N times. tools/re/emu/pxi_macro_fixture.py runs the compiler on 120 random structs.
 
+
+## Sinowealth mouse lighting (OemDrv 86e99000, CDev8948; 2026-12-12)
+- Effect table (FUN_00476890 from `L"LedOpt%d"`): 15 entries of 16 dwords at 0x651c10: present,
+  label, firmware mode, speed flag, brightness flag, direction flag, ?, colour count, 8 colours.
+  Built-in for MsFw & 0xf = 3 / 6: modes 1-9, 10 when ShowReaction (=2: 7 colours), 11 when
+  ShowOneStream, then 0 (off); speed on 1 3 4 5 8 9 10, brightness on 2, direction on 1, colours
+  2:1 3:7 6:6 7:2. Cfg [MS] LedOpt<n> = mode, label, speed, brightness, direction, ?, count,
+  colours (from the 8th value, R G B) replaces entry n-1. The list (FUN_0043c6a0): first EffectNum
+  entries (0 = the leading present ones) whose LedMask bit is clear.
+- Page (FUN_0043d5e0): speed slider (control 0x3d8, SetRange 1..3), brightness slider (0x1648,
+  1..4), direction radios (0x2a1c / 0x2b80), colour buttons by count (ShowLEDColor). Slider
+  position = the stored value (FUN_0046d150 with [effect+0] / [effect+4]).
+- Encoder FUN_004159a0 (profile effect i at +0x24e8 + 0x3c i: +0 speed, +4 brightness, +8
+  direction (3 -> 0x2f = 1), +0x10 eight colours, +0x30 colour mask; general block):
+  [0x2d] mode; 1 0x2e hi bright lo speed, 0x2f dir; 2 0x30 hi bright, 0x31-33 colour (RGBIndex
+  order); 3 0x34, 0x35 count, 0x36.. colours; 4 0x4b; 5 0x4c; 6 0x4d hi, 0x4e.. colours in
+  ColorfulSteadyIndex slots; 7 0x6c, 0x6d.. 2 colours; 8 0x73; 9 0x74; 10 0x75 lo speed; [0x7a]
+  = LedOffVal when the mode is 0, else 0. Only the current effect's slot unless ApplyAllLed.
+  The driver never reads the lighting back; sino.rs decodes the same slots. FuncFeatures +
+  match_funcs: encoder and page identical (mnemonic hash) in the other verified builds but
+  1e0b64f3 (M601RGBV1), whose encoder inlines both branches with the same slots.
+- Names: text.xml tc_ms_led<mode> (FUN_0043db30: 0 -> tc_ms_led10, 8 -> tc_ms3_led8, 10 ->
+  tc_ms2_led13, 11 -> tc_ms_led11). gen_sino_lights.py -> src/sino_lights.in (16 mice; M601RGB =
+  the S101-4 combo's CDrv8948 build 66995128, not decoded). Only Steady's one colour is edited;
+  the multi-colour modes keep theirs, direction stays as read.
+- BY24G (2026-12-12): same slots 0x10 further on (mode 0x3d .. 10 at 0x85), [0x90] = 0xa5, no
+  0x7a. LedOpt<n> = speed, brightness, direction, ?, colour count, colours (no mode number); the
+  list is text.xml tc_led_mode<n>; mode byte = place in the list + 1, the off effect 0, every
+  effect's slot written each time. 987426b5 / c1111b9b (encoder FUN_0040b9a0, page
+  FUN_004165c0, sliders FUN_0043d7c0 range 1..n: brightness 0x268 4 steps -> effect +8, speed
+  0xb84 3 steps -> +4): all named effects, the last off. 030c3779 / ff62fb10 (FUN_0040b980, logs
+  "pAdv->nCurMode=%d, gVar.nOFFIndex=%d"): LedMask, OFFIndex (-1 = last), LightUI / LightHW
+  and SpeedUI / SpeedHW step tables (defaults 1-4 / 1-3), SubFw = 1: Steady's colours go to
+  0x5e as a palette with the chosen one in 0x40's low nibble (not edited). M811 / M690:
+  LedMask 0xff8 = Colorful Streaming, Steady, Breathing only (no off), steps 0-4. Encoders and
+  page identical by mnemonic hash: c1111b9b = 987426b5, ff62fb10 = 030c3779.
