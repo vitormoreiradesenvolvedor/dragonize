@@ -12,7 +12,12 @@
 //! d6 DPI-, d8 DPI cycle; e8..f9 consumer functions (the xyui keyboards' table, kbd.rs);
 //! other values are HID key usages. The layouts' defaults use 1 left, 2 middle, 3 right,
 //! 5 forward, 6 back (type 1). Profile = the driver's database row id, 1 for its first profile
-//! (assumed: the mouse's own profile numbering is not in the driver). Lighting not sent.
+//! (assumed: the mouse's own profile numbering is not in the driver).
+//! Lighting (FUN_0042c060): `fc MODE-1 BRIGHT SPEED BUTTON DIR R G B`, the database row of the
+//! mode as it stands (t_light_data): brightness 0..brightness_max and speed 0..speed_max as the
+//! sliders give them, the colour button 0..7 (FUN_0042cdc0; 7 = colourful, the default), the
+//! direction radio, the colour as a COLORREF's bytes (default 0x0051c9). Every field goes out
+//! whatever the mode shows (layout attribute, gen_xy_lights.py).
 //! Macros (FUN_00426cb0): a key that plays one gets no f6; its macro goes as f0..f5, 23 bytes
 //! each, of one 0x8a-byte block `profile | loop, key, times, count, events` (`macro_block`).
 
@@ -25,6 +30,37 @@ const PROFILE: u8 = 1;
 
 /// Consumer usage of the app's media functions (du.rs order) -> xyui function value.
 const MEDIA: [(u16, u8); 7] = [(0xcd, 0xee), (0xb7, 0xec), (0xb6, 0xed), (0xb5, 0xef), (0xe9, 0xea), (0xea, 0xe9), (0xe2, 0xeb)];
+
+include!("xy_lights.in");
+
+pub fn light(key: &str) -> Option<&'static crate::models::MouseLight> {
+    LIGHTS.iter().find(|(k, _)| *k == key).map(|(_, l)| l)
+}
+
+/// The colour buttons (FUN_0043cfe0 creation order, ids 0x23c.., COLORREFs as RGB); 7 = colourful.
+const BUTTONS: [u32; 7] = [0xff0000, 0x0000ff, 0x00ff00, 0x00ffff, 0xffff00, 0xff00ff, 0xffffff];
+const COLOURFUL: u8 = 7;
+const DEFAULT_RGB: u32 = 0xc95100;
+
+/// The lighting packet for the profile's mode, kept in the profile image (the driver's database
+/// row, nothing read back), empty while the lighting is not set.
+pub fn lights_from_profile(model: &crate::models::Model, p: &crate::model::Profile, img: &mut Vec<u8>) {
+    let Some(ml) = light(model.key) else { return };
+    let (Some(m), Some(l)) = (ml.modes.get(p.light_mode), p.lights.get(p.light_mode)) else { return };
+    if !p.lights_known {
+        return;
+    }
+    let level = |t: &[u8], i: u8| t.get(i as usize).or(t.last()).copied().unwrap_or(0);
+    let dist = |a: u32, b: u32| (0..3).map(|k| ((a >> (8 * k)) as u8).abs_diff((b >> (8 * k)) as u8) as u32).sum::<u32>();
+    let button = if m.random {
+        (0..BUTTONS.len()).min_by_key(|&k| dist(BUTTONS[k], l.color)).unwrap_or(0) as u8
+    } else {
+        COLOURFUL
+    };
+    let c = if m.rgb { l.color } else { DEFAULT_RGB };
+    *img = vec![0xfc, m.hw.wrapping_sub(1), level(ml.light, l.brightness), level(ml.speed, l.speed), button, 0,
+                (c >> 16) as u8, (c >> 8) as u8, c as u8];
+}
 
 /// The 65 bytes written for `payload` (CMD ..): no report id, then the wired / dongle prefix.
 pub fn packet(dongle: bool, payload: &[u8]) -> Vec<u8> {
@@ -119,6 +155,9 @@ pub fn packets(model: &crate::models::Model, n: &DeviceProfile, c: &DeviceProfil
         for i in (0..5).filter(|&i| i != cur).chain([cur]) {
             out.push(vec![0xf9, i as u8, i as u8, n.stages[i][1]]);
         }
+    }
+    if !n.image.is_empty() && n.image != c.image {
+        out.push(n.image.clone());
     }
     out
 }
@@ -239,6 +278,27 @@ mod tests {
         for u in (0..=0xffu8).filter(|&u| recordable(u)) {
             assert!(VK_USAGE.iter().any(|v| v.1 == u as u32), "usage {u:#x} is one the recorder gives");
         }
+    }
+
+    /// The lighting row as FUN_0042c060 sends it: mode - 1, the sliders' levels, the colour button.
+    #[test]
+    fn lighting_is_the_rows_packet() {
+        let model = crate::models::by_key("m821-air").unwrap();
+        let ml = model.mouse_lights().0.expect("listed");
+        assert_eq!((ml.light.len(), ml.speed.len()), (6, 3));
+        let mut p = crate::model::Profile::default();
+        p.lights_known = true;
+        p.light_mode = ml.modes.iter().position(|m| m.name == "Steady").unwrap();
+        p.lights = vec![crate::model::LightMode { color: 0x102030, brightness: 5, speed: 1 }; ml.modes.len()];
+        let mut img = Vec::new();
+        lights_from_profile(model, &p, &mut img);
+        assert_eq!(img, [0xfc, 4, 5, 1, COLOURFUL, 0, 0x10, 0x20, 0x30]);
+        p.light_mode = ml.modes.iter().position(|m| m.name == "Breathing").unwrap();
+        p.lights[p.light_mode].color = 0x0000f0;
+        lights_from_profile(model, &p, &mut img);
+        assert_eq!(img, [0xfc, 5, 5, 1, 1, 0, 0xc9, 0x51, 0]);
+        let wired = &packet(false, &img)[..4];
+        assert_eq!(wired, [0, 0x08, 0xfc, 5]);
     }
 
     /// A window macro becomes the block FUN_00426cb0 sends, in its six packets.
