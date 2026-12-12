@@ -317,8 +317,32 @@ M901P-KS (5710f22a) joined BUILDS 2026-11-06 (8 functions hash-identical to 6707
   effect index of the custom combo (CComboBtn at dialog +0x8c, +0x118 = selection) is not
   tied to its labels (text tc_led_mode1..5 = Steady, Respiration, Neon, Streaming, OFF, added
   through FUN_00438bf0 / FUN_00434e00 whose stack arguments the decompile drops); FUN_00412670
-  maps effect 0 / 1 / 2 / 3 to LedOpt4 / 1 / 2 / 3. Next: emulate the page init or read the
-  combo items under a debugger-free run of FUN_00410fa0.
+  maps effect 0 / 1 / 2 / 3 to LedOpt4 / 1 / 2 / 3.
+  Resolved (disassembly, FUN_00410fa0 at 0x411c60.. / 0x404f82..): items are {value, text}:
+  main (list +0x1f0) Steady 1, Respiration 2, Streaming 3, OFF 0; logo (+0x15f8) Steady 1,
+  Respiration 2, Neon 3, OFF 0; DPI (+0xd238) Steady 1, Respiration 2, OFF 0. WriteEEPROM takes
+  the length in ECX (main 7, logo 8, 0x58 / 0x5c 2, DPI 6). Sliders (FUN_004398e0) run
+  1..steps: main speed / brightness 10, logo brightness 10 and speed 5, DPI brightness 10 and
+  speed 5; no value tables, the step is the field. Visibility: main LedOpt defaults Steady
+  brightness + colour, Respiration all, Streaming speed + brightness; logo Steady brightness +
+  colour, Respiration speed + colour, Neon none; DPI (FUN_00405540) Steady brightness,
+  Respiration speed. Same addresses, lengths and tables in all seven Lowerdev builds (28bab71d
+  passes the length on the stack). Integrated: compx.rs OLD_MAIN / OLD_LOGO / OLD_DPI,
+  `old_lights_from_profile` (write-only, as the driver).
+- DEV_n builds' lighting (43d56b1f, bede2dce, 6124669c: same tables, addresses and lengths, EDX
+  = length): main 0xa0 7 bytes with seven effects (list at 0x4187cd: values 1..6, OFF 0, names
+  tc_led_mode1..7 = Steady, Breathing, Streaming, Neon, Single color flow, Colorful breathing,
+  OFF; [DEV_n] LedMask bit i hides item i) = hw 2 1 0 3 5 7, OFF = hw 4 over the 7 bytes read
+  back; speed / brightness DAT_005dd59b / DAT_005dd5a7 (2d 32 4b 64 7d 96 af c8 e1 ff), Streaming
+  DAT_005dd58f (0a..01) / DAT_005dd583 (48 5c .. fc). Logo 0x54 one 10-byte write (speed at
+  0x5c in it), off 0x58 `00 55`. DPI 0x4c 6 bytes, brightness DAT_005dd577 (10 1e 3c .. ff),
+  speed 1..5. Sliders (FUN_00449cc0): 10 / 10 / 10 / 5, DPI 10 / 5. [DEV_n] ShowMainEffect
+  (+0x61c, default 1), ShowDpiLED (+0x618, 1), ShowLogoEffect (+0x620, 0; set by none);
+  DpiLEDMode / LEDParam = profile defaults only. Main shown: M693, M806, M914; DPI: those and
+  M917, M994, M995. 2bb2937b (M656, FUN_00407230) writes 0x35, 7 bytes `MODE R G B SPEED
+  LIGHT chk` (mode = radio 0..4: Neon, Steady, Colorful, Respiration, OFF; sliders 0..4), shown
+  only with [DEV_n] ShowLED (DEV +0x600, default 0): the M656 package sets ShowLED=0, so the
+  driver offers no lighting for it and neither does this app.
 - DEV_n builds 43d56b1f (decompiled) bede2dce (all protocol functions match) 2bb2937b (read side
   matches): same packets (SendCommand FUN_00451420, GetData FUN_00450130 = input report 9). One
   dongle id 25a7:fa7b/fa7c serves M994/M995/M917/M693/M806: CheckPsd FUN_0044ff10 = command 1
@@ -842,6 +866,12 @@ the Borland register arguments: read call sites with gs/Disasm.java / Callers.ja
 - Apply: 6x b2, 31, keys, b2 of the current stage. Keys: M690/M691 13 records (UI shows 8 / 9), M688 10.
   Native functions kept as [0, n]: 2 DPI+, 3 DPI-, 4 fire, 5 ALT, 6 CTRL, 7 SHIFT, 8 HOME (not remappable
   to other keys: the record format of keyboard keys is not decoded).
+- Lighting (FUN_00408358, from Apply 0x4087d4): `31 RATE LIGHT SPEED`, LIGHT = DAT_0062b61e[level]
+  (00 01 02 04) | 8 when "Motion Wakeup" (radio 0x62b5bc, profile +0x8b6; not lighting), SPEED =
+  DAT_0062b622[speed] (00 10 20 40). Radios Standard Mode / Breath Mode (+0x8b8), sliders Light
+  (+0x8ba) / Breath Speed (+0x8b9), both 0..3 (0x40b22d / 0x40b32c). Breath Mode with speed > 0
+  sends level 3 + its speed, else the level + speed 0. Same tables in the M688 exe; the M691's
+  skin has no Light / Breath controls.
 
 ## libdc mice (Qt + CEF qcef.exe, HTML UI view/, libdc.dll Delphi; M805 "FRC-ZYB", M906 "FRC-ZMA"; 04d9:b0d2)
 Decompile ghidra/out/libdc.c. Exports dcWrite / dcWriteProp / dcReadProp -> FUN_00500c0c / 00500df8 /
@@ -852,8 +882,9 @@ GetFeature of the size for LEN+8, data at 8. The UI (view/js) writes properties 
 `index` (4 mode, 40 rate 8/4/2/1, 49 DPI count, 50 current DPI, 52+i stage [en, x lo, x hi, y lo, y hi]
 value ceil(cpi/50), 62+n button [4 function bytes, play type, count, delay lo, hi]); function codes =
 driver.xml `code` (01 xx mouse, 02 mods usage key, 03 00 lo hi consumer, 04 macro). Values are hex
-strings without 0x (getInt16). M906 DPI 250..4000, M805 100..14400 (js.js). Lighting (pLights, 10 bytes)
-not done. Device check in the UI: Version prefix FRC-ZMA-V1.0.1 / FRC-ZYB-V1.7.0.00.
+strings without 0x (getInt16). M906 DPI 250..4000, M805 100..14400 (js.js). Lighting (context.js
+setLight): property 42 (pLights1, current mode) `R G B MODE 0 INTENSITY SPEED 0 0 0`, MODE 1 constant /
+2 breathing / 3 colour shift / 0 off, INTENSITY 1..3, SPEED 5 / 3 / 1 = slow / medium / fast (index.html). Device check in the UI: Version prefix FRC-ZMA-V1.0.1 / FRC-ZYB-V1.7.0.00.
 
 ## CDrv8832 (OemDrv ac3d8a3f, M712 258a:1007, Cfg [OPT] MsFw=10) -> Proto::Sino8832
 Decompile ghidra/out/sino-ms-ac3d8a3f.c. Apply by MsFw (FUN_0040d710): 3 FUN_0040e290, 5/7 FUN_0040ea70,

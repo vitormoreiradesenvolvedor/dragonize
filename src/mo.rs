@@ -9,6 +9,12 @@
 //!   51 o d0..d3     key record bytes at o (4 at a time, from byte 8 through table 0x62ab09)
 //!   52 80 0 0 0 0   end of a key record (FUN_00408398)
 //! Apply (FUN_00408744): the 6 stages, 31, the 13 keys, then b2 of the current stage again.
+//! Lighting (31 bytes 2-3, FUN_00408358 called from FUN_00408744): LIGHT = level code
+//! (DAT_0062b61e: 00 01 02 04) | 8 for "Motion Wakeup" (not lighting, left off = Key Wakeup),
+//! SPEED = speed code (DAT_0062b622: 00 10 20 40). "Standard Mode" sends the Light slider's
+//! level (0..3) and speed 0; "Breath Mode" with a Breath Speed (1..3) sends level 3 and its
+//! speed (profile +0x8b8 mode, +0x8b9 speed, +0x8ba level). The M691's skin has none of these
+//! controls.
 
 use crate::device::{Device, DeviceConfig, DeviceProfile, MACRO_SLOT, MACRO_SLOTS};
 use crate::model::Func;
@@ -21,6 +27,36 @@ const COLOURS: [[u8; 3]; STAGES] = [[9, 0, 0], [9, 4, 0], [9, 9, 0], [0, 9, 0], 
 const LEVEL: [u8; STAGES] = [5, 4, 0, 1, 2, 3];
 /// Lighting of the default profile: breathing, speed 2 (31 bytes 2-3).
 const LIGHT: [u8; 2] = [0x04, 0x20];
+const LEVEL_CODE: [u8; 4] = [0x00, 0x01, 0x02, 0x04];
+const SPEED_CODE: [u8; 4] = [0x00, 0x10, 0x20, 0x40];
+
+/// The skin's choices (skin_dpi_control.ini: Standard Mode + Light, Breath Mode + Breath Speed).
+pub static LIGHTS: crate::models::MouseLight = crate::models::MouseLight {
+    modes: &[
+        crate::compx::led_mode(1, "Standard", false, false, true),
+        crate::compx::led_mode(2, "Breathing", false, true, false),
+    ],
+    light: &[0, 1, 2, 3],
+    speed: &[1, 2, 3],
+};
+
+/// The entries whose driver shows the lighting controls.
+pub const LIGHT_KEYS: &[&str] = &["m688", "m690"];
+
+/// 31 bytes 2-3 for the profile's lighting, kept in the profile image (write-only: empty until
+/// the lighting is set).
+pub fn lights_from_profile(model: &crate::models::Model, p: &crate::model::Profile, img: &mut Vec<u8>) {
+    if !LIGHT_KEYS.contains(&model.key) || !p.lights_known {
+        return;
+    }
+    let (Some(m), Some(l)) = (LIGHTS.modes.get(p.light_mode), p.lights.get(p.light_mode)) else { return };
+    let pick = |t: &[u8], i: u8| t.get(i as usize).or(t.last()).copied().unwrap_or(0);
+    *img = if m.hw == 2 {
+        vec![LEVEL_CODE[3], SPEED_CODE[pick(LIGHTS.speed, l.speed) as usize]]
+    } else {
+        vec![LEVEL_CODE[pick(LIGHTS.light, l.brightness) as usize], 0]
+    };
+}
 
 /// Function codes after table 0x62ab09 (mouse buttons, then the app's media order).
 const MOUSE: [(Func, u8); 5] = [(Func::Click, 0xb5), (Func::Menu, 0xb6), (Func::Middle, 0xb7), (Func::Back, 0xb8), (Func::Forward, 0xb9)];
@@ -108,9 +144,10 @@ pub fn packets(model: &crate::models::Model, n: &DeviceProfile, c: &DeviceProfil
             out.push([0xb2, i as u8, r, g, b, code]);
         }
     }
-    if n.polling_ms != c.polling_ms {
+    if n.polling_ms != c.polling_ms || n.image != c.image {
         let rate = match n.polling_ms { 8 => 1, 4 => 2, 2 => 4, _ => 8 };
-        out.push([0x31, rate, LIGHT[0], LIGHT[1], 0, 0]);
+        let light = if n.image.len() == 2 { [n.image[0], n.image[1]] } else { LIGHT };
+        out.push([0x31, rate, light[0], light[1], 0, 0]);
     }
     for (i, (a, b)) in n.buttons.iter().zip(&c.buttons).enumerate() {
         if a != b {
@@ -234,6 +271,29 @@ mod tests {
         let out = packets(m, &q, &p);
         assert!(!out.is_empty(), "a changed button sent nothing");
         assert_eq!(out, key_packets(m.slot(0).off as u8, [2, 0, 0, 0]));
+    }
+
+    /// Standard sends the level code and speed 0, Breathing level 3 and the speed code.
+    #[test]
+    fn lighting_rides_on_the_rate_command() {
+        let m = crate::models::by_key("m690").unwrap();
+        let p = prof(m.defaults.iter().map(|&c| c.to_le_bytes()).collect());
+        let mut pr = crate::model::Profile::default();
+        pr.lights_known = true;
+        pr.light_mode = 1;
+        pr.lights[1] = crate::model::LightMode { color: 0, brightness: 0, speed: 0 };
+        let mut q = p.clone();
+        lights_from_profile(m, &pr, &mut q.image);
+        assert_eq!(q.image, [0x04, 0x10]);
+        assert_eq!(packets(m, &q, &p), vec![[0x31, 8, 0x04, 0x10, 0, 0]], "1 ms = 1000 Hz");
+        pr.light_mode = 0;
+        pr.lights[0].brightness = 2;
+        lights_from_profile(m, &pr, &mut q.image);
+        assert_eq!(q.image, [0x02, 0]);
+        assert!(packets(m, &q, &q).is_empty());
+        let mut none = Vec::new();
+        lights_from_profile(crate::models::by_key("m691").unwrap(), &pr, &mut none);
+        assert!(none.is_empty(), "no lighting controls on the M691");
     }
 
     #[test]
