@@ -433,6 +433,9 @@ impl Model {
         if self.proto == Proto::Xyui {
             return (crate::xy::light(self.key), None);
         }
+        if self.proto == Proto::Libdc {
+            return (Some(&crate::dc::LIGHT), None);
+        }
         (None, None)
     }
 

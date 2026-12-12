@@ -1574,6 +1574,9 @@ pub fn profile_to_device(p: &Profile, current: &DeviceProfile) -> DeviceProfile 
     if model.is_xy() {
         crate::xy::lights_from_profile(model, p, &mut d.image);
     }
+    if model.is_dc() {
+        crate::dc::lights_from_profile(p, &mut d.image);
+    }
     d
 }
 

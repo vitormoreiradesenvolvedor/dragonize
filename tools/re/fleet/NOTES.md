@@ -874,8 +874,9 @@ GetFeature of the size for LEN+8, data at 8. The UI (view/js) writes properties 
 `index` (4 mode, 40 rate 8/4/2/1, 49 DPI count, 50 current DPI, 52+i stage [en, x lo, x hi, y lo, y hi]
 value ceil(cpi/50), 62+n button [4 function bytes, play type, count, delay lo, hi]); function codes =
 driver.xml `code` (01 xx mouse, 02 mods usage key, 03 00 lo hi consumer, 04 macro). Values are hex
-strings without 0x (getInt16). M906 DPI 250..4000, M805 100..14400 (js.js). Lighting (pLights, 10 bytes)
-not done. Device check in the UI: Version prefix FRC-ZMA-V1.0.1 / FRC-ZYB-V1.7.0.00.
+strings without 0x (getInt16). M906 DPI 250..4000, M805 100..14400 (js.js). Lighting (context.js
+setLight): property 42 (pLights1, current mode) `R G B MODE 0 INTENSITY SPEED 0 0 0`, MODE 1 constant /
+2 breathing / 3 colour shift / 0 off, INTENSITY 1..3, SPEED 5 / 3 / 1 = slow / medium / fast (index.html). Device check in the UI: Version prefix FRC-ZMA-V1.0.1 / FRC-ZYB-V1.7.0.00.
 
 ## CDrv8832 (OemDrv ac3d8a3f, M712 258a:1007, Cfg [OPT] MsFw=10) -> Proto::Sino8832
 Decompile ghidra/out/sino-ms-ac3d8a3f.c. Apply by MsFw (FUN_0040d710): 3 FUN_0040e290, 5/7 FUN_0040ea70,
