@@ -46,6 +46,11 @@ run the scripts from this directory with `python -I`, and pass the driver's path
   random macro objects, with the driver's VK -> HID table, held by
   `sino::the_records_are_the_drivers_own`.
 
+- `xy_macro_fixture.py DIR DeviceDriver.exe src/xy_driver_macros.in` runs the xyui mouse
+  driver's event codecs over their whole range: FUN_00421200 (release bit + delay byte) over
+  -20..=33000 ms and FUN_0044fba0 (virtual key -> HID usage) over 0..0x300, held by
+  `xy::delays_are_the_drivers_own`.
+
 ## What it found
 
 - A mouse button put on a key of a CDevG5KB keyboard went out in the registry's own shape,
@@ -68,3 +73,6 @@ run the scripts from this directory with `python -I`, and pass the driver's path
   while held, 255 until any key), in the bytes MacroKeyToBuffer makes, now held to it.
 - Sinowealth mice (OemDrv CDev8948) can be given macros: a buffer each, numbered by first
   appearance over the modes' keys, sent before the matrices; the key holds `70 id mode loops`.
+- xyui mice can be given macros: one 0x8a-byte block a key, sent as f0..f5; the delay byte
+  steps 10 ms to 310, 50 ms to 1550, 100 ms to 3100 with the same unit bits as the 50 ms
+  steps (the driver cannot tell those apart), 1 s to 31 s.

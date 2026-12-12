@@ -1171,3 +1171,25 @@ settings, 07 / 09 key table, 0a / 0b key table of keyboards per profile (offset 
 - No command reads the image back.
 
 Not emulated (the image is built from the JSON objects); du.rs follows the disassembly.
+
+## xyui mouse macros (DeviceDriver.exe, M821-AIR package; 2026-12-11)
+
+- The driver keeps keys and macros in SQLite (t_mousekey_macro_data, t_macro_data, t_macrorecord).
+  On apply (FUN_00426fa0 / the loop at 0x427xxx) a key with macro_type 3 (macro) or 7 (built-in
+  shortcut) is sent with FUN_00426cb0 and no f6.
+- FUN_00426cb0(key_code, type, id): a 0x200 buffer, of which 6 x 0x17 bytes go as commands
+  f0..f5 (20 ms apart): [0] profile (list 0x4a0) | loop_type, [1] key_code, [2] play_times,
+  [3] events (FUN_00427220 for a macro), then [usage, FUN_00421200(up, delay)] per record of
+  type 2 (down) or 3 (up); other record types are skipped.
+- t_macro_data (FUN_00408dd0, set at 0x4202xx): play_times 1-99 (edit 0x3f0); loop_type 0
+  (radio 0x400, string 342 "Loop playback is normal"), 0x10 (0x404, 343 "Cycle until the button
+  is released"), 0x20 (0x408, 344 "Loop until any key is pressed"); delay_type 1 / 2 / 3 with
+  delay_time for the editor.
+- FUN_00421200(up, ms): ms clamped to 31000; 0-10 -> 1, then count | unit << 5 with 10 ms
+  (to 310), 50 ms (to 1550), 100 ms (to 3100, unit bits as for 50 ms), 1000 ms (to 31000,
+  unit 3); bit 7 = up; a result under 2 is sent as 1.
+- Built-in shortcuts (type 7, FUN_00427390): four events each, e.g. 1 = Ctrl+A (e0, 04), 7 =
+  Win+E (e3, 08), all at 10 ms.
+
+xy.rs builds the block for a window macro; the codecs are held to the driver under emulation
+(tools/re/emu/xy_macro_fixture.py).

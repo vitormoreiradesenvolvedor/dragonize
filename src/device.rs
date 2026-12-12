@@ -1356,6 +1356,15 @@ pub fn apply_to_profile(dp: &DeviceProfile, p: &mut Profile) {
 pub fn profile_to_device_with(p: &Profile, current: &DeviceProfile, macros: &[Macro]) -> DeviceProfile {
     let mut d = profile_to_device(p, current);
     let model = models::current();
+    if model.is_xy() {
+        for (i, f) in p.buttons.iter().enumerate().take(d.buttons.len()) {
+            if let Func::Macro(name) = f {
+                if let Some((b, _)) = macros.iter().find(|m| &m.name == name).and_then(|m| crate::xy::macro_block(model, i, m)) {
+                    d.buttons[i] = b;
+                }
+            }
+        }
+    }
     if model.is_compx() || model.is_du() || model.proto == models::Proto::Sino {
         for (i, f) in p.buttons.iter().enumerate().take(d.buttons.len()) {
             if let Func::Macro(name) = f {
@@ -1421,6 +1430,15 @@ pub fn macro_blocks(profiles: &[Profile], macros: &[Macro]) -> Vec<(u16, Vec<u8>
             }
         }
         return v;
+    }
+    if model.is_xy() {
+        // one block a macro key, sent for the UI's current profile (xy::write_config)
+        return profiles.first().map_or(Vec::new(), |p| {
+            p.buttons.iter().enumerate().filter_map(|(i, f)| match f {
+                Func::Macro(name) => macros.iter().find(|m| &m.name == name).and_then(|m| crate::xy::macro_block(model, i, m)).map(|b| b.1),
+                _ => None,
+            }).collect()
+        });
     }
     if model.is_du() {
         // the mouse holds the active profile's keys (du::read_config)
