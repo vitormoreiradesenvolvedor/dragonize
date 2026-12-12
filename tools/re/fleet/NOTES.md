@@ -1222,9 +1222,19 @@ again", is macro_type 3, which GetMouseData writes as mode 1 count 1).
 - dongle: Start24GRFFastData first (`44`, `57`, then polls), TAG 2 `52 02 02 52` instead of
   `57`, 50 ms apart. Not done: the app writes macros over the cable only.
 
-### PixArt mice (PXICtrl3169.dll, M709-1)
-FUN_1001ae70 rebuilds a 0x1000-byte settings struct from the JSON ("Macros", "Profiles",
-"System") and FUN_10016370 writes the macros into it: up to 10, at struct 0x400 + 0x100 i
-(6 of 0xe events, 2 of 0x1e) and 0x200-byte ones after; names (8 bytes) at +0xf8. The struct
-is then turned into the EEPROM's register pairs by FUN_10015de0, which pxi.rs does not model:
-the struct-to-EEPROM mapping has to be read before a macro can be written.
+### PixArt mice: written (src/pxi.rs, 2026-12-12)
+FUN_10016370 lays the driver's macro list into its settings struct: macro j's pairs at 0x408 +
+0x100 j (j < 8) / 0xc08 + 0x200 (j - 8), name (8 bytes, 0xff-padded) 0xf0 / 0x1f0 further. Pairs:
+play count (big-endian, 0 = 1), then per event `release << 7 | delay / 10, code` (keys: HID usage;
+modifiers 0xe0 + bit; mouse 0xf0 + bit; f5 / f6 move, f7 wheel with value pairs), delay from
+1270 ms on as 0x7f and a big-endian pair of delay / 10. FUN_1001ae70 compiles all ten into the
+EEPROM (after filling 0x900..0x1b00 with 0xff): macro j at 0x900 + 0x100 j (14 events), 0xf00 +
+0x200 (j - 6) (30), 0x1300 + 0x400 (j - 8) (62); header `7f 02 70 00 73 60 71 S 72 T 29 hi 70
+n|80 73 n>>7|60` (S, T from 0x9f0 + 0x100 j whatever the slot, n = count - 1), 16 bytes an event
+`6d d 6e d>>8 6a 48 6a 40 50 R ...regs 50 R|1` (d = delay + 10 ms; keys in six rollover slots,
+register 0x0d - slot; modifiers register 0x52 = mask; mouse 0x4f and register 0x50's high bits
+= the bit-reversed button state), trailer `50 R 6a 40 ff ff ff 00` + name. R = register 0x50
+state, a global (DAT_100cc0cc, 0 in a fresh process) carried from macro to macro. A button plays
+macro j with code 0 and mask j = 1 << button (FUN_1001d230 type 6, value 0x47 + j). One play
+mode: N times. tools/re/emu/pxi_macro_fixture.py runs the compiler on 120 random structs.
+
