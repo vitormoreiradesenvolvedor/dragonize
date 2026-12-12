@@ -220,6 +220,12 @@ impl Kbd {
         }
     }
 
+    /// Macros reach the keyboard by a write of its own (VIA, xyui): the G5 blocks hold theirs
+    /// in `g5_write`, every other family is refused one in `code`.
+    fn takes_macros(&self) -> bool {
+        self.via.is_some() || self.xy && !self.st
+    }
+
     /// Key combinations can be assigned.
     pub fn combos(&self) -> bool {
         !self.xy && self.hs.is_none()
@@ -1833,7 +1839,7 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
     if d.found.dongle().is_some() || d.found.g5().is_some() {
         return g5_write(d, kb, new, current);
     }
-    if new.matrix.iter().any(|&c| macro_index(c).is_some()) {
+    if !kb.takes_macros() && new.matrix.iter().any(|&c| macro_index(c).is_some()) {
         return Err(std::io::Error::other("nothing was written: this keyboard does not take macros from this app"));
     }
     if let Some(v) = &kb.via {
@@ -2460,6 +2466,7 @@ mod tests {
             }
             if k.via.is_some() || k.xy && !k.st {
                 assert_eq!(k.func(k.code(&KFunc::Macro(3))), KFunc::Macro(3), "{}", m.name);
+                assert!(k.takes_macros(), "{}: the write would refuse what the menu offers", m.name);
             }
         }
         let mut pr = KbProfile::blank(kb);
