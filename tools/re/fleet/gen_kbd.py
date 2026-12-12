@@ -109,6 +109,11 @@ class Pe:
                 return self.va(m.start())
 
 
+# builds whose StMacro_To_HdMacro records a right-hand modifier as the left one (emulated against
+# the K652RGB-PRO build by tools/re/emu/kd_macro_fixture.py: only these differ)
+LEFT_MODS = {'1c1026da'}
+
+
 def build_params(exe):
     """general block length and default ProAddr / KeyAddr / RgbTabAddr of one driver build"""
     b = exe.read_bytes()
@@ -247,6 +252,7 @@ def entry(opt, keysec, photo, app, exe, build, params, family):
     title = re.sub(r'^Redragon\s+|\s+(Mechanical\s+)?(Gaming\s+)?Keyboard$', '', title, flags=re.I).strip()
     return dict(name=title, psd=psd if len(psd) == 6 else None, family=family, build=build, vid=vid, pid=pid, glen=glen, pro=addr['ProAddr'],
                 key=addr['KeyAddr'], rgb=addr.get('RgbTabAddr', 0xb8), rgb_read=rgb_read,
+                mbuf=int(opt.get('MacroBufferNum', '32'), 0) if glen == 0x88 else 0, mbuf_left=build in LEFT_MODS,
                 led_off=int(opt.get('LedModeSelectOffset', '4'), 0), keys=keys, leds=leds, light=light,
                 speed=speed, rgbi=rgbi[:3], random=int(opt.get('RandomVal', '7'), 0),
                 photo=str(photo) if photo.exists() else None, exe=str(exe)), None

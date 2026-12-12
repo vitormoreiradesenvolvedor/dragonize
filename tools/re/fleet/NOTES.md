@@ -511,7 +511,26 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   red), Lighting tab (modes, 7-colour palette per mode + colourful, brightness, speed), Info. Profile in
   models/<key>/Keyboard.ini (blocks + palettes). Apply merges only the edited fields into what the
   keyboard holds, writes matrix / colour table / general block, reads back and compares. Not written:
-  per-key LED matrix (09) and macros (05 dc..). Unverified on hardware.
+  per-key LED matrix (09). Unverified on hardware.
+- Macros (2026-12-12, K652RGB-PRO KeyboardDrv build, kbd.rs `kd_record`, `kd_macros`): Apply
+  (FUN_0040d3b0) -> FillMatrix (FUN_0040ce80) walks the keys in layout order; each macro a key
+  plays gets the next buffer id from 1 (FUN_00442620, up to Cfg [OPT] MacroBufferNum: 32 when
+  absent, 12 in 16 models) and its record, StMacro_To_HdMacro (FUN_0040c9d0), at 0x80 * (id-1).
+  The key holds `10 00 MODE ID-1` (FUN_0040c2a0: macro type 0 / 1 / 2 -> MODE 1 N times, 2 while
+  held, 4 until another key: the UI's three radio buttons in text.xml order, and the G5 modes). SetMacroData (FUN_00445bd0) sends the records eight to a 0x400 block,
+  `06 05 ADDR 00 40 00 00 00` + data, ADDR dc / e0 / e4 / e8, 50 ms apart, before the key matrix.
+  Ids restart at every Apply, so they follow the key order (`order_macros`). Record: play count
+  u16 BE (0 sent as 00 01), then per event (u16 vk, u16 state, u32 delay ms; state 0 = released =
+  0x80) `flag | max(delay, 3), usage` under 0x80 ms, else `flag | max(delay % 100, 3), usage,
+  00 03, delay / 100 BE`; stops before an event that would reach the last 2 (6 for a long one)
+  bytes; a vk not in its table (DAT_005ace08: usages 04..31, 33..65, 85, 87, 89; modifiers
+  e0..e7; f0..f2 for the mouse buttons) is skipped, its flag byte left behind. Emulated
+  (tools/re/emu/kd_macro_fixture.py, 300 random macros -> src/kd_driver_macros.in) and the same
+  run on all 39 distinct builds of the 0x88 block in the cache: 38 give the same bytes, K598P's
+  OemDrv (1c1026da, not in the registry) records right-hand modifiers as left (`Kbd::mbuf_left`).
+  The CDev916KB OemDrv class (0xfe block, K686AK build 90bd18e7) never calls its serializer
+  (FUN_004878b0) from FillMatrix: no buffer, no record, so those keep `mbuf` 0 and refuse macros.
+  The driver never reads the records back. Unverified on hardware.
 
 ## xyui family (DeviceDriver.exe + XYUI.dll; 5 mice, ~31 keyboards, many combos)
 - config.xml: product list (name, layout_file, type 601.. wired / 701.. 2.4G, vid 1A2C, pid);

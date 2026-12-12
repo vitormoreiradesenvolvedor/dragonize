@@ -161,6 +161,12 @@ pub struct Kbd {
     pub mk: bool,
     /// magnetic keyboard of the MFC "Redragon Driver.exe" (K729RGB-M; `mg_read`, `mg_write`): lighting only
     pub mg: bool,
+    /// macro records the driver writes (Cfg [OPT] MacroBufferNum) on the KeyboardDrv builds and
+    /// the OemDrv ones of their 0x88-byte general block (`kd_macro_record`); 0 = none, as the
+    /// CDev916KB class of OemDrv writes none
+    pub mbuf: u8,
+    /// the build records a right-hand modifier as the left one (K598P's OemDrv 1c1026da)
+    pub mbuf_left: bool,
     /// password the keyboard answers to 05 81 (Cfg.ini PSD)
     pub psd: [u8; 6],
     pub keys: &'static [Key],
@@ -220,10 +226,10 @@ impl Kbd {
         }
     }
 
-    /// Macros reach the keyboard by a write of its own (VIA, xyui, HidServ): the G5 blocks hold theirs
+    /// Macros reach the keyboard by a write of its own (VIA, xyui, HidServ, KeyboardDrv): the G5 blocks hold theirs
     /// in `g5_write`, every other family is refused one in `code`.
     fn takes_macros(&self) -> bool {
-        self.via.is_some() || self.xy && !self.st || self.hs.is_some()
+        self.via.is_some() || self.xy && !self.st || self.hs.is_some() || self.mbuf > 0
     }
 
     /// Key combinations can be assigned.
@@ -2146,8 +2152,12 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
         }
         return Ok(());
     }
-    if new.matrix != current.matrix {
-        let m: Vec<u8> = new.matrix.iter().flat_map(|c| c.to_le_bytes()).collect();
+    let (blocks, matrix) = kd_macros(kb, new)?;
+    for (addr, b) in &blocks {
+        write(d, 0x05, *addr, 0x40, b)?;
+    }
+    if new.matrix != current.matrix || !blocks.is_empty() {
+        let m: Vec<u8> = matrix.iter().flat_map(|c| c.to_le_bytes()).collect();
         write(d, 0x04, kb.key, 0x40, &m)?;
     }
     let custom = new.p(kb.led_off as usize) != 0;
@@ -2158,6 +2168,127 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
         write(d, 0x03, kb.pro, 0, &new.general)?;
     }
     Ok(())
+}
+
+// ------------------------------------------------------------------ KeyboardDrv macros
+//
+// The KeyboardDrv builds (and the OemDrv ones of the same 0x88-byte general block) on Apply
+// (FUN_0040d3b0, FillMatrix FUN_0040ce80, K652RGB-PRO build): walking the keys in the layout's
+// order, each macro a key plays gets the next buffer id from 1 (up to Cfg [OPT] MacroBufferNum,
+// 32 when absent) and its record, StMacro_To_HdMacro (FUN_0040c9d0), in the next 0x80 bytes;
+// the key holds `10 00 MODE ID-1` (keyinfo_to_hardware_code: macro type 0 / 1 / 2 -> MODE 1 N
+// times, 2 while held, 4 until another key, the G5 keyboards' modes). The records go out eight to a 0x400-byte block, `06 05 ADDR 00 40 ..` with ADDR
+// dc, e0, e4, e8, before the key matrix. A record: the play count, big-endian (0 sent as 1),
+// then two bytes an event, `0x80 when released | delay, usage` for a delay under 0x80 ms (under 4
+// sent as 3), else `.. | delay % 100 (at least 3), usage, 00 03, delay / 100 big-endian`; no
+// event goes past the record's last two bytes (six for a long one). The CDev916KB class of
+// OemDrv assigns no buffer and writes no record (K686-RGB-PRO build 90bd18e7).
+
+const KD_RECORD: usize = 0x80;
+const KD_ADDR: [u8; 4] = [0xdc, 0xe0, 0xe4, 0xe8];
+const KD_BUTTONS: [(&str, u8); 3] = [("Mouse Left", 0xf0), ("Mouse Right", 0xf1), ("Mouse Middle", 0xf2)];
+
+/// StMacro_To_HdMacro: the record of a play count and events (usage, or f0..f2 for the mouse
+/// buttons, 0 for a key the driver does not know; pressed; delay ms), and whether every event
+/// went in.
+pub fn kd_record(count: u16, events: &[(u8, bool, u32)], left: bool) -> ([u8; KD_RECORD], bool) {
+    let mut r = [0u8; KD_RECORD];
+    r[..2].copy_from_slice(&if count == 0 { [0, 1] } else { count.to_be_bytes() });
+    let mut at = 2;
+    for &(usage, pressed, delay) in events {
+        if KD_RECORD - if delay > 0x7f { 6 } else { 2 } <= at {
+            return (r, false);
+        }
+        r[at] = if pressed { 0 } else { 0x80 };
+        let u = match usage {
+            0xe4..=0xe7 if left => usage - 4,
+            // the driver skips it, its flag left where the next event goes
+            0 => continue,
+            u => u,
+        };
+        if delay < 0x80 {
+            r[at] |= delay.max(3) as u8;
+            r[at + 1] = u;
+            at += 2;
+        } else {
+            let h = (delay / 100) as u16;
+            r[at] |= ((delay % 100) as u8).max(3);
+            r[at + 1..at + 6].copy_from_slice(&[u, 0, 3, (h >> 8) as u8, h as u8]);
+            at += 6;
+        }
+    }
+    (r, true)
+}
+
+/// The usages the driver's table gives a key (VK_USAGE of the fixture) and the modifiers.
+fn kd_recordable(u: u8) -> bool {
+    matches!(u, 0x04..=0x31 | 0x33..=0x65 | 0x85 | 0x87 | 0x89 | 0xe0..=0xe7)
+}
+
+/// The window's macro as its record and the key's mode, or nothing when a step has no event in
+/// the record or the record cannot hold them all. A delay belongs to the event before it.
+pub fn kd_macro(m: &crate::model::Macro, left: bool) -> Option<([u8; KD_RECORD], u8)> {
+    use crate::model::{Action, PlayMode};
+    let mut ev: Vec<(u8, bool, u32)> = Vec::new();
+    for s in &m.steps {
+        let pressed = match s.action {
+            Action::Delay => {
+                if let Some(e) = ev.last_mut() {
+                    e.2 = e.2.saturating_add(s.ms);
+                }
+                continue;
+            }
+            Action::Down => true,
+            Action::Up => false,
+        };
+        let u = match KD_BUTTONS.iter().find(|b| b.0 == s.key) {
+            Some(&(_, u)) => u,
+            None => crate::device::key_usage(&s.key).filter(|&u| kd_recordable(u))?,
+        };
+        ev.push((u, pressed, 0));
+    }
+    let (count, mode) = match m.mode {
+        PlayMode::Loop => (m.loops.clamp(1, 0xffff) as u16, 1),
+        PlayMode::WhileHeld => (1, 2),
+        PlayMode::Toggle => (1, 4),
+    };
+    let (r, all) = kd_record(count, &ev, left);
+    all.then_some((r, mode))
+}
+
+/// The macro blocks to write and the key matrix that plays them, for the keys bound to a
+/// macro (`order_macros` numbered them as FillMatrix does). Nothing to write without one.
+pub fn kd_macros(kb: &Kbd, c: &KbConfig) -> std::io::Result<(Vec<(u8, Vec<u8>)>, Vec<u32>)> {
+    let mut matrix = c.matrix.clone();
+    if !c.matrix.iter().any(|&v| macro_index(v).is_some()) {
+        return Ok((Vec::new(), matrix));
+    }
+    if kb.mbuf == 0 {
+        return Err(std::io::Error::other("nothing was written: this keyboard's driver writes no macro"));
+    }
+    if c.macros.len() > kb.mbuf as usize {
+        return Err(std::io::Error::other(format!("{} macros bound, the keyboard holds {}", c.macros.len(), kb.mbuf)));
+    }
+    let mut recs = Vec::new();
+    let mut modes = Vec::new();
+    for m in &c.macros {
+        let (r, mode) = kd_macro(m, kb.mbuf_left).ok_or_else(|| {
+            std::io::Error::other(format!("macro \"{}\" does not fit the keyboard's {KD_RECORD} bytes, or holds a key it cannot play", m.name))
+        })?;
+        recs.extend_from_slice(&r);
+        modes.push(mode);
+    }
+    for v in matrix.iter_mut() {
+        if let Some(i) = macro_index(*v) {
+            *v = 0x10 | (modes[i as usize] as u32) << 16 | (i as u32) << 24;
+        }
+    }
+    let blocks = recs.chunks(8 * KD_RECORD).zip(KD_ADDR).map(|(b, a)| {
+        let mut v = b.to_vec();
+        v.resize(8 * KD_RECORD, 0);
+        (a, v)
+    });
+    Ok((blocks.collect(), matrix))
 }
 
 // ------------------------------------------------------------------ MosArt (K598-KNS / K599)
@@ -2788,7 +2919,7 @@ mod tests {
             LedOpt { hw: 2, name: "b", speed: true, light: true, color: true, random: true, rgb: false },
         ];
         let kb = Kbd { glen: 0x88, pro: 0xb6, key: 0xd4, rgb: 0xb8, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
-            light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [2, 1, 0], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false };
+            light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [2, 1, 0], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
         let t = rgb_table(&kb, &[DEFAULT_PALETTE; 2]);
         assert_eq!(t.len(), 63);
         assert!(t[..21].iter().all(|&b| b == 0));
@@ -2811,7 +2942,7 @@ mod tests {
         ];
         static KEYS: [Key; 2] = [Key { x: 0, y: 0, w: 1, h: 1, matrix: 4, default: 4 }, Key { x: 0, y: 0, w: 1, h: 1, matrix: 5, default: 5 }];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &KEYS, leds: &LEDS,
-            light: &[0, 1, 2, 3], speed: &[0, 1, 2, 3], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: true, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false };
+            light: &[0, 1, 2, 3], speed: &[0, 1, 2, 3], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: true, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
         let mut c = KbConfig::blank(&kb);
         assert_eq!(c.mode(&kb), 0);
         c.set_light(&kb, 0, Light { color: COLORS as u8, speed: 2, bright: 3 });
@@ -2835,7 +2966,7 @@ mod tests {
             LedOpt { hw: 5, name: "Breathing", speed: true, light: true, color: true, random: false, rgb: false },
         ];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
-            light: &[0, 1, 2, 3], speed: &[0, 1, 2, 3], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: true, via: None, hs: None, jl: None, du: false, st: true, mk: false, mg: false };
+            light: &[0, 1, 2, 3], speed: &[0, 1, 2, 3], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: true, via: None, hs: None, jl: None, du: false, st: true, mk: false, mg: false, mbuf: 0, mbuf_left: false };
         let mut c = KbConfig::blank(&kb);
         // FUN_00420520: mode 0 sends colour radio 1 as 7; mode 4 sends 3 as 2
         c.set_light(&kb, 0, Light { color: 0, speed: 3, bright: 2 });
@@ -2850,7 +2981,7 @@ mod tests {
     fn via_keycodes_and_colour() {
         let kb = Kbd { glen: 8 + 0x16 + 2, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &[], leds: &[],
             light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [0, 1, 2], random: 15, photo_w: 0, photo_h: 0, byk: false, xy: false,
-            via: Some(Via { cols: 16, ch: 3, bright: 1, effect: 2, speed: 3, color: 4 }), hs: None, jl: None, du: false, st: false, mk: false, mg: false };
+            via: Some(Via { cols: 16, ch: 3, bright: 1, effect: 2, speed: 3, color: 4 }), hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
         // QMK: LCTL(KC_C) = 0x0106, RSFT(KC_A) = 0x1204, KC_MUTE = 0xa8, KC_NO = 0
         assert_eq!(kb.code(&KFunc::Key { usage: 6, mods: 1 }), 0x0106);
         assert_eq!(kb.code(&KFunc::Key { usage: 4, mods: 0x20 }), 0x1204);
@@ -2877,7 +3008,7 @@ mod tests {
         let kb = Kbd { glen: 8 + 0x16 + 2 * LEDS.len() as u16, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6],
             keys: &NOKEYS, leds: &LEDS, light: &[0, 1, 2, 3, 4, 5], speed: &[5, 4, 3, 2, 1, 0], rgbi: [0, 1, 2],
             random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }),
-            jl: None, du: false, st: false, mk: false, mg: false };
+            jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
         // what the keyboard answers: mode 1, brightness 5, speed 3 (raw), which is the K552's
         let mut c = KbConfig::new(vec![0; kb.glen as usize], vec![u32::MAX; MATRIX]);
         let find = |t: &[u8], v: u8| t.iter().position(|&x| x == v).unwrap_or(0) as u8;
@@ -2901,7 +3032,7 @@ mod tests {
         static KEYS: [Key; 1] = [Key { x: 0, y: 0, w: 1, h: 1, matrix: 8, default: 0x290202 }];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &KEYS, leds: &LEDS,
             light: &[0, 1, 2, 3, 4, 5], speed: &[5, 4, 3, 2, 1, 0], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0,
-            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false };
+            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
         // entries: Esc, LShift, middle button, Play/Pause (K580's default table bytes)
         for (f, c) in [(KFunc::Key { usage: 0x29, mods: 0 }, 0x290202u32), (KFunc::Key { usage: 0xe1, mods: 0 }, 0x020102),
             (KFunc::Mouse(2), 0x040101), (KFunc::Media(0xcd), 0x00cd03)] {
@@ -2950,7 +3081,7 @@ mod tests {
         ];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
             light: &[0, 1, 2, 3, 4, 5], speed: &[5, 4, 3, 2, 1, 0], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0,
-            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false };
+            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
         // what hs_read builds: the mode's RGB at general[1..4], "colourful" at general[4]
         let read = |rgb: u32, colourful: u8| {
             let mut c = KbConfig::new(vec![0; kb.glen as usize], vec![u32::MAX; MATRIX]);
@@ -3009,7 +3140,7 @@ mod tests {
         static KEYS: [Key; 1] = [Key { x: 0, y: 0, w: 1, h: 1, matrix: 18, default: 0x140202 }];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &KEYS, leds: &LEDS,
             light: &[0, 1, 2, 3, 4, 5], speed: &[5, 4, 3, 2, 1, 0], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0,
-            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false };
+            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
         assert_eq!((kb.custom_hw(), hs_slot(18), hs_colour(8)), (Some(20), Some(8), 43));
         let current = KbConfig::new(vec![0; kb.glen as usize], vec![0x140202; MATRIX]);
         let mut want = KbConfig::blank(&kb);
@@ -3038,7 +3169,7 @@ mod tests {
         ];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
             light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0,
-            byk: false, xy: false, via: None, hs: None, jl: Some(&["7153USHEXYXCPARGB"]), du: false, st: false, mk: false, mg: false };
+            byk: false, xy: false, via: None, hs: None, jl: Some(&["7153USHEXYXCPARGB"]), du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
         assert!(kb.write_only());
         let mut c = KbConfig::blank(&kb);
         // the driver's default: Wave, brightness 3, speed 3 (sent 2, 2), red
@@ -3054,7 +3185,7 @@ mod tests {
     #[test]
     fn byk_codes_match_the_driver_encoder() {
         let kb = Kbd { glen: 0, pro: 0, key: 0, rgb: 0, led_off: 0, psd: [0; 6], keys: &[], leds: &[], light: &[], speed: &[],
-            rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: true, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false };
+            rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: true, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
         // FUN_00402b30: mouse 0x11 -> f010, 0x14 -> f410; media 0x21 -> 0x83010001; Fn
         assert_eq!(kb.code(&KFunc::Mouse(0)), 0xf010);
         assert_eq!(kb.code(&KFunc::Mouse(3)), 0xf410);
@@ -3073,7 +3204,7 @@ mod tests {
             LedOpt { hw: 21, name: "custom", speed: false, light: false, color: false, random: false, rgb: false },
         ];
         let kb = Kbd { glen: 0x88, pro: 0xb6, key: 0xd4, rgb: 0xb8, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
-            light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false };
+            light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
         let current = KbConfig::new((0..0x88).map(|i| i as u8).collect(), vec![7; MATRIX]);
         let mut want = KbConfig::blank(&kb);
         want.matrix[3] = 0x1d010000;
@@ -3300,6 +3431,71 @@ mod tests {
         let p = hs_packets(kb, kb.hs.as_ref().unwrap(), &vec![0; HS_ENTRIES], &[], &c, &c, &[DEFAULT_PALETTE; 2], &[7], Some(&a));
         assert_eq!(&p[1][3..8], &[0x0a, 0x38, 0, 0, 0]);
         assert!(p.iter().any(|q| q[3] == 8 && q[8..].chunks(3).any(|e| e == [5, 1, 7])), "the key plays library macro 7");
+    }
+
+    include!("kd_driver_macros.in");
+
+    /// StMacro_To_HdMacro of the K652RGB-PRO build run on random macros (keys it knows and keys
+    /// it does not, short and long delays, delays past 16 bits, play counts of 0 and past 255,
+    /// records that overflow), against `kd_record`; the 38 other builds of the 0x88-byte block
+    /// give the same bytes but K598P's, which records the right-hand modifiers as left ones.
+    #[test]
+    fn the_macro_record_is_the_drivers_own() {
+        for (n, (count, ev, want)) in DRIVER_RECORDS.iter().enumerate() {
+            let ev: Vec<(u8, bool, u32)> = ev.iter().map(|&(u, p, d)| (u, p != 0, d)).collect();
+            let hex: String = kd_record(*count, &ev, false).0.iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(hex, *want, "case {n}");
+        }
+        for &(_, u) in VK_USAGE.iter() {
+            assert!(kd_recordable(u) || (0xf0..=0xf2).contains(&u), "{u:#04x}");
+        }
+        for u in (0..=0xff).filter(|&u| kd_recordable(u)) {
+            assert!(VK_USAGE.iter().any(|&(_, x)| x == u), "{u:#04x} is not in the driver's table");
+        }
+        assert_eq!(kd_record(1, &[(0xe7, true, 10)], true).0[3], 0xe3);
+    }
+
+    /// The window's macros into the blocks of eight records and the keys' `10 00 MODE ID-1`.
+    #[test]
+    fn keyboarddrv_macros_go_by_buffer_id() {
+        use crate::model::{Action, Macro, MacroStep, PlayMode};
+        let st = |action, key: &str, ms| MacroStep { action, key: key.into(), ms };
+        let mut m = Macro::new("Burst");
+        m.loops = 3;
+        m.steps = vec![st(Action::Down, "LShift", 0), st(Action::Delay, "", 300), st(Action::Down, "A", 0), st(Action::Up, "A", 0),
+                       st(Action::Up, "LShift", 0), st(Action::Down, "Mouse Left", 0), st(Action::Up, "Mouse Left", 0)];
+        let (r, mode) = kd_macro(&m, false).unwrap();
+        assert_eq!(mode, 1);
+        assert_eq!(r[..16], [0, 3, 3, 0xe1, 0, 3, 0, 3, 3, 4, 0x83, 4, 0x83, 0xe1, 3, 0xf0]);
+        assert_eq!(r[16..18], [0x83, 0xf0]);
+        m.mode = PlayMode::WhileHeld;
+        assert_eq!(kd_macro(&m, false).unwrap().1, 2);
+        m.steps = vec![st(Action::Down, "A", 0); 70];
+        assert!(kd_macro(&m, false).is_none(), "63 events fill the record");
+        let kb = crate::models::MODELS.iter().filter_map(|m| m.kb).find(|k| k.mbuf == 12).unwrap();
+        assert!(kb.takes_macros());
+        let mut c = KbConfig::blank(kb);
+        let (blocks, _) = kd_macros(kb, &c).unwrap();
+        assert!(blocks.is_empty());
+        for (n, k) in kb.keys.iter().take(9).enumerate() {
+            c.matrix[k.matrix as usize] = macro_code(n as u8);
+            let mut x = Macro::new(&format!("m{n}"));
+            x.mode = if n == 1 { PlayMode::Toggle } else { PlayMode::Loop };
+            x.steps = vec![st(Action::Down, "B", 0), st(Action::Up, "B", 0)];
+            c.macros.push(x);
+        }
+        let (blocks, matrix) = kd_macros(kb, &c).unwrap();
+        assert_eq!(blocks.iter().map(|b| (b.0, b.1.len())).collect::<Vec<_>>(), [(0xdc, 0x400), (0xe0, 0x400)]);
+        assert_eq!(blocks[1].1[..6], [0, 1, 3, 5, 0x83, 5]);
+        assert_eq!(matrix[kb.keys[1].matrix as usize].to_le_bytes(), [0x10, 0, 4, 1]);
+        assert_eq!(matrix[kb.keys[8].matrix as usize].to_le_bytes(), [0x10, 0, 1, 8]);
+        for n in 9..13 {
+            c.matrix[kb.keys[n].matrix as usize] = macro_code(n as u8);
+            c.macros.push(Macro::new("more"));
+        }
+        assert!(kd_macros(kb, &c).is_err(), "13 macros, 12 buffers");
+        let none = crate::models::MODELS.iter().filter_map(|m| m.kb).find(|k| k.mbuf == 0 && k.via.is_none() && !k.xy && k.hs.is_none() && k.glen == 0xfe).unwrap();
+        assert!(!none.takes_macros());
     }
 
 }
