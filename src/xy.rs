@@ -181,6 +181,11 @@ fn recordable(u: u8) -> bool {
 
 /// The window's macro as the block's events: a delay goes with the key event before it.
 pub fn macro_events(m: &crate::model::Macro) -> Option<Vec<(u8, bool, u32)>> {
+    events(m, MACRO_EVENTS)
+}
+
+/// `macro_events`, for a block that holds `max` events (the xyui keyboards' is larger).
+pub fn events(m: &crate::model::Macro, max: usize) -> Option<Vec<(u8, bool, u32)>> {
     use crate::model::Action;
     let mut v: Vec<(u8, bool, u32)> = Vec::new();
     for s in &m.steps {
@@ -195,7 +200,7 @@ pub fn macro_events(m: &crate::model::Macro) -> Option<Vec<(u8, bool, u32)>> {
         let u = crate::device::key_usage(&s.key).filter(|&u| recordable(u))?;
         v.push((u, up, 0));
     }
-    (!v.is_empty() && v.len() <= MACRO_EVENTS).then_some(v)
+    (!v.is_empty() && v.len() <= max).then_some(v)
 }
 
 /// The block of button `i` playing `m`, and the bytes its button keeps in the app.

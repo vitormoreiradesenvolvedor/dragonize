@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """The xyui mouse driver's macro event codecs under emulation -> src/xy_driver_macros.in.
 
-    xy_macro_fixture.py EMU_DIR DeviceDriver.exe OUT.in
+    xy_macro_fixture.py EMU_DIR DeviceDriver.exe OUT.in [DELAY_FN VK_FN]
 
 DeviceDriver.exe of the M821-AIR package (xyui). A macro event goes to the mouse as two bytes:
 the key's HID usage, from its virtual-key code (FUN_0044fba0), and FUN_00421200(up, delay ms),
 a byte of release bit, unit and count. Both are run over their whole input range; the delay
 codec is kept as the delays where its output changes.
+
+The xyui keyboards' build (S155 package) has the same two at 0x422000 / 0x4402b0: its delay
+codec gives this file to the byte, its key table adds the media keys (vk a6..b7 -> e8..f9).
 """
 import struct
 import sys
@@ -15,11 +18,12 @@ sys.path.insert(0, sys.argv[1])
 from pe_emu import Emu
 
 e = Emu(sys.argv[2])
+DELAY, VK = (int(a, 16) for a in sys.argv[4:6]) if len(sys.argv) > 5 else (0x421200, 0x44fba0)
 steps = []
 for up in (0, 1):
     prev = None
     for d in range(-20, 33001):
-        r = e.call(0x421200, args=[up, d & 0xffffffff]) & 0xff
+        r = e.call(DELAY, args=[up, d & 0xffffffff]) & 0xff
         if r != prev:
             steps.append((up, d, r))
             prev = r
@@ -27,7 +31,7 @@ usages = []
 for vk in range(0x300):
     e.heap = 0x20000000
     p = e.alloc(struct.pack('<I', vk))
-    u = e.call(0x44fba0, args=[p]) & 0xffffffff
+    u = e.call(VK, args=[p]) & 0xffffffff
     if u:
         usages.append((vk, u))
 

@@ -556,6 +556,19 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
     cyan white, 7 colourful): unverified. Mode 4 sends the RGB only when its attribute has 0x10/0x80
     (KUMARA ELITE's mode 4 is "Neon stream", attr 3: its build not decompiled). Combo byte (attr
     0x100) sent 0, direction 0. 2.4G ids not registered (wired pid only).
+  * Macros (2026-12-12, kbd.rs `xy_macro_block`, `xy_macros`): FUN_0040dfb0 (Apply) reads the
+    slots (`07 fb 01`, 4 x GET feature 7, bytes 1..7 of each = 28 bytes; [1..=12] the key in each
+    of the 12 macro slots), empties every slot in use, then gives each key bound to a macro
+    (t_key_macro_data macro_type 3) a slot numbered from 1. FUN_0040e580: block of 28 x 6 bytes,
+    `01 SLOT KEY play_times` (t_macro_data column 1) then from byte 4 two bytes an event
+    (FUN_0040e7c0 over t_macrorecord ordered by record_index: type 2 down / 3 up, others
+    skipped; FUN_004402b0(vk) usage, FUN_00422000(up, delay_time)), sent as `07 f1 b0..b5` and
+    27 x `07 00 ..` (16 ms apart). An emptied slot carries only `01 SLOT`. Events past byte 168
+    are not sent: 82 at most. Type 7 = the driver's built-in presets (FUN_0040e950), not used.
+    FUN_00422000 emulated = the mouse FUN_00421200 to the byte (`xy_macro_fixture.py ...
+    422000 4402b0`); its key table adds media vk a6..b7 -> e8..f9. The preset constant
+    0x81e08104 and t_macrorecord are in all 27 keyboard builds in the cache (none of the mouse
+    ones); the S155 build is the one decompiled. Shinetek (SOUI) builds not covered.
 
 - **The entry numbers are not the device's** (dragonize `kbd::hs_slot`). The default table in a
   package is in columns of **eight**, the last two of which are all but empty, and gen_hidserv

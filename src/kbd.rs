@@ -177,7 +177,7 @@ pub struct Kbd {
 impl Kbd {
     /// Firmware code of `f` for this keyboard.
     pub fn code(&self, f: &KFunc) -> u32 {
-        if matches!(f, KFunc::Macro(_)) && (self.byk || self.xy || self.hs.is_some() || self.du) {
+        if matches!(f, KFunc::Macro(_)) && (self.byk || self.st || self.hs.is_some() || self.du) {
             return u32::MAX;
         }
         if let KFunc::Media(u) = *f {
@@ -403,13 +403,17 @@ fn xy_code(f: &KFunc) -> u32 {
         KFunc::Key { usage, .. } => usage as u32,
         KFunc::Media(u) => XY_MEDIA.iter().find(|m| m.1 == u).map_or(u32::MAX, |m| m.0 as u32),
         KFunc::Disabled => 1,
-        KFunc::Macro(_) => u32::MAX,
+        // its own slot (`xy_macro_packets`), not a value of the simple ones
+        KFunc::Macro(i) => macro_code(i),
         KFunc::Raw(c) => c,
         KFunc::Mouse(_) | KFunc::Fn => u32::MAX,
     }
 }
 
 fn xy_func(c: u32) -> KFunc {
+    if let Some(i) = macro_index(c) {
+        return KFunc::Macro(i);
+    }
     match c {
         1 => KFunc::Disabled,
         _ if c > 0xff => KFunc::Raw(c),
@@ -1875,6 +1879,9 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
             d.set_feature(&p, p.len())?;
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        if !kb.st {
+            xy_macros(d, kb, new)?;
+        }
         return Ok(());
     }
     if kb.byk {
@@ -2205,6 +2212,105 @@ fn st_colour(mode: u8, c: u8) -> u8 {
     map.iter().find(|m| m.0 == c).map_or(c, |m| m.1)
 }
 
+// ------------------------------------------------------------------ xyui keyboard macros
+//
+// Twelve macro slots beside the ten simple ones (FUN_0040dfb0, the driver's Apply): `07 fb 01`
+// and four GET feature 7 give 28 bytes, [1..=12] the key in each macro slot (0 = free). The
+// driver empties every slot in use, then gives each key bound to a macro a slot of its own,
+// numbered from 1 (FUN_0040e580): a block of 28 x 6 bytes, `01 SLOT KEY PLAY_TIMES` and two
+// bytes an event (FUN_0040e7c0: HID usage, FUN_00422000(released, delay ms), the xyui mouse
+// codec to the byte), sent as `07 f1 b0..b5` then 27 x `07 00 b..`. An emptied slot is the same
+// with only `01 SLOT` in the block.
+
+pub const XY_MACRO_SLOTS: usize = 12;
+const XY_MACRO_BLOCK: usize = 28 * 6;
+/// Events a block holds.
+pub const XY_MACRO_EVENTS: usize = (XY_MACRO_BLOCK - 4) / 2;
+
+/// The block of `slot` (1-based) playing `m` on `key`, or emptied with no macro.
+pub fn xy_macro_block(slot: u8, key: u8, m: Option<&crate::model::Macro>) -> Option<[u8; XY_MACRO_BLOCK]> {
+    let mut b = [0u8; XY_MACRO_BLOCK];
+    b[..2].copy_from_slice(&[1, slot]);
+    if let Some(m) = m {
+        // the play count is the only mode the slot has
+        if m.mode != crate::model::PlayMode::Loop {
+            return None;
+        }
+        let ev = crate::xy::events(m, XY_MACRO_EVENTS)?;
+        b[2..4].copy_from_slice(&[key, m.loops.clamp(1, 99) as u8]);
+        for (j, &(u, up, ms)) in ev.iter().enumerate() {
+            b[4 + 2 * j] = u;
+            b[5 + 2 * j] = crate::xy::delay_byte(up, ms.min(i32::MAX as u32) as i32);
+        }
+    }
+    Some(b)
+}
+
+/// A block as the feature reports that carry it.
+pub fn xy_macro_reports(b: &[u8; XY_MACRO_BLOCK]) -> Vec<[u8; 8]> {
+    b.chunks(6)
+        .enumerate()
+        .map(|(i, c)| {
+            let mut p = [7, if i == 0 { 0xf1 } else { 0 }, 0, 0, 0, 0, 0, 0];
+            p[2..].copy_from_slice(c);
+            p
+        })
+        .collect()
+}
+
+/// The keys bound to a macro, in the order of the layout, with theirs.
+pub fn xy_macro_keys<'a>(kb: &Kbd, c: &'a KbConfig) -> std::io::Result<Vec<(u8, &'a crate::model::Macro)>> {
+    let mut v = Vec::new();
+    for k in kb.keys {
+        let Some(i) = macro_index(c.matrix[k.matrix as usize]) else { continue };
+        let m = c.macros.get(i as usize).ok_or_else(|| std::io::Error::other("a key plays a macro the profile does not hold"))?;
+        v.push((k.matrix as u8, m));
+    }
+    if v.len() > XY_MACRO_SLOTS {
+        return Err(std::io::Error::other(format!("{} keys play a macro, the keyboard has {XY_MACRO_SLOTS} macro slots", v.len())));
+    }
+    Ok(v)
+}
+
+/// The driver's Apply for the macro slots: empty the ones in use, then fill one per macro key.
+fn xy_macros(d: &Device, kb: &Kbd, c: &KbConfig) -> std::io::Result<()> {
+    let keys = xy_macro_keys(kb, c)?;
+    let mut fill = Vec::new();
+    for (n, &(key, m)) in keys.iter().enumerate() {
+        fill.push(xy_macro_block(n as u8 + 1, key, Some(m)).ok_or_else(|| {
+            std::io::Error::other(format!("macro \"{}\" plays only N times here, with up to {XY_MACRO_EVENTS} key events", m.name))
+        })?);
+    }
+    let used = match xy_macro_slots(d) {
+        Ok(u) => u,
+        // a keyboard that does not answer has nothing the app put there
+        Err(_) if keys.is_empty() => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let empty = (1..=XY_MACRO_SLOTS as u8).filter(|&s| used[s as usize - 1] != 0).filter_map(|s| xy_macro_block(s, 0, None));
+    for b in empty.collect::<Vec<_>>().iter().chain(&fill) {
+        for p in xy_macro_reports(b) {
+            d.set_feature(&p, p.len())?;
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+    }
+    Ok(())
+}
+
+/// The key in each macro slot (FUN_0043e750: `07 fb 01`, then four GET feature 7 of 7 bytes).
+fn xy_macro_slots(d: &Device) -> std::io::Result<[u8; XY_MACRO_SLOTS]> {
+    d.set_feature(&[7, 0xfb, 1, 0, 0, 0, 0, 0], 8)?;
+    let mut st = Vec::with_capacity(28);
+    for _ in 0..4 {
+        std::thread::sleep(std::time::Duration::from_millis(16));
+        let r = d.get_feature(7, 8)?;
+        st.extend_from_slice(r.get(1..8).ok_or_else(|| std::io::Error::other("short answer to 07 fb"))?);
+    }
+    let mut used = [0u8; XY_MACRO_SLOTS];
+    used.copy_from_slice(&st[1..=XY_MACRO_SLOTS]);
+    Ok(used)
+}
+
 pub fn xy_packets(kb: &Kbd, c: &KbConfig, palettes: &[[u32; COLORS]]) -> Vec<[u8; 8]> {
     let mut out = Vec::new();
     let i = c.mode(kb);
@@ -2238,7 +2344,7 @@ pub fn xy_packets(kb: &Kbd, c: &KbConfig, palettes: &[[u32; COLORS]]) -> Vec<[u8
         .iter()
         .filter_map(|k| {
             let v = c.matrix[k.matrix as usize];
-            (v != k.default && v <= 0xff).then_some((k.matrix, v as u8))
+            (v != k.default && v <= 0xff && macro_index(v).is_none()).then_some((k.matrix, v as u8))
         })
         .take(10)
         .collect();
@@ -2349,10 +2455,10 @@ mod tests {
         assert_eq!(kb.code(&KFunc::Macro(2)), macro_code(2));
         for m in crate::models::MODELS {
             let Some(k) = m.kb else { continue };
-            if k.byk || k.xy || k.hs.is_some() || k.du {
+            if k.byk || k.st || k.hs.is_some() || k.du {
                 assert_eq!(k.code(&KFunc::Macro(0)), u32::MAX, "{}", m.name);
             }
-            if k.via.is_some() {
+            if k.via.is_some() || k.xy && !k.st {
                 assert_eq!(k.func(k.code(&KFunc::Macro(3))), KFunc::Macro(3), "{}", m.name);
             }
         }
@@ -2832,6 +2938,43 @@ mod tests {
         assert!(via_macro_packets(12, &[m.clone(), m.clone()], 1, 1024).is_err());
         assert!(via_macro_packets(12, &[m], 16, 10).is_err());
         assert_eq!((via_macro_base(12), via_macro_base(11)), (0x7700, 0x5f12));
+    }
+
+
+    /// The xyui keyboards' macro slot as FUN_0040e580 sends it: `01 SLOT KEY TIMES`, two bytes
+    /// an event, 28 reports of six bytes, the first `07 f1`, the rest `07 00`.
+    #[test]
+    fn xy_macro_slots_follow_the_driver() {
+        use crate::model::{Action, Macro, MacroStep, PlayMode};
+        let st = |action, key: &str, ms| MacroStep { action, key: key.into(), ms };
+        let mut m = Macro::new("x");
+        m.loops = 3;
+        m.steps = vec![st(Action::Down, "LShift", 0), st(Action::Delay, "", 20), st(Action::Down, "A", 0), st(Action::Delay, "", 400),
+                       st(Action::Up, "A", 0), st(Action::Up, "LShift", 0)];
+        let b = xy_macro_block(2, 0x1e, Some(&m)).unwrap();
+        assert_eq!(b[..12], [1, 2, 0x1e, 3, 0xe1, 2, 4, 0x28, 4, 0x81, 0xe1, 0x81]);
+        assert!(b[12..].iter().all(|&x| x == 0));
+        let r = xy_macro_reports(&b);
+        assert_eq!(r.len(), 28);
+        assert_eq!((r[0], r[1], r[27]), ([7, 0xf1, 1, 2, 0x1e, 3, 0xe1, 2], [7, 0, 4, 0x28, 4, 0x81, 0xe1, 0x81], [7, 0, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(xy_macro_block(5, 0, None).unwrap()[..4], [1, 5, 0, 0]);
+        m.mode = PlayMode::WhileHeld;
+        assert!(xy_macro_block(1, 4, Some(&m)).is_none());
+        m.mode = PlayMode::Loop;
+        m.steps = (0..XY_MACRO_EVENTS + 1).map(|i| st(if i % 2 == 0 { Action::Down } else { Action::Up }, "B", 0)).collect();
+        assert!(xy_macro_block(1, 4, Some(&m)).is_none());
+        m.steps.pop();
+        assert_eq!(xy_macro_block(1, 4, Some(&m)).unwrap()[XY_MACRO_BLOCK - 2], 5);
+        // a key bound to a macro on an xyui keyboard, each with a slot of its own
+        let kb = crate::models::MODELS.iter().filter_map(|m| m.kb).find(|k| k.xy && !k.st && k.keys.len() > 20).unwrap();
+        let mut c = KbConfig::blank(kb);
+        for k in kb.keys.iter().take(XY_MACRO_SLOTS) {
+            c.set_macro(k.matrix as usize, &Macro::new("same"));
+        }
+        assert_eq!(xy_macro_keys(kb, &c).unwrap().len(), XY_MACRO_SLOTS);
+        assert!(xy_packets(kb, &c, &[XY_PALETTE; 2]).iter().all(|p| p[1] != 0xfa || p[4] == 0), "a macro key is no simple slot");
+        c.set_macro(kb.keys[XY_MACRO_SLOTS].matrix as usize, &Macro::new("one more"));
+        assert!(xy_macro_keys(kb, &c).is_err());
     }
 
 }
