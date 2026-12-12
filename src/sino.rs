@@ -13,7 +13,12 @@
 //! always reads the general block first and rewrites it changed, so does this.
 //! It never reads the key matrix back: here a reply that does not echo the
 //! command is ignored and the matrix starts from the Cfg.ini defaults.
-//! Lighting ([0x2d..], per-firmware variants) is kept as the mouse holds it.
+//! Lighting (CDev8948, `Proto::Sino`; FUN_004159a0 writes it, `sino_lights.in` lists the
+//! modes): [0x2d] the mode, then one slot per mode, brightness in the high nibble and speed in
+//! the low one: 1 0x2e (0x2f direction), 2 0x30 (high only; colour 0x31-0x33 in RGBIndex
+//! order), 3 0x34 (0x35 colour count, colours from 0x36), 4 0x4b, 5 0x4c, 6 0x4d (high only;
+//! colours from 0x4e), 7 0x6c (colours 0x6d), 8 0x73, 9 0x74, 10 0x75 (low only); [0x7a] =
+//! LedOffVal when off, else 0. The driver writes the current mode's slot only (ApplyAllLed 0).
 //!
 //! The "CDrvBY24G" builds (987426b5 / c1111b9b, Proto::SinoBy24g; FUN_00409f30,
 //! FUN_0040a1c0, FUN_0040a480, FUN_0040a630, FUN_0040b700): command = feature report 5 of
@@ -249,6 +254,90 @@ pub fn encode(model: &Model, p: &DeviceProfile) -> (Vec<u8>, Vec<u8>) {
     let pos = (0..=p.stage as usize).filter(|&i| mask & (1 << i) == 0).count() as u8;
     g[3] = (on & 0xf) | (pos.max(1) << 4);
     (g, m)
+}
+
+// ------------------------------------------------------------------ lighting
+
+/// A mouse's light list and how its block takes the colour (Cfg [MS] RGBIndex, LedOffVal).
+pub struct SinoLight {
+    pub light: crate::models::MouseLight,
+    pub rgb: [usize; 3],
+    pub off: u8,
+}
+
+include!("sino_lights.in");
+
+pub fn light(key: &str) -> Option<&'static SinoLight> {
+    LIGHTS.iter().find(|(k, _)| *k == key).map(|(_, l)| l)
+}
+
+/// Each mode's slot: the byte and whether it holds the speed (low nibble) and brightness (high).
+fn light_slot(mode: u8) -> Option<(usize, bool, bool)> {
+    Some(match mode {
+        1 => (0x2e, true, true),
+        2 => (0x30, false, true),
+        3 => (0x34, true, true),
+        4 => (0x4b, true, true),
+        5 => (0x4c, true, true),
+        6 => (0x4d, false, true),
+        7 => (0x6c, true, true),
+        8 => (0x73, true, true),
+        9 => (0x74, true, true),
+        10 => (0x75, true, false),
+        _ => return None,
+    })
+}
+
+/// The window's lighting from the general block (an unlisted mode leaves it unedited).
+pub fn lights_to_profile(model: &Model, img: &[u8], p: &mut crate::model::Profile) {
+    let (Some(sl), Some(g)) = (light(model.key), img.get(..GENERAL)) else { return };
+    let ml = &sl.light;
+    let Some(i) = ml.modes.iter().position(|m| m.hw == g[0x2d]) else { return };
+    p.lights_known = true;
+    p.light_mode = i;
+    let place = crate::compx::place;
+    for (k, m) in ml.modes.iter().enumerate() {
+        let mut l = p.lights.get(k).cloned().unwrap_or(crate::model::LightMode { color: 0xff0000, brightness: 0, speed: 0 });
+        if let Some((at, _, _)) = light_slot(m.hw) {
+            l.speed = place(ml.speed, g[at] & 0xf);
+            l.brightness = place(ml.light, g[at] >> 4);
+        }
+        if m.hw == 2 {
+            let c = &g[0x31..0x34];
+            l.color = (c[sl.rgb[0]] as u32) << 16 | (c[sl.rgb[1]] as u32) << 8 | c[sl.rgb[2]] as u32;
+        }
+        if p.lights.len() <= k {
+            p.lights.resize(k + 1, l.clone());
+        }
+        p.lights[k] = l;
+    }
+}
+
+/// The window's lighting put into the general block: the mode, and in its slot only what the
+/// mode's page shows.
+pub fn lights_from_profile(model: &Model, p: &crate::model::Profile, img: &mut [u8]) {
+    if !p.lights_known || img.len() < GENERAL {
+        return;
+    }
+    let Some(sl) = light(model.key) else { return };
+    let ml = &sl.light;
+    let (Some(m), Some(l)) = (ml.modes.get(p.light_mode), p.lights.get(p.light_mode)) else { return };
+    img[0x2d] = m.hw;
+    img[0x7a] = if m.hw == 0 { sl.off } else { 0 };
+    if let Some((at, lo, hi)) = light_slot(m.hw) {
+        if let (true, true, Some(&v)) = (lo, m.speed, ml.speed.get(l.speed as usize)) {
+            img[at] = (img[at] & 0xf0) | v;
+        }
+        if let (true, true, Some(&v)) = (hi, m.light, ml.light.get(l.brightness as usize)) {
+            img[at] = (img[at] & 0x0f) | v << 4;
+        }
+    }
+    if m.hw == 2 && m.color {
+        let rgb = [(l.color >> 16) as u8, (l.color >> 8) as u8, l.color as u8];
+        for (k, &v) in rgb.iter().enumerate() {
+            img[0x31 + sl.rgb[k]] = v;
+        }
+    }
 }
 
 fn mode_cmd(mode: usize, block: u8) -> u8 {
@@ -947,6 +1036,53 @@ fn decode_std(b: [u8; 4]) -> Option<Func> {
 mod tests {
 
     include!("sino_driver_macros.in");
+
+    /// FUN_004159a0's slots: the mode, its nibbles and the Steady colour in RGBIndex order;
+    /// nothing else of the block moves.
+    #[test]
+    fn lights_are_the_general_blocks_slots() {
+        let m = crate::models::by_key("m616-rgb").unwrap();
+        let ml = m.mouse_lights().0.expect("listed");
+        assert_eq!(ml.modes.iter().map(|x| x.hw).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 10, 9, 0]);
+        let mut g = vec![0u8; GENERAL];
+        g[0x2d] = 3;
+        g[0x34] = 0x42;
+        g[0x30] = 0x35;
+        g[0x31..0x34].copy_from_slice(&[0x10, 0x20, 0x30]);
+        let mut p = crate::model::Profile::default();
+        lights_to_profile(m, &g, &mut p);
+        assert!(p.lights_known);
+        assert_eq!(p.light_mode, 2, "Breathing");
+        assert_eq!((p.lights[2].speed, p.lights[2].brightness), (1, 3));
+        assert_eq!((p.lights[1].color, p.lights[1].brightness), (0x102030, 2));
+        let mut back = g.clone();
+        lights_from_profile(m, &p, &mut back);
+        assert_eq!(back, g, "unchanged window, unchanged block");
+        p.light_mode = 1;
+        p.lights[1] = crate::model::LightMode { color: 0xaabbcc, brightness: 0, speed: 2 };
+        lights_from_profile(m, &p, &mut back);
+        assert_eq!((back[0x2d], back[0x30], &back[0x31..0x34]), (2, 0x15, &[0xaa, 0xbb, 0xcc][..]));
+        assert_eq!(back[0x34], 0x42, "only the mode's own slot");
+        p.light_mode = 5;
+        p.lights[5].speed = 2;
+        lights_from_profile(m, &p, &mut back);
+        assert_eq!((back[0x2d], back[0x75]), (10, 3));
+        p.light_mode = 7;
+        lights_from_profile(m, &p, &mut back);
+        assert_eq!((back[0x2d], back[0x7a]), (0, 0));
+        let mut q = crate::model::Profile::default();
+        g[0x2d] = 6;
+        lights_to_profile(m, &g, &mut q);
+        assert!(!q.lights_known, "Colorful Steady is masked off on this mouse");
+    }
+
+    #[test]
+    fn every_sino_light_key_is_a_sino_mouse() {
+        for (k, l) in LIGHTS {
+            assert!(crate::models::by_key(k).is_some_and(|m| m.proto == crate::models::Proto::Sino), "{k}");
+            assert_eq!(l.light.modes.last().map(|m| m.hw), Some(0), "{k} ends with off");
+        }
+    }
 
     /// What FUN_00414810 makes of one action of its macro object (VK, parameter, flags 0 =
     /// down, delay), read out of its switch: the driver's half of the comparison below.
