@@ -412,6 +412,15 @@ impl Model {
             let has = |keys: &[&str]| keys.contains(&self.key);
             return (has(crate::compx::BAR_KEYS).then_some(&crate::compx::BAR), has(crate::compx::DPI_LIGHT_KEYS).then_some(&crate::compx::DPI_LIGHT));
         }
+        if self.proto == Proto::CompxFeature {
+            let has = |keys: &[&str]| keys.contains(&self.key);
+            let bar = if has(crate::compx::OLD_MAIN_KEYS) {
+                Some(&crate::compx::OLD_MAIN)
+            } else {
+                has(crate::compx::OLD_LOGO_KEYS).then_some(&crate::compx::OLD_LOGO)
+            };
+            return (bar, has(crate::compx::OLD_DPI_KEYS).then_some(&crate::compx::OLD_DPI));
+        }
         if self.is_du() {
             return (crate::du::light(self.key), None);
         }

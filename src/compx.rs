@@ -468,6 +468,98 @@ pub const DPI_LIGHT_KEYS: &[&str] = &[
 const BAR_AT: usize = 0xa0;
 const DPI_LIGHT_AT: usize = 0x4c;
 
+// The old OemDrv builds (Proto::CompxFeature with Lowerdev.dll; FUN_0040acc0 "Set LED" of
+// 670711b3) write their lighting without reading it (defaults: Cfg [OPT] MainRGB / LogoRGB /
+// DpiRGB), each field with its check byte, the effect being the combo's value (FUN_00411c60..):
+//   a0 HW R G B SPEED BRIGHT CHK (7 bytes, Cfg ShowMainEffect): effects 1 Steady, 2 Respiration,
+//      3 Streaming = hw 2 / 1 / 0; 0 Off = the 7 bytes read back with hw 4. Steps 1..10 through
+//      DAT_005cb237 (DAT_005cb22b for Streaming) and DAT_005cb243.
+//   54 R G B CHK EFFECT CHK BRIGHT CHK (ShowLogoEffect): 1 Steady, 2 Respiration, 3 Neon;
+//      2 and 3 then write 5c SPEED CHK (speed 1..5); 0 Off writes 58 `00 55`. Brightness
+//      steps through DAT_005cb21f.
+//   4c EFFECT CHK BRIGHT CHK SPEED CHK (ShowDpiEffect): 1 Steady, 2 Respiration; 0 Off writes
+//      `00 55 00 00 00 00`. Brightness steps through DAT_005ca40b.
+// Which settings each effect shows: LedOpt / LogoLedOpt defaults (FUN_00412670 / FUN_00412760)
+// and FUN_00405540; the logo's Neon shows none, its speed is offered here as the driver sends it.
+const OLD_SPEED: [u8; 10] = [0xff, 0xe6, 0xd2, 0xbe, 0xaa, 0x96, 0x82, 0x6e, 0x46, 0x28];
+const OLD_STREAM_SPEED: [u8; 10] = [0x2d, 0x28, 0x23, 0x1e, 0x19, 0x13, 0x0f, 0x0a, 0x05, 0x03];
+
+pub static OLD_MAIN: crate::models::MouseLight = crate::models::MouseLight {
+    modes: &[
+        led_mode(1, "Steady", true, false, true),
+        led_mode(2, "Respiration", true, true, true),
+        led_mode(3, "Streaming", false, true, true),
+        led_mode(0, "OFF", false, false, false),
+    ],
+    light: &[0x19, 0x32, 0x4b, 0x64, 0x7d, 0x96, 0xaf, 0xc8, 0xe1, 0xff],
+    speed: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+};
+
+pub static OLD_LOGO: crate::models::MouseLight = crate::models::MouseLight {
+    modes: &[
+        led_mode(1, "Steady", true, false, true),
+        led_mode(2, "Respiration", true, true, false),
+        led_mode(3, "Neon", false, true, false),
+        led_mode(0, "OFF", false, false, false),
+    ],
+    light: &[0x01, 0x1e, 0x3c, 0x5a, 0x80, 0x96, 0xb4, 0xd2, 0xe6, 0xff],
+    speed: &[1, 2, 3, 4, 5],
+};
+
+pub static OLD_DPI: crate::models::MouseLight = crate::models::MouseLight {
+    modes: &[led_mode(1, "Steady", false, false, true), led_mode(2, "Respiration", false, true, false), led_mode(0, "OFF", false, false, false)],
+    light: &[0x01, 0x1e, 0x3c, 0x5a, 0x80, 0x96, 0xb4, 0xd2, 0xe6, 0xff],
+    speed: &[1, 2, 3, 4, 5],
+};
+
+/// The old builds' packages showing the main / logo / DPI effect (Cfg ShowMainEffect,
+/// ShowLogoEffect, ShowDpiEffect, each 1 when absent). The M801P-RGB shows the logo too: only its
+/// main effect is offered.
+pub const OLD_MAIN_KEYS: &[&str] = &["m686-rgb", "m719rgb-pro", "m801p-rgb", "m808-ks", "m810rgb-pro", "m901p-ks", "m915rgb-wl"];
+pub const OLD_LOGO_KEYS: &[&str] = &["m913"];
+pub const OLD_DPI_KEYS: &[&str] = &["m686-rgb", "m719rgb-pro", "m808-ks", "m810rgb-pro"];
+
+/// The old builds' writes for the window's lighting (nothing read: the image keeps the rest).
+fn old_lights_from_profile(model: &Model, p: &crate::model::Profile, f: &mut [u8]) {
+    let (bar, dpi) = model.mouse_lights();
+    let rgb = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8];
+    let step = |t: &[u8], i: u8| t.get(i as usize).or(t.last()).copied().unwrap_or(0);
+    if let Some((ml, m)) = bar.and_then(|ml| ml.modes.get(p.light_mode).map(|m| (ml, m))) {
+        let l = p.lights.get(p.light_mode).cloned().unwrap_or(crate::model::LightMode { color: 0, brightness: 0, speed: 0 });
+        if std::ptr::eq(ml, &OLD_MAIN) {
+            let mut b = [0u8; 6];
+            b.copy_from_slice(&f[BAR_AT..BAR_AT + 6]);
+            if m.hw == 0 {
+                b[0] = 4;
+            } else {
+                let speed = if m.hw == 3 { &OLD_STREAM_SPEED } else { &OLD_SPEED };
+                b = [[0, 2, 1, 0][m.hw as usize], 0, 0, 0, step(speed, l.speed), step(ml.light, l.brightness)];
+                b[1..4].copy_from_slice(&rgb(l.color));
+            }
+            f[BAR_AT..BAR_AT + 6].copy_from_slice(&b);
+            f[BAR_AT + 6] = chk(&b);
+        } else if m.hw == 0 {
+            f[0x58..0x5a].copy_from_slice(&[0, 0x55]);
+        } else {
+            let (c, v) = (rgb(l.color), step(ml.light, l.brightness));
+            f[0x54..0x5c].copy_from_slice(&[c[0], c[1], c[2], chk(&c), m.hw, chk(&[m.hw]), v, chk(&[v])]);
+            if m.hw != 1 {
+                let s = step(ml.speed, l.speed);
+                f[0x5c..0x5e].copy_from_slice(&[s, chk(&[s])]);
+            }
+        }
+    }
+    if let Some((ml, m, l)) = dpi.and_then(|ml| ml.modes.get(p.dpi_light.0).map(|m| (ml, m, &p.dpi_light.1))) {
+        let b = if m.hw == 0 {
+            [0, 0x55, 0, 0, 0, 0]
+        } else {
+            let (v, s) = (step(ml.light, l.brightness), step(ml.speed, l.speed));
+            [m.hw, chk(&[m.hw]), v, chk(&[v]), s, chk(&[s])]
+        };
+        f[DPI_LIGHT_AT..DPI_LIGHT_AT + 6].copy_from_slice(&b);
+    }
+}
+
 /// Bytes `at..at + n` of the image when their check byte holds, else `default`.
 fn field_or(f: &[u8], at: usize, default: &[u8]) -> Vec<u8> {
     let n = default.len();
@@ -495,6 +587,9 @@ pub(crate) fn place(t: &[u8], v: u8) -> u8 {
 
 /// The window's lighting from the flash image (each mode shows the one setting the mouse holds).
 pub fn lights_to_profile(model: &Model, f: &[u8], p: &mut crate::model::Profile) {
+    if model.proto == crate::models::Proto::CompxFeature {
+        return;
+    }
     let (bar, dpi) = model.mouse_lights();
     p.lights_known |= bar.is_some() || dpi.is_some();
     if let Some(ml) = bar {
@@ -525,6 +620,9 @@ pub fn lights_to_profile(model: &Model, f: &[u8], p: &mut crate::model::Profile)
 pub fn lights_from_profile(model: &Model, p: &crate::model::Profile, f: &mut Vec<u8>) {
     if f.len() < FLASH || !p.lights_known {
         return;
+    }
+    if model.proto == crate::models::Proto::CompxFeature {
+        return old_lights_from_profile(model, p, f);
     }
     // like the driver, against what it read (a field it could not read counts as its default)
     let put = |f: &mut Vec<u8>, at: usize, v: &[u8], was: &[u8]| {
@@ -833,6 +931,35 @@ mod tests {
             let m = crate::models::by_key(k).unwrap_or_else(|| panic!("{k}"));
             assert_eq!(m.proto, crate::models::Proto::Compx, "{k}");
         }
+    }
+
+    /// FUN_0040acc0 of the old builds: the main, logo and DPI writes with their check bytes.
+    #[test]
+    fn old_builds_write_their_lights() {
+        for k in OLD_MAIN_KEYS.iter().chain(OLD_LOGO_KEYS).chain(OLD_DPI_KEYS) {
+            let m = crate::models::by_key(k).unwrap_or_else(|| panic!("{k}"));
+            assert_eq!(m.proto, crate::models::Proto::CompxFeature, "{k}");
+        }
+        let m = crate::models::by_key("m808-ks").unwrap();
+        let mut p = crate::model::Profile::default();
+        p.lights_known = true;
+        p.light_mode = 1;
+        p.lights = vec![crate::model::LightMode { color: 0x102030, brightness: 9, speed: 5 }; 4];
+        p.dpi_light = (1, crate::model::LightMode { color: 0, brightness: 0, speed: 2 });
+        let mut f = vec![0u8; FLASH];
+        lights_from_profile(m, &p, &mut f);
+        let main = [1, 0x10, 0x20, 0x30, 0x96, 0xff];
+        assert_eq!(f[0xa0..0xa7], [&main[..], &[chk(&main)]].concat()[..]);
+        assert_eq!(f[0x4c..0x52], [2, 0x53, 1, 0x54, 3, 0x52]);
+        p.light_mode = 3;
+        lights_from_profile(m, &p, &mut f);
+        assert_eq!((f[0xa0], f[0xa1], f[0xa6]), (4, 0x10, chk(&[4, 0x10, 0x20, 0x30, 0x96, 0xff])));
+        let m = crate::models::by_key("m913").unwrap();
+        p.light_mode = 2;
+        let mut f = vec![0u8; FLASH];
+        lights_from_profile(m, &p, &mut f);
+        assert_eq!(f[0x54..0x5e], [0x10, 0x20, 0x30, chk(&[0x10, 0x20, 0x30]), 3, 0x52, 0xff, 0x56, 5, 0x50]);
+        assert_eq!(f[0x4c..0x52], [0; 6], "no DPI effect on the M913");
     }
 
     #[test]

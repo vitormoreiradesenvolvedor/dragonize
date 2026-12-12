@@ -317,8 +317,18 @@ M901P-KS (5710f22a) joined BUILDS 2026-11-06 (8 functions hash-identical to 6707
   effect index of the custom combo (CComboBtn at dialog +0x8c, +0x118 = selection) is not
   tied to its labels (text tc_led_mode1..5 = Steady, Respiration, Neon, Streaming, OFF, added
   through FUN_00438bf0 / FUN_00434e00 whose stack arguments the decompile drops); FUN_00412670
-  maps effect 0 / 1 / 2 / 3 to LedOpt4 / 1 / 2 / 3. Next: emulate the page init or read the
-  combo items under a debugger-free run of FUN_00410fa0.
+  maps effect 0 / 1 / 2 / 3 to LedOpt4 / 1 / 2 / 3.
+  Resolved (disassembly, FUN_00410fa0 at 0x411c60.. / 0x404f82..): items are {value, text}:
+  main (list +0x1f0) Steady 1, Respiration 2, Streaming 3, OFF 0; logo (+0x15f8) Steady 1,
+  Respiration 2, Neon 3, OFF 0; DPI (+0xd238) Steady 1, Respiration 2, OFF 0. WriteEEPROM takes
+  the length in ECX (main 7, logo 8, 0x58 / 0x5c 2, DPI 6). Sliders (FUN_004398e0) run
+  1..steps: main speed / brightness 10, logo brightness 10 and speed 5, DPI brightness 10 and
+  speed 5; no value tables, the step is the field. Visibility: main LedOpt defaults Steady
+  brightness + colour, Respiration all, Streaming speed + brightness; logo Steady brightness +
+  colour, Respiration speed + colour, Neon none; DPI (FUN_00405540) Steady brightness,
+  Respiration speed. Same addresses, lengths and tables in all seven Lowerdev builds (28bab71d
+  passes the length on the stack). Integrated: compx.rs OLD_MAIN / OLD_LOGO / OLD_DPI,
+  `old_lights_from_profile` (write-only, as the driver).
 - DEV_n builds 43d56b1f (decompiled) bede2dce (all protocol functions match) 2bb2937b (read side
   matches): same packets (SendCommand FUN_00451420, GetData FUN_00450130 = input report 9). One
   dongle id 25a7:fa7b/fa7c serves M994/M995/M917/M693/M806: CheckPsd FUN_0044ff10 = command 1
