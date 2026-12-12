@@ -1980,13 +1980,15 @@ impl State {
             (pr.light_mode, pr.lights.get(pr.light_mode).cloned().unwrap_or(LightMode { color: 0xff0000, brightness: 0, speed: 0 }))
         };
         mode = mode.min(ml.modes.len() - 1);
+        // a mode that takes nothing is the light off (mode 0 on the CompX mice, 4 to 6 on the duilib ones)
+        let off = |l: &crate::kbd::LedOpt| !l.color && !l.speed && !l.light;
         let rh = 26;
         for (i, l) in ml.modes.iter().enumerate() {
             let r = Rect::new(105 + 148 * (i % 4) as i32, y + rh * (i / 4) as i32, 144, rh - 3);
             let on = mode == i;
             p.fill(r, if on { RED } else if self.hover(0, r) { rgb(0x3a3a3a) } else { rgb(0x262626) });
             p.cv.frame(r, 1, if on { rgb(0xff4d5a) } else { rgb(0x444444) });
-            let name = if l.hw == 0 { s.s("KBD", 6) } else { l.name.to_string() };
+            let name = if off(l) { s.s("KBD", 6) } else { l.name.to_string() };
             p.text_in(r, &p.ellipsize(&name, &T_LROW, r.w - 6), &T_LROW);
             if self.pressed(0, r) && mode != i {
                 mode = i;
@@ -1997,7 +1999,7 @@ impl State {
         }
         let y0 = y + rh * ml.modes.len().div_ceil(4) as i32 + 8;
         let l = &ml.modes[mode];
-        if l.hw == 0 {
+        if off(l) {
             p.text(110, y0 + 10, &s.s("General", 88), &T_LLABEL);
         }
         if l.color {
