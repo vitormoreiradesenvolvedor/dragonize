@@ -866,6 +866,12 @@ the Borland register arguments: read call sites with gs/Disasm.java / Callers.ja
 - Apply: 6x b2, 31, keys, b2 of the current stage. Keys: M690/M691 13 records (UI shows 8 / 9), M688 10.
   Native functions kept as [0, n]: 2 DPI+, 3 DPI-, 4 fire, 5 ALT, 6 CTRL, 7 SHIFT, 8 HOME (not remappable
   to other keys: the record format of keyboard keys is not decoded).
+- Lighting (FUN_00408358, from Apply 0x4087d4): `31 RATE LIGHT SPEED`, LIGHT = DAT_0062b61e[level]
+  (00 01 02 04) | 8 when "Motion Wakeup" (radio 0x62b5bc, profile +0x8b6; not lighting), SPEED =
+  DAT_0062b622[speed] (00 10 20 40). Radios Standard Mode / Breath Mode (+0x8b8), sliders Light
+  (+0x8ba) / Breath Speed (+0x8b9), both 0..3 (0x40b22d / 0x40b32c). Breath Mode with speed > 0
+  sends level 3 + its speed, else the level + speed 0. Same tables in the M688 exe; the M691's
+  skin has no Light / Breath controls.
 
 ## libdc mice (Qt + CEF qcef.exe, HTML UI view/, libdc.dll Delphi; M805 "FRC-ZYB", M906 "FRC-ZMA"; 04d9:b0d2)
 Decompile ghidra/out/libdc.c. Exports dcWrite / dcWriteProp / dcReadProp -> FUN_00500c0c / 00500df8 /

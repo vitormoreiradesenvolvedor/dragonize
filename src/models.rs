@@ -436,6 +436,9 @@ impl Model {
         if self.proto == Proto::Libdc {
             return (Some(&crate::dc::LIGHT), None);
         }
+        if self.proto == Proto::Mosart {
+            return (crate::mo::LIGHT_KEYS.contains(&self.key).then_some(&crate::mo::LIGHTS), None);
+        }
         (None, None)
     }
 
