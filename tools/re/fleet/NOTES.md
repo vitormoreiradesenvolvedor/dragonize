@@ -642,6 +642,22 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   +3 direction ff/00, +4 1 = colourful, +5..7 R G B (COLORREF order), +0xf / +0x11 mode specific;
   07 / 08 key table, 0x7e entries x 3 bytes at profile*stride + i, 0x38 per packet (stride 0x17a,
   K550 0x200 per its static header); 09/0a/0f/11 macros / per-key colours (not used).
+- Macros (2026-12-12, K552RGB-1 build, kbd.rs `hs_area`, `hs_library`, `hs_macros`): 09 / 0a read /
+  write the macro area from offset 0, one library for the 3 profiles. Apply (FUN_004376f0): 01,
+  0a area, 08 key tables, 02. Area (FUN_004398b0): u16 0x55aa, size, count, names flag, 8 bytes
+  left unwritten (malloc), u16 offset per macro; a macro = u16 event count, u8 cycles (record
+  +500, "Cycles"), u8 name length in UTF-16 units (0 without names), 4 bytes an event, the name.
+  Event: u16 (delay/10 & 0xfff) | kind<<12 | 0x8000 when pressed, then the data: kind 2 (page 7)
+  [01 mask] for the 8 modifier codes 1d 2a 38 15b 11d 36 138 15c, else [02 usage]; kind 1 (page 2)
+  f1 [01 01] f2 [01 02] f3 [01 04] f4 [05 01] f5 [05 ff]; kind 4 (page 1) [usage 00]; kind 3 (page
+  0xc) [usage lo hi] (not given by this build's FUN_00402450). The delay is the gap before the
+  event (recorder FUN_00430d60: GetTickCount - last). Names kept when the area with them fits
+  config byte 3 * 128 (cmd 03), dropped when only the area without them does, refused else
+  ("EXTRA_MACRO_TOO_LONG"). Key entry [05 01 n], n = place in the library (FUN_00439470). The
+  "Play macro once / repeat / until key down again" combo (record +0x1f8) is not in the area: the
+  hardware has cycles only. Emulated: `emu/hs_macro_fixture.py` (FUN_004398b0 + FUN_00439c50 on
+  150 random libraries -> src/hs_driver_macros.in). All 32 HidServ UI builds in the cache carry
+  the same serializer constants (0x55aa, 0x7f00, 0xfe0, 0xfff, 0x2000).
 - Key entry (FUN_004378a0): [02 02 usage] key, [02 01 mask] modifier, [01 01 1/2/4] mouse L/R/M,
   [01 05 01/ff] wheel, [03 lo hi] consumer, [05 01 n] macro, [05 02 00] / [05 05 n] functions,
   [05 00 00] Fn entries, 0 = disabled. Table index = column*8 + row of the K580 table; most builds
