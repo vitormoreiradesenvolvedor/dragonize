@@ -924,17 +924,27 @@ the variant that takes `delay + 3`. The delays accumulate, so each item's `delay
 
 Each action is **4 bytes**:
 
-    byte 0 = kind << 4 | (delay >> 16) & 0xf,  plus 0x80 when flags == 0 and kind is 1
+    byte 0 = kind << 4 | (delay >> 16) & 0xf,  plus 0x80 for a release (flags == 0), kinds 0-2
     byte 1 = (delay >> 8) & 0xff
     byte 2 = delay & 0xff
-    byte 3 = the HID usage
+    byte 3 = the HID usage, or the button bit, or the parameter
 
 `delay` is clamped to `0xfffff`, so it is 20 bits held big-endian across the low nibble of
-byte 0 and then bytes 1 and 2. `kind` is 1 for an ordinary key, 3 and 4 for the editor codes
-0xf8 and 0xf9, and 5 for the branch that negates its parameter; the `0x80` bit is only ever
-set for kind 1. Codes 0xf3 and 0xf4 become byte 3 = 0x10 and 0x8 on the device that supports
-them. An action whose usage cannot be resolved is dropped with
+byte 0 and then bytes 1 and 2. **Corrected 2026-12-11** (this said kind 1 for an ordinary key,
+which a write would have got wrong on every key): `kind` is **0 for an ordinary key** (its VK
+looked up in the 0x70-pair table), **1 for a modifier** (VK 0x10-0x12, 0x5b/0x5c, 0xa0-0xa5,
+mapped by a switch to 0xe0-0xe7), **2 for a mouse button** (editor codes 0xf0-0xf4 = bits 1, 2,
+4, 8, 0x10), 3 and 4 for the editor codes 0xf8 and 0xf9, and 5 for 0xf5 / 0xf6 (the second
+negating its parameter); 3-5 carry no release bit. `flags & 1` is the press: the editor's own
+timeline (`FUN_00402880`, InitByMacro) opens a bar on an action with it and closes the bar of the
+same key on one without, so the `0x80` the device holds marks the release, as `g5::macros`
+already read it. On the device whose object has 1 at `+0x10` of the one at `+0x10`, buttons 4
+and 5 swap (0xf3 -> 0x10, 0xf4 -> 8). An action whose usage cannot be resolved is dropped with
 `StMacro_To_HdMacro: get wrong hid` rather than written.
+
+All of this is no longer a reading: `tools/re/emu/g5_macro.py` runs `FUN_0048be50` itself under
+emulation against a model of it, and 9300 random macros (names up to 40 characters, every code
+0-0xff, delays across the clamp, both device types) agree byte for byte.
 
 That makes a directory entry's `size` exactly `1 + name_len + 4 * actions`, which is what its
 logger means by "include name size".
@@ -1058,3 +1068,29 @@ carries each rectangle's centre through the same fit. Run against the M694-RGB i
 a few pixels of the hand-placed marks (94 vs 95, 82 vs 81, 92 vs 93, the worst 134 vs 145),
 which is also what shows that the registry's picture is that render. Only the drawing is
 approximate: a button is addressed by its `off`, which is read from the package.
+
+## G5 macros written (2026-12-11)
+
+The block, read out of `FUN_0048c220` (the assembler `CDevG5KB::ApplySetting` calls before it
+sends anything) and `FUN_0048aa10` (SetMacro):
+
+- SetMacro is AccessData command 5, argument **0**, the whole block in one go, `total` bytes:
+  there is one Macro block, not one per layer (`dump` still asks arguments 0-3, to see what a
+  keyboard answers for the others). GetMacro (`FUN_0048aa60`) has no caller: the Windows app never
+  reads macros back, it keeps them itself.
+- Block = directory of `u16 addr, u16 size` per macro, then the records. `addr` counts from the
+  block's start (the running data offset plus `count * 4`).
+- Buffer ids from 1, given in the order the keys bound to a macro are met walking layers 0-3 and
+  each layer's editor keys; a macro bound to several keys is written once. Before each new macro
+  the assembler stops if the data already taken has reached `MacroBufferSize` (1024 in all 82
+  KB.ini that declare it).
+- A key bound to a macro: `keyinfo_to_hardware_code` (FUN_0048b7c0, major 5) gives
+  `03 mode count 00` from the macro object (`+0x0f` play mode: 0 -> `03 01 count`, 1 -> `03 02 01`
+  "until the key is released", 2 -> `03 04 01` "until any key is pressed"; `+0x0e` the count),
+  and the assembler puts `id - 1` in the last byte.
+
+Dragonize writes it (`g5::macro_record` / `macro_block` / `macro_key`, `kbd::g5_macro_block`)
+only over the cable, only when no key outside the window's layer 0 plays a macro (it would be
+renumbered), and keeps the block it replaces beside the key table. The records are held to the
+driver byte for byte (`g5_driver_macros.in`, 400 macros); the assembler and the binding are
+read, not run, since the assembler walks the app's macro manager objects.

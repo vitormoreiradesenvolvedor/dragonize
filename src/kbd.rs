@@ -177,6 +177,18 @@ pub struct Kbd {
 impl Kbd {
     /// Firmware code of `f` for this keyboard.
     pub fn code(&self, f: &KFunc) -> u32 {
+        if matches!(f, KFunc::Macro(_)) && (self.byk || self.xy || self.via.is_some() || self.hs.is_some() || self.du) {
+            return u32::MAX;
+        }
+        if let KFunc::Media(u) = *f {
+            let extra = MEDIA.iter().position(|m| m.0 == u).is_some_and(|i| i >= MEDIA_COMMON);
+            // the xyui and VIA tables answer for themselves; the default path is CDev916KB /
+            // CDevG5KB, whose driver encodes all twenty
+            let proven = self.xy || self.via.is_some() || !(self.byk || self.hs.is_some() || self.du);
+            if extra && !proven {
+                return u32::MAX;
+            }
+        }
         if self.byk {
             byk_code(f)
         } else if self.xy {
@@ -280,15 +292,41 @@ pub enum KFunc {
     Media(u16),
     Fn,
     Disabled,
+    /// the macro at this index of `KbConfig::macros`; only a CDevG5KB keyboard on its cable
+    /// holds one this app can write (`g5::macro_block`)
+    Macro(u8),
     Raw(u32),
 }
 
+/// What `KFunc::Macro(i)` is held as in a `KbConfig`: `03 00 00 i`. A macro binding the keyboard
+/// holds is `03 mode count id` with a mode of 1, 2 or 4, so the 0 here never collides with one.
+pub fn macro_code(i: u8) -> u32 {
+    3 | (i as u32) << 24
+}
+
+/// The index of a `macro_code`, when `c` is one.
+pub fn macro_index(c: u32) -> Option<u8> {
+    (c & 0x00ff_ffff == 3).then_some((c >> 24) as u8)
+}
+
 /// Media keys offered in the menu (usage, name).
-pub const MEDIA: [(u16, &str); 11] = [
+///
+/// The first eleven every keyboard family has. The rest are the ones the vendor's own drivers
+/// add on top, and only where a driver shows it: CDev916KB and CDevG5KB answer all twenty (both
+/// `keyinfo_to_hardware_code` run under emulation, tools/re/emu/k2h.py), the xyui and VIA
+/// keyboards the web ones of their own tables (`XY_MEDIA`, `VIA_MEDIA`). `Kbd::code` turns an
+/// extra away on the other families rather than send a usage their driver was never seen to.
+pub const MEDIA: [(u16, &str); 20] = [
     (0xcd, "Play/Pause"), (0xb7, "Stop"), (0xb6, "Previous"), (0xb5, "Next"), (0xe9, "Volume +"),
     (0xea, "Volume -"), (0xe2, "Mute"), (0x183, "Media player"), (0x18a, "Mail"), (0x192, "Calculator"),
     (0x223, "Browser"),
+    (0x194, "My computer"), (0x221, "Search"), (0x224, "Web back"), (0x225, "Web forward"),
+    (0x226, "Web stop"), (0x227, "Web refresh"), (0x22a, "Favorites"), (0x6f, "Brightness +"),
+    (0x70, "Brightness -"),
 ];
+
+/// Where the media keys every family has end in `MEDIA`.
+pub const MEDIA_COMMON: usize = 11;
 
 impl KFunc {
     pub fn decode(c: u32) -> KFunc {
@@ -300,6 +338,7 @@ impl KFunc {
             6 if (0xe0..=0xe7).contains(&b[3]) && b[1] == 0 && b[2] == 0 => KFunc::Key { usage: b[3], mods: 0 },
             7 if (0xf0..=0xf4).contains(&b[3]) && b[1] == 0 && b[2] == 0 => KFunc::Mouse(b[3] - 0xf0),
             4 if b[1] == 0 => KFunc::Media((b[2] as u16) << 8 | b[3] as u16),
+            3 if b[1] == 0 && b[2] == 0 => KFunc::Macro(b[3]),
             _ => KFunc::Raw(c),
         }
     }
@@ -312,6 +351,7 @@ impl KFunc {
             KFunc::Media(u) => ((u & 0xff) as u32) << 24 | ((u >> 8) as u32) << 16 | 4,
             KFunc::Fn => 0x20,
             KFunc::Disabled => 0,
+            KFunc::Macro(i) => macro_code(i),
             KFunc::Raw(c) => c,
         }
     }
@@ -328,6 +368,7 @@ fn byk_code(f: &KFunc) -> u32 {
         KFunc::Media(u) => ((u & 0xff) as u32) << 24 | ((u >> 8) as u32) << 16 | 1,
         KFunc::Fn => 0xb00000,
         KFunc::Disabled => 0,
+        KFunc::Macro(_) => u32::MAX,
         KFunc::Raw(c) => c,
     }
 }
@@ -362,6 +403,7 @@ fn xy_code(f: &KFunc) -> u32 {
         KFunc::Key { usage, .. } => usage as u32,
         KFunc::Media(u) => XY_MEDIA.iter().find(|m| m.1 == u).map_or(u32::MAX, |m| m.0 as u32),
         KFunc::Disabled => 1,
+        KFunc::Macro(_) => u32::MAX,
         KFunc::Raw(c) => c,
         KFunc::Mouse(_) | KFunc::Fn => u32::MAX,
     }
@@ -390,6 +432,7 @@ fn via_code(f: &KFunc) -> u32 {
         KFunc::Key { usage, mods } => ((mods & 0xf) as u32) << 8 | usage as u32,
         KFunc::Media(u) => VIA_MEDIA.iter().find(|m| m.1 == u).map_or(u32::MAX, |m| m.0 as u32),
         KFunc::Disabled => 0,
+        KFunc::Macro(_) => u32::MAX,
         KFunc::Raw(c) => c,
         KFunc::Mouse(_) | KFunc::Fn => u32::MAX,
     }
@@ -416,6 +459,7 @@ fn hs_code(f: &KFunc) -> u32 {
         KFunc::Mouse(n) if n < 3 => 0x0101 | 1 << (16 + n),
         KFunc::Media(u) => 3 | (u as u32 & 0xffff) << 8,
         KFunc::Disabled => 0,
+        KFunc::Macro(_) => u32::MAX,
         KFunc::Raw(c) => c,
         KFunc::Key { .. } | KFunc::Mouse(_) | KFunc::Fn => u32::MAX,
     }
@@ -445,6 +489,7 @@ fn du_code(f: &KFunc) -> u32 {
         KFunc::Media(u) => 0x30 | (u as u32 & 0xffff) << 8,
         KFunc::Fn => 0x01a0,
         KFunc::Disabled => 0,
+        KFunc::Macro(_) => u32::MAX,
         KFunc::Raw(c) => c,
         KFunc::Mouse(_) => u32::MAX,
     }
@@ -491,11 +536,31 @@ pub struct KbConfig {
     /// it wrote that (issue #2, over Bluetooth). Nothing writes the lighting while this is
     /// false.
     pub light_read: bool,
+    /// The macros `KFunc::Macro` points into, in the order the keyboard numbers them once
+    /// `order_macros` has run: the order their keys are first met in, as the driver numbers them.
+    pub macros: Vec<crate::model::Macro>,
 }
 
 impl KbConfig {
     pub fn new(general: Vec<u8>, matrix: Vec<u32>) -> KbConfig {
-        KbConfig { general, matrix, colours: Vec::new(), light_read: false }
+        KbConfig { general, matrix, colours: Vec::new(), light_read: false, macros: Vec::new() }
+    }
+
+    /// Bind `key` (a matrix slot) to the macro `m`, keeping one copy of each macro by name.
+    pub fn set_macro(&mut self, slot: usize, m: &crate::model::Macro) {
+        let i = match self.macros.iter().position(|x| x.name == m.name) {
+            Some(i) => {
+                self.macros[i] = m.clone();
+                i
+            }
+            None => {
+                self.macros.push(m.clone());
+                self.macros.len() - 1
+            }
+        };
+        if let Some(c) = self.matrix.get_mut(slot) {
+            *c = macro_code(i as u8);
+        }
     }
 
     pub fn blank(kb: &Kbd) -> KbConfig {
@@ -595,6 +660,8 @@ pub fn merged(kb: &Kbd, current: &KbConfig, want: &KbConfig) -> KbConfig {
         }
     }
     new.colours = want.colours.clone();
+    new.macros = want.macros.clone();
+    order_macros(kb, &mut new);
     new.set_mode(kb, want.mode(kb), kb.custom_index());
     for i in 0..kb.leds.len() {
         // only a mode the window actually holds something for. Taking all of them wrote the
@@ -605,6 +672,28 @@ pub fn merged(kb: &Kbd, current: &KbConfig, want: &KbConfig) -> KbConfig {
         }
     }
     new
+}
+
+/// Number the macros the way the driver numbers them (FUN_0048c220): in the order their keys
+/// come up walking the layout, each once, and drop the ones no key is bound to any more.
+pub fn order_macros(kb: &Kbd, c: &mut KbConfig) {
+    let mut order: Vec<u8> = Vec::new();
+    for k in kb.keys {
+        if let Some(i) = c.matrix.get(k.matrix as usize).and_then(|&v| macro_index(v)) {
+            if !order.contains(&i) && (i as usize) < c.macros.len() {
+                order.push(i);
+            }
+        }
+    }
+    let macros = order.iter().map(|&i| c.macros[i as usize].clone()).collect();
+    for k in kb.keys {
+        if let Some(v) = c.matrix.get_mut(k.matrix as usize) {
+            if let Some(i) = macro_index(*v) {
+                *v = order.iter().position(|&o| o == i).map_or(u32::MAX, |n| macro_code(n as u8));
+            }
+        }
+    }
+    c.macros = macros;
 }
 
 /// True when `a` and `b` agree on everything `merged` sets.
@@ -743,6 +832,9 @@ impl KbProfile {
             let c: Vec<u8> = self.cfg.colours.iter().flat_map(|c| c.to_le_bytes()).collect();
             let _ = writeln!(o, "Colours={}", hex(&c));
         }
+        for (i, m) in self.cfg.macros.iter().enumerate() {
+            let _ = writeln!(o, "Macro{i}={}", m.name);
+        }
         for (i, p) in self.palettes.iter().enumerate() {
             let _ = writeln!(o, "Palette{i}={}", p.iter().map(|c| format!("{c:06x}")).collect::<Vec<_>>().join(","));
         }
@@ -780,7 +872,12 @@ impl KbProfile {
             .collect();
         // a profile read from a file: its lighting did not come off a keyboard. `merged` starts
         // from what the keyboard answered, so the flag it is written with comes from there
-        Some(KbProfile { cfg: KbConfig { general, matrix, colours, light_read: false }, palettes })
+        // the macros by name: what they do is the macro library's, filled in when they are written
+        let macros = (0..)
+            .map_while(|i| sec.get(&format!("Macro{i}")))
+            .map(|n| crate::model::Macro::new(n))
+            .collect();
+        Some(KbProfile { cfg: KbConfig { general, matrix, colours, light_read: false, macros }, palettes })
     }
 }
 
@@ -1251,6 +1348,7 @@ fn g5_read(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
         }
     }
     let mut c = KbConfig::new(vec![0; kb.glen as usize], matrix);
+    g5_read_macros(d, id, kb, &b, &mut c);
     // the lighting the keyboard is showing, so the window says what is on it rather than what
     // the saved file last held.
     //
@@ -1263,6 +1361,39 @@ fn g5_read(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
         crate::g5::into_config(kb, &led, &mut c);
     }
     Ok(c)
+}
+
+/// How much of the Macro block is asked for: the driver never reads it back (GetMacro has no
+/// caller), so this is the size `dump` has had answered on hardware, which holds any block the
+/// driver can write (`MACRO_BUFFER` of records plus their directory).
+const G5_MACRO_READ: usize = 0x900;
+
+/// The macros the keys of layer `b` are bound to, out of the keyboard's Macro block, as macros
+/// of the window. A binding whose macro cannot be read stays as the raw entry it is.
+fn g5_read_macros(d: &Device, id: u8, kb: &Kbd, b: &[u8], c: &mut KbConfig) {
+    let bound = |e: &[u8]| <[u8; 4]>::try_from(e).ok().and_then(crate::g5::macro_of_key);
+    if !b.chunks(4).any(|e| bound(e).is_some()) {
+        return;
+    }
+    let Ok(blk) = crate::g5::read_block(d, id, crate::g5::Cmd::Macro, 0, G5_MACRO_READ) else { return };
+    let Some(recs) = crate::g5::macro_unblock(&blk) else { return };
+    let mut macros: Vec<crate::model::Macro> = recs
+        .iter()
+        .map(|r| {
+            let (name, acts) = crate::g5::macro_unrecord(r).unwrap_or_default();
+            let mut m = crate::model::Macro::new(&name);
+            m.steps = crate::g5::macro_steps(&acts);
+            m
+        })
+        .collect();
+    for k in kb.keys {
+        let at = 4 * k.matrix as usize;
+        let Some((mode, loops, n)) = b.get(at..at + 4).and_then(bound) else { continue };
+        let Some(m) = macros.get_mut(n as usize - 1) else { continue };
+        (m.mode, m.loops) = (mode, loops);
+        c.matrix[k.matrix as usize] = macro_code(n - 1);
+    }
+    c.macros = std::mem::take(&mut macros);
 }
 
 /// A keyboard on its 2.4 GHz dongle, which carries the blocks of the cable over the packets of
@@ -1366,6 +1497,7 @@ fn g5_write_keys(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> st
         )));
     }
     let mut now = was.clone();
+    let mut ours = vec![false; now.len() / 4];
     for k in kb.keys {
         let at = 4 * k.matrix as usize;
         let (Some(&want), Some(&have)) =
@@ -1373,7 +1505,20 @@ fn g5_write_keys(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> st
         else {
             continue;
         };
-        if want == have || want == u32::MAX || at + 4 > now.len() {
+        if at + 4 > now.len() {
+            continue;
+        }
+        if let Some(i) = macro_index(want) {
+            // the binding carries the macro's play mode, which can change with the key unchanged
+            let Some(m) = new.macros.get(i as usize) else {
+                return Err(std::io::Error::other(format!("nothing was written: the key at slot {} is bound to a macro that is not there", k.matrix)));
+            };
+            now[at..at + 4].copy_from_slice(&crate::g5::macro_key(m.mode, m.loops, i + 1));
+            ours[k.matrix as usize] = true;
+            continue;
+        }
+        ours[k.matrix as usize] = true;
+        if want == have || want == u32::MAX {
             continue;
         }
         let Some(bytes) = crate::g5::unentry(want) else {
@@ -1386,7 +1531,8 @@ fn g5_write_keys(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> st
         };
         now[at..at + 4].copy_from_slice(&bytes);
     }
-    if now == was {
+    let block = g5_macro_block(d, new, &now, &ours)?;
+    if now == was && block.is_none() {
         return Ok(());
     }
     let keep = crate::g5::kept_keys(d.found.model);
@@ -1399,7 +1545,17 @@ fn g5_write_keys(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> st
             keep.display()
         ))
     })?;
-    crate::g5::write_keys(d, &now)?;
+    // the driver's order: the key layers first, then the macros (`CDevG5KB::ApplySetting`)
+    if now != was {
+        crate::g5::write_keys(d, &now)?;
+    }
+    if let (Some(block), Some(id)) = (&block, crate::g5::of(&d.found)) {
+        crate::g5::write_block(d, id, crate::g5::Cmd::Macro, 0, block)?;
+        let back = crate::g5::read_block(d, id, crate::g5::Cmd::Macro, 0, G5_MACRO_READ)?;
+        if back.get(..block.len()) != Some(&block[..]) {
+            return Err(std::io::Error::other("the keyboard holds macros other than the ones written"));
+        }
+    }
     let back = crate::g5::read_keys(d)?;
     match back == now {
         true => Ok(()),
@@ -1410,8 +1566,65 @@ fn g5_write_keys(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> st
     }
 }
 
+/// The Macro block `new` needs, or nothing when the keyboard already holds it or no key of
+/// `new` is bound to a macro.
+///
+/// Its buffer ids are the ones `order_macros` numbered, which is how the driver numbers them,
+/// but only over the keys of layer 0, the one the window edits. A macro bound anywhere else (a
+/// key of another layer, or an entry of this one outside the layout) keeps the id it had, so a
+/// new block would leave it playing another macro: that is refused, as is the dongle, whose
+/// packets for this block nobody has seen.
+fn g5_macro_block(d: &Device, new: &KbConfig, now: &[u8], ours: &[bool]) -> std::io::Result<Option<Vec<u8>>> {
+    if !new.matrix.iter().any(|&c| macro_index(c).is_some()) {
+        return Ok(None);
+    }
+    let Some(id) = crate::g5::of(&d.found).filter(|_| d.found.dongle().is_none()) else {
+        return Err(std::io::Error::other("nothing was written: macros are written to this keyboard over its cable"));
+    };
+    if let Some(m) = new.macros.iter().find(|m| m.steps.is_empty()) {
+        return Err(std::io::Error::other(format!(
+            "nothing was written: the macro {:?} has no steps; it is not in the macro list any more",
+            m.name
+        )));
+    }
+    let recs: Vec<Vec<u8>> = new
+        .macros
+        .iter()
+        .map(|m| crate::g5::macro_acts(m).map(|a| crate::g5::macro_record(&m.name, &a)))
+        .collect::<Result<_, _>>()
+        .map_err(|e| std::io::Error::other(format!("nothing was written: {e}")))?;
+    let block = crate::g5::macro_block(&recs).map_err(|e| std::io::Error::other(format!("nothing was written: {e}")))?;
+    let had = crate::g5::read_block(d, id, crate::g5::Cmd::Macro, 0, G5_MACRO_READ)?;
+    if had.get(..block.len()) == Some(&block[..]) {
+        return Ok(None);
+    }
+    let elsewhere = |b: &[u8], mine: &dyn Fn(usize) -> bool| b.chunks(4).enumerate().any(|(i, e)| e[0] == 3 && !mine(i));
+    if elsewhere(now, &|i| ours.get(i).copied().unwrap_or(false)) {
+        return Err(std::io::Error::other(
+            "nothing was written: an entry of the key table outside this layout plays a macro, and a new macro list would renumber it",
+        ));
+    }
+    for layer in 1..4u8 {
+        if let Ok(b) = crate::g5::read_block(d, id, crate::g5::Cmd::Matrix, layer, crate::g5::MATRIX_BLOCK) {
+            if elsewhere(&b, &|_| false) {
+                return Err(std::io::Error::other(format!(
+                    "nothing was written: a key of layer {layer} plays a macro, and a new macro list would renumber it"
+                )));
+            }
+        }
+    }
+    let keep = crate::g5::kept_macros(d.found.model);
+    if let Some(dir) = keep.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(&keep, &had).map_err(|e| {
+        std::io::Error::other(format!("the macros could not be kept at {}, so nothing was written: {e}", keep.display()))
+    })?;
+    Ok(Some(block))
+}
+
 fn g5_write(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io::Result<()> {
-    if new.matrix != current.matrix {
+    if new.matrix != current.matrix || new.matrix.iter().any(|&c| macro_index(c).is_some()) {
         g5_write_keys(d, kb, new, current)?;
     }
     if !new.light_read {
@@ -1461,6 +1674,9 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
     // them that is decoded
     if d.found.dongle().is_some() || d.found.g5().is_some() {
         return g5_write(d, kb, new, current);
+    }
+    if new.matrix.iter().any(|&c| macro_index(c).is_some()) {
+        return Err(std::io::Error::other("nothing was written: this keyboard does not take macros from this app"));
     }
     if let Some(v) = &kb.via {
         return via_write(d, kb, v, new, current, palettes);
@@ -1941,6 +2157,58 @@ mod tests {
     }
 
     use super::*;
+
+    /// Macros are numbered as the driver numbers them, in the order their keys come up, and a
+    /// macro no key is bound to any more is dropped rather than written.
+    #[test]
+    fn macros_are_numbered_in_the_order_their_keys_come_up() {
+        use crate::model::{Macro, PlayMode};
+        let kb = crate::models::identify_kbds(0x258a, 0x010c, [3, 0, 0, 0, 1, 0x20])[0].kb.unwrap();
+        let mut c = KbConfig::blank(kb);
+        let (a, b, unused) = (Macro::new("a"), Macro::new("b"), Macro::new("unused"));
+        let slot = |n: usize| kb.keys[n].matrix as usize;
+        c.set_macro(slot(9), &a);
+        c.set_macro(slot(3), &b);
+        c.set_macro(slot(5), &unused);
+        c.set_macro(slot(5), &a);
+        let mut b2 = b.clone();
+        b2.mode = PlayMode::Toggle;
+        c.set_macro(slot(7), &b2);
+        assert_eq!(c.macros.len(), 3);
+        let current = KbConfig::blank(kb);
+        let new = merged(kb, &current, &c);
+        assert_eq!(new.macros.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+        assert_eq!(new.macros[0].mode, PlayMode::Toggle, "the last binding's copy of a macro is the one kept");
+        assert_eq!(new.matrix[slot(3)], macro_code(0));
+        assert_eq!(new.matrix[slot(7)], macro_code(0));
+        assert_eq!(new.matrix[slot(5)], macro_code(1));
+        assert_eq!(new.matrix[slot(9)], macro_code(1));
+        assert_eq!(KFunc::decode(macro_code(1)), KFunc::Macro(1));
+        assert_eq!(crate::g5::unentry(macro_code(1)), Some([3, 0, 0, 1]), "never sent as it is: g5_write_keys replaces it");
+    }
+
+    /// Only the default family path (CDev916KB / CDevG5KB) can be given a macro; every other
+    /// family turns it away, and the macro names survive the profile file.
+    #[test]
+    fn a_macro_binding_is_kept_by_name_and_refused_where_it_cannot_go() {
+        let kb = crate::models::identify_kbds(0x258a, 0x010c, [3, 0, 0, 0, 1, 0x20])[0].kb.unwrap();
+        assert_eq!(kb.code(&KFunc::Macro(2)), macro_code(2));
+        for m in crate::models::MODELS {
+            let Some(k) = m.kb else { continue };
+            if k.byk || k.xy || k.via.is_some() || k.hs.is_some() || k.du {
+                assert_eq!(k.code(&KFunc::Macro(0)), u32::MAX, "{}", m.name);
+            }
+        }
+        let mut pr = KbProfile::blank(kb);
+        pr.cfg.set_macro(kb.keys[4].matrix as usize, &crate::model::Macro::new("Burst, x3"));
+        let dir = std::env::temp_dir().join(format!("dragonize-kbmacro-{}", std::process::id()));
+        let f = dir.join("Keyboard.ini");
+        pr.save(&f).unwrap();
+        let back = KbProfile::load(&f, kb).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(back.cfg.macros.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Burst, x3"]);
+        assert_eq!(back.cfg.matrix, pr.cfg.matrix);
+    }
 
     /// A window holding nothing for a mode must not write anything into it.
     ///

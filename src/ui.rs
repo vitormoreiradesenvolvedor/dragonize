@@ -417,6 +417,8 @@ enum MenuAct {
     InsertDelay,
     /// keyboards: firmware code for the key
     KSet(u32),
+    /// keyboards: bind the key to this macro of the macro list
+    KMacro(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -1024,7 +1026,14 @@ impl State {
             }
         }
         let held = self.kdev.take();
-        let want = self.kprof.clone()?;
+        let mut want = self.kprof.clone()?;
+        // a macro's steps are the macro list's: the key only names it, and may have been bound
+        // before the macro was last edited
+        for m in want.cfg.macros.iter_mut() {
+            if let Some(lib) = self.macros.iter().find(|x| x.name == m.name) {
+                *m = lib.clone();
+            }
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let r = (|| -> Result<(Device, crate::kbd::KbConfig), String> {
@@ -1327,6 +1336,8 @@ impl State {
             }
             (MenuOwner::Button(b), MenuAct::MacroManager) => self.open_macro_manager(Some(b)),
             (MenuOwner::Key(k), MenuAct::KSet(c)) => self.kset(k, c),
+            (MenuOwner::Key(k), MenuAct::KMacro(i)) => self.kset_macro(k, i),
+            (MenuOwner::Key(_), MenuAct::MacroManager) => self.open_macro_manager(None),
             (MenuOwner::Key(k), MenuAct::AssignKey) => {
                 let kb = crate::models::current().kb.expect("keyboard");
                 let key = match kb.func(self.kcode(k)) {
@@ -1968,6 +1979,20 @@ impl State {
         }
     }
 
+    fn kset_macro(&mut self, k: usize, i: usize) {
+        let (Some(kb), Some(m)) = (crate::models::current().kb, self.macros.get(i).cloned()) else { return };
+        if let (Some(pr), Some(key)) = (&mut self.kprof, kb.keys.get(k)) {
+            pr.cfg.set_macro(key.matrix as usize, &m);
+        }
+    }
+
+    /// Whether the keyboard being edited takes macros from this app: a CDevG5KB keyboard on its
+    /// cable (`kbd::g5_macro_block`), the only kind whose macro block has been read out of its
+    /// driver and proved against it.
+    fn kbd_macros(&self) -> bool {
+        self.kdev.as_ref().is_some_and(|(d, _)| d.found.g5().is_some() && d.found.dongle().is_none())
+    }
+
     fn kset(&mut self, k: usize, code: u32) {
         if let (Some(kb), Some(pr)) = (crate::models::current().kb, &mut self.kprof) {
             if let Some(key) = kb.keys.get(k) {
@@ -1983,7 +2008,7 @@ impl State {
         let Some(kb) = crate::models::current().kb else { return Vec::new() };
         let def = kb.keys.get(k).map_or(u32::MAX, |key| key.default);
         if def != u32::MAX {
-            v.push(MenuItem::leaf(format!("{} ({})", s.s("KBD", 2), kfunc_label(s, kb, def)), MenuAct::KSet(def)));
+            v.push(MenuItem::leaf(format!("{} ({})", s.s("KBD", 2), kfunc_label(s, kb, &[], def)), MenuAct::KSet(def)));
         }
         v.push(MenuItem::leaf(fs(6), MenuAct::AssignKey));
         if kb.combos() {
@@ -1994,8 +2019,20 @@ impl State {
             let mouse = [1, 2, 3, 5, 4].iter().enumerate().map(|(i, &n)| MenuItem::leaf(fs(n), MenuAct::KSet(kb.code(&KFunc::Mouse(i as u8))))).collect();
             v.push(MenuItem::sub(s.s("KBD", 3), mouse));
         }
-        let media = MEDIA.iter().map(|&(u, _)| MenuItem::leaf(media_label(s, u), MenuAct::KSet(kb.code(&KFunc::Media(u))))).collect();
+        // a function this keyboard's family cannot hold encodes as u32::MAX, which the write
+        // then leaves alone: offering it would be a menu entry that silently does nothing
+        let media = MEDIA
+            .iter()
+            .map(|&(u, _)| (u, kb.code(&KFunc::Media(u))))
+            .filter(|&(_, c)| c != u32::MAX)
+            .map(|(u, c)| MenuItem::leaf(media_label(s, u), MenuAct::KSet(c)))
+            .collect();
         v.push(MenuItem::sub(fs(10), media));
+        if self.kbd_macros() {
+            let mut mac = vec![MenuItem { label: s.g("MACRO", 1), act: Some(MenuAct::MacroManager), sub: Vec::new(), arrow: true }];
+            mac.extend(self.macros.iter().enumerate().map(|(i, m)| MenuItem::leaf(m.name.clone(), MenuAct::KMacro(i))));
+            v.push(MenuItem::sub(fs(100), mac));
+        }
         v.push(MenuItem::leaf(fs(16), MenuAct::KSet(kb.code(&KFunc::Disabled))));
         v
     }
@@ -2124,8 +2161,9 @@ impl State {
             Some(i) if !self.kremap(kb, i) => s.s("KBD", 19),
             Some(i) => {
                 let k = &kb.keys[i];
-                let now = kfunc_label(s, kb, self.kcode(i));
-                if k.default == u32::MAX { now } else { format!("{}  →  {now}", kfunc_label(s, kb, k.default)) }
+                let macros = self.kprof.as_ref().map_or(&[][..], |p| &p.cfg.macros[..]);
+                let now = kfunc_label(s, kb, macros, self.kcode(i));
+                if k.default == u32::MAX { now } else { format!("{}  →  {now}", kfunc_label(s, kb, &[], k.default)) }
             }
             // Jieli keyboards: lighting only, no key to click
             None if kb.keys.is_empty() => s.s("KBD", 18),
@@ -3375,7 +3413,7 @@ impl State {
 // ------------------------------------------------------------------ free helpers
 
 /// Name of a keyboard key's firmware code, as the menus show it.
-fn kfunc_label(s: &Strings, kb: &crate::kbd::Kbd, c: u32) -> String {
+fn kfunc_label(s: &Strings, kb: &crate::kbd::Kbd, macros: &[Macro], c: u32) -> String {
     use crate::kbd::KFunc;
     if c == u32::MAX {
         // VIA keyboards before the first read
@@ -3397,6 +3435,7 @@ fn kfunc_label(s: &Strings, kb: &crate::kbd::Kbd, c: u32) -> String {
         KFunc::Media(u) => media_label(s, u),
         KFunc::Disabled => s.g("FUNCTION_STRING", 16),
         KFunc::Fn => s.s("KBD", 5),
+        KFunc::Macro(i) => macros.get(i as usize).map_or_else(|| s.g("FUNCTION_STRING", 100), |m| m.name.clone()),
         KFunc::Raw(c) => format!("{c:08X}"),
     }
 }
@@ -3423,7 +3462,8 @@ fn kbd_key_name(u: u8) -> String {
 fn media_label(s: &Strings, u: u16) -> String {
     match crate::kbd::MEDIA.iter().position(|m| m.0 == u) {
         Some(i) if i < 8 => s.g("MEDIA", i as u32 + 1),
-        Some(i) => s.s("KBD", 12 + (i as u32 - 8)),
+        Some(i) if i < crate::kbd::MEDIA_COMMON => s.s("KBD", 12 + (i as u32 - 8)),
+        Some(i) => s.s("KMEDIA", (i - crate::kbd::MEDIA_COMMON) as u32 + 1),
         None => format!("0x{u:03X}"),
     }
 }

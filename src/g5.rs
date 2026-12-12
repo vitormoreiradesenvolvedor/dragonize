@@ -201,8 +201,17 @@ pub fn psd(d: &Device) -> Option<[u8; 6]> {
 /// * a modifier pressed on its own is a bit here (`00 02 00 00` for left shift) and the usage
 ///   0xe0 + that bit's place there (`06 00 00 e1`), which is what cost ten of the ninety-nine
 ///   keys when the dump in issue #2 was first scored against the registry;
-/// * a media key is kind 2 with one usage byte here, kind 4 with two there;
+/// * a media key is kind 2 here and kind 4 there, its 16-bit usage in the same two bytes
+///   (`02 00 01 83` / `04 00 01 83`, the 0x183 of the media player);
+/// * a mouse button is `01 n 01 00` here, n from 1, and `07 00 00 f0+n-1` there;
 /// * the Fn key is kind 0x0d here and the bare 0x20 there.
+///
+/// Every one of these was checked against the driver itself rather than read off it: both of its
+/// `keyinfo_to_hardware_code` (CDev916KB's FUN_004872f0, which is the registry's format, and
+/// CDevG5KB's FUN_0048b7c0, which is this block's) were run under emulation over 67636 key
+/// bindings (tools/re/emu/k2h.py), and the test against `g5_driver_keys.in` holds the result.
+/// That run is what found the mouse buttons going out in the registry's own shape and the
+/// two-byte media keys read back as the wrong key.
 ///
 /// Anything else, which is the kinds 7 and 8 that only the Fn layer uses, is left as it is and
 /// reads back as `KFunc::Raw`, since nothing here knows what it means yet.
@@ -225,7 +234,10 @@ pub fn unentry(v: u32) -> Option<[u8; 4]> {
         (0x20, 0, 0, 0) => [0x0d, 0, 0, 0],
         (6, 0, 0, u) if (0xe0..=0xe7).contains(&u) => [0, 1 << (u - 0xe0), 0, 0],
         (0, 0, m, u) => [0, m, 0, u],
-        (4, 0, 0, u) => [2, 0, 0, u],
+        (4, 0, hi, lo) => [2, 0, hi, lo],
+        // left, right, middle, back, forward: `07 00 00 f0` is the registry's left button, and
+        // passing it through as it is would put a kind 7 here, which is a Fn-layer function
+        (7, 0, 0, u) if (0xf0..=0xf4).contains(&u) => [1, u - 0xef, 1, 0],
         (k, m, x, u) if !matches!(k, 0 | 2 | 4 | 6 | 0x0d | 0x20) => [k, m, x, u],
         _ => return None,
     })
@@ -245,7 +257,9 @@ pub fn entry(e: &[u8]) -> u32 {
         (0x0d, 0, 0) => 0x20,
         (0, m, 0) if m.count_ones() == 1 => u32::from_le_bytes([6, 0, 0, 0xe0 + m.trailing_zeros() as u8]),
         (0, m, u) => u32::from_le_bytes([0, 0, m, u]),
-        (2, 0, u) => u32::from_le_bytes([4, 0, 0, u]),
+        // the high byte of the usage is `x`: dropping it read the media player's 0x183 as 0x83
+        (2, 0, u) => u32::from_le_bytes([4, 0, x, u]),
+        (1, n @ 1..=5, 0) if x == 1 => u32::from_le_bytes([7, 0, 0, 0xef + n]),
         _ => u32::from_le_bytes([kind, mods, x, usage]),
     }
 }
@@ -455,6 +469,11 @@ pub fn write_keys(d: &Device, b: &[u8]) -> std::io::Result<()> {
 /// Where the key table a write is about to replace is kept, beside the lighting's.
 pub fn kept_keys(model: &crate::models::Model) -> std::path::PathBuf {
     crate::model::config_dir().join(format!("{}-keys-before.bin", model.key))
+}
+
+/// Where the Macro block a write is about to replace is kept.
+pub fn kept_macros(model: &crate::models::Model) -> std::path::PathBuf {
+    crate::model::config_dir().join(format!("{}-macros-before.bin", model.key))
 }
 
 /// The configuration block, however this keyboard is attached.
@@ -724,7 +743,10 @@ pub fn matrix(b: &[u8]) -> String {
     use std::fmt::Write;
     let mut o = String::from("  the same block as keys, six to a column of the matrix:\n");
     for (i, e) in b.chunks(4).enumerate() {
+        let bound = <[u8; 4]>::try_from(e).ok().and_then(macro_of_key);
         let name = match crate::kbd::KFunc::decode(entry(e)) {
+            _ if bound.is_some() => format!("macro {}", bound.map_or(0, |b| b.2)),
+            crate::kbd::KFunc::Macro(i) => format!("macro? {i}"),
             crate::kbd::KFunc::Disabled => "-".to_string(),
             crate::kbd::KFunc::Key { usage, mods: 0 } => crate::device::usage_key(usage),
             crate::kbd::KFunc::Key { usage, mods } => format!("{mods:#04x}+{}", crate::device::usage_key(usage)),
@@ -757,9 +779,9 @@ pub fn matrix(b: &[u8]) -> String {
 /// ```
 ///
 /// The delay is 20 bits, so it is held big-endian across the low nibble of byte 0 and then the
-/// next two. Printed, never written: no keyboard here has a macro in it, so this has not been
-/// read back off hardware and writing from an understanding that has not been seen to be right
-/// would put the wrong bytes in a keyboard's flash.
+/// next two. Kind 0 is an ordinary key, 1 a modifier, 2 a mouse button. `macro_record` and
+/// `macro_block` write this, held byte for byte to the driver's serializer run under emulation
+/// (tools/re/emu/g5_macro_fixture.py); no keyboard has yet been seen to play one back.
 pub fn macros(b: &[u8]) -> String {
     use std::fmt::Write;
     let u16_at = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as usize;
@@ -807,6 +829,183 @@ pub fn macros(b: &[u8]) -> String {
         }
     }
     o
+}
+
+/// One action of a macro as a CDevG5KB keyboard holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MacAct {
+    /// 0 an ordinary key, 1 a modifier, 2 a mouse button, 3-5 the driver's parameterised ones
+    pub kind: u8,
+    /// a press (the editor's `flags & 1`); the device marks the release with 0x80
+    pub press: bool,
+    /// what passes before the next action, in ms
+    pub delay: u32,
+    /// the HID usage, the button bit, or the parameter
+    pub value: u8,
+}
+
+/// Longest name a record carries, in UTF-16 units (the driver's `wcsnlen(name, 0x1e)`).
+pub const MACRO_NAME: usize = 0x1e;
+/// Bytes of macro the keyboard keeps (`MacroBufferSize`, 1024 in all 82 KB.ini that declare it).
+pub const MACRO_BUFFER: usize = 1024;
+
+/// One macro as the driver's serializer (FUN_0048be50) writes it: the name's length in bytes,
+/// the name as UTF-16 (at most `MACRO_NAME` units, up to its first NUL), then four bytes an
+/// action. An action whose value is 0 is left out, as the driver leaves out one whose usage it
+/// cannot find. Held to the driver byte for byte by `the_records_are_the_drivers_own`.
+pub fn macro_record(name: &str, acts: &[MacAct]) -> Vec<u8> {
+    let units: Vec<u16> = name.encode_utf16().take_while(|&u| u != 0).take(MACRO_NAME).collect();
+    let mut o = vec![(units.len() * 2) as u8];
+    o.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+    for a in acts.iter().filter(|a| a.value != 0) {
+        // the driver compares the delay as a signed int, so only a positive one is clamped
+        let d = if a.delay as i32 > 0xfffff { 0xfffff } else { a.delay };
+        let mut b0 = a.kind << 4 | (d >> 16) as u8 & 0xf;
+        if a.kind < 3 && !a.press {
+            b0 |= 0x80;
+        }
+        o.extend([b0, (d >> 8) as u8, d as u8, a.value]);
+    }
+    o
+}
+
+/// A record read back: its name and actions, or nothing when it does not hold together.
+pub fn macro_unrecord(r: &[u8]) -> Option<(String, Vec<MacAct>)> {
+    let n = *r.first()? as usize;
+    if n % 2 != 0 || 1 + n > r.len() || (r.len() - 1 - n) % 4 != 0 {
+        return None;
+    }
+    let units: Vec<u16> = r[1..1 + n].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let acts = r[1 + n..]
+        .chunks(4)
+        .map(|a| MacAct {
+            kind: a[0] >> 4 & 7,
+            press: a[0] & 0x80 == 0,
+            delay: (a[0] as u32 & 0xf) << 16 | (a[1] as u32) << 8 | a[2] as u32,
+            value: a[3],
+        })
+        .collect();
+    Some((String::from_utf16_lossy(&units), acts))
+}
+
+/// The Macro block of a set of records, as FUN_0048c220 assembles it: a directory of
+/// `u16 addr, u16 size` per record, `addr` counted from the start of the block, then the
+/// records one after the other. The driver stops taking macros once the records already in
+/// reach `MACRO_BUFFER`; this refuses instead of leaving keys bound to a macro it dropped.
+pub fn macro_block(records: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+    let dir = records.len() * 4;
+    let mut o = Vec::with_capacity(dir);
+    let mut used = 0usize;
+    for (i, r) in records.iter().enumerate() {
+        if used >= MACRO_BUFFER {
+            return Err(format!("the keyboard keeps {MACRO_BUFFER} bytes of macros and macro {} does not fit", i + 1));
+        }
+        o.extend(((dir + used) as u16).to_le_bytes());
+        o.extend((r.len() as u16).to_le_bytes());
+        used += r.len();
+    }
+    if dir + used > u16::MAX as usize {
+        return Err("the macros do not fit in a block".into());
+    }
+    for r in records {
+        o.extend(r);
+    }
+    Ok(o)
+}
+
+/// The records of a Macro block, in buffer-id order, or nothing when its directory does not
+/// hold together.
+pub fn macro_unblock(b: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let u16_at = |i: usize| Some(u16::from_le_bytes([*b.get(i)?, *b.get(i + 1)?]) as usize);
+    let dir = u16_at(0)?;
+    if dir == 0 {
+        return Some(Vec::new());
+    }
+    if dir % 4 != 0 {
+        return None;
+    }
+    (0..dir / 4)
+        .map(|i| {
+            let (at, len) = (u16_at(i * 4)?, u16_at(i * 4 + 2)?);
+            (len > 0).then(|| b.get(at..at + len).map(<[u8]>::to_vec)).flatten()
+        })
+        .collect()
+}
+
+/// The key-matrix entry of a key bound to the macro with buffer id `id` (from 1):
+/// `keyinfo_to_hardware_code` gives `03 mode count 00` for the macro's play mode (`+0x0f`:
+/// 0 = `count` times, 1 = until the key is released, 2 = until any key is pressed), and the
+/// block assembler puts `id - 1` in the last byte.
+pub fn macro_key(mode: crate::model::PlayMode, loops: u32, id: u8) -> [u8; 4] {
+    use crate::model::PlayMode;
+    match mode {
+        PlayMode::Loop => [3, 1, loops.clamp(1, 255) as u8, id - 1],
+        PlayMode::WhileHeld => [3, 2, 1, id - 1],
+        PlayMode::Toggle => [3, 4, 1, id - 1],
+    }
+}
+
+/// The play mode, loop count and buffer id of a macro binding, as `macro_key` writes one.
+pub fn macro_of_key(e: [u8; 4]) -> Option<(crate::model::PlayMode, u32, u8)> {
+    use crate::model::PlayMode;
+    match e {
+        [3, 1, n, i] => Some((PlayMode::Loop, n as u32, i + 1)),
+        [3, 2, _, i] => Some((PlayMode::WhileHeld, 1, i + 1)),
+        [3, 4, _, i] => Some((PlayMode::Toggle, 1, i + 1)),
+        _ => None,
+    }
+}
+
+/// Mouse buttons by the name the macro editor gives them, and the bit the record holds.
+const MAC_BUTTONS: [(&str, u8); 5] =
+    [("Mouse Left", 1), ("Mouse Right", 2), ("Mouse Middle", 4), ("Mouse Back", 8), ("Mouse Forward", 0x10)];
+
+/// The window's macro as the actions of a record. A delay row becomes the delay of the action
+/// before it, which is where the driver's timeline keeps it; delays before the first action
+/// have nowhere to go and are dropped. A key the record cannot hold refuses the whole macro.
+pub fn macro_acts(m: &crate::model::Macro) -> Result<Vec<MacAct>, String> {
+    use crate::model::Action;
+    let mut v: Vec<MacAct> = Vec::new();
+    for s in &m.steps {
+        let press = match s.action {
+            Action::Delay => {
+                if let Some(a) = v.last_mut() {
+                    a.delay = a.delay.saturating_add(s.ms);
+                }
+                continue;
+            }
+            Action::Down => true,
+            Action::Up => false,
+        };
+        let (kind, value) = match MAC_BUTTONS.iter().find(|b| b.0 == s.key) {
+            Some(&(_, bit)) => (2, bit),
+            None => match crate::device::key_usage(&s.key) {
+                Some(u @ 0xe0..=0xe7) => (1, u),
+                Some(u) if u != 0 => (0, u),
+                _ => return Err(format!("the key {:?} of macro {:?} cannot be held in this keyboard", s.key, m.name)),
+            },
+        };
+        v.push(MacAct { kind, press, delay: 0, value });
+    }
+    Ok(v)
+}
+
+/// The steps of the window's macro editor for a record's actions, the inverse of `macro_acts`.
+pub fn macro_steps(acts: &[MacAct]) -> Vec<crate::model::MacroStep> {
+    use crate::model::{Action, MacroStep};
+    let mut v = Vec::new();
+    for a in acts {
+        let key = match a.kind {
+            2 => MAC_BUTTONS.iter().find(|b| b.1 == a.value).map_or_else(|| format!("Mouse {:#x}", a.value), |b| b.0.into()),
+            0 | 1 => crate::device::usage_key(a.value),
+            k => format!("action {k} {:#04x}", a.value),
+        };
+        v.push(MacroStep { action: if a.press { Action::Down } else { Action::Up }, key, ms: 0 });
+        if a.delay > 0 {
+            v.push(MacroStep { action: Action::Delay, key: String::new(), ms: a.delay });
+        }
+    }
+    v
 }
 
 /// What a Game block holds: the colour of every key in game mode, not a key table.
@@ -1103,6 +1302,162 @@ mod tests {
         assert!(shapes.len() >= 4, "only these kinds were exercised: {shapes:?}");
     }
 
+    include!("g5_driver_keys.in");
+
+    /// Every key binding the registry can hold goes out as the bytes the vendor's own driver
+    /// writes for it, and reads back as the same binding.
+    ///
+    /// The table is the driver's two converters run side by side under emulation over 67636
+    /// bindings (tools/re/emu/k2h.py): for each, what CDev916KB makes of it, which is what the
+    /// registry holds, and what CDevG5KB makes of it, which is what this block holds. Before it,
+    /// the five mouse buttons went out in the registry's shape (`07 00 00 f0` where the driver
+    /// writes `01 01 01 00`) and the eleven media keys with a 16-bit usage were refused.
+    #[test]
+    fn every_binding_is_written_as_the_drivers_own_converter_writes_it() {
+        let mut n = 0;
+        for &u in &PLAIN_USAGES {
+            for m in 0..=255u8 {
+                let reg = u32::from_le_bytes([0, 0, m, u]);
+                assert_eq!(unentry(reg), Some([0, m, 0, u]), "{reg:#010x}");
+                assert_eq!(entry(&[0, m, 0, u]), reg, "{reg:#010x} read back");
+                n += 1;
+            }
+        }
+        for &(reg, g5) in &OTHER {
+            let want = g5.to_le_bytes();
+            assert_eq!(unentry(reg), Some(want), "registry {reg:#010x}: the driver writes {want:02x?}");
+            assert_eq!(entry(&want), reg, "the driver's {want:02x?} reads back as another binding");
+            n += 1;
+        }
+        assert_eq!(n, 28672 + 37);
+    }
+
+    /// Every media key the window offers a CDev916KB or CDevG5KB keyboard is one the driver's
+    /// converter makes, and goes out as the bytes it makes for it.
+    #[test]
+    fn every_media_key_offered_is_one_the_driver_encodes() {
+        for &(u, name) in crate::kbd::MEDIA.iter() {
+            let reg = crate::kbd::KFunc::Media(u).encode();
+            let Some(&(_, g5)) = OTHER.iter().find(|p| p.0 == reg) else {
+                panic!("{name} ({u:#x}) is {reg:#010x}, which neither converter of the driver makes");
+            };
+            assert_eq!(unentry(reg), Some(g5.to_le_bytes()), "{name}");
+        }
+    }
+
+    include!("g5_driver_macros.in");
+
+    /// The driver's own editor codes, read the way its serializer reads them: a modifier's
+    /// virtual key by its switch, the mouse codes, the parameterised ones, the rest through the
+    /// virtual-key table. Test-only, to give `macro_record` the same input the driver had.
+    fn driver_act(code: u16, flags: u16, delay: u32, param: u32, swap: bool) -> Option<MacAct> {
+        let m = |v| Some((1, v));
+        let (kind, mut value) = match code {
+            0x10 | 0xa0 => m(0xe1),
+            0x11 | 0xa2 => m(0xe0),
+            0x12 | 0xa4 => m(0xe2),
+            0x5b => m(0xe3),
+            0x5c => m(0xe7),
+            0xa1 => m(0xe5),
+            0xa3 => m(0xe4),
+            0xa5 => m(0xe6),
+            0xf0..=0xf4 => Some((2, 1u8 << (code - 0xf0))),
+            0xf5 => Some((5, param as u8)),
+            0xf6 => Some((5, (param as u8).wrapping_neg())),
+            0xf8 => Some((3, param as u8)),
+            0xf9 => Some((4, param as u8)),
+            _ => None,
+        }
+        .filter(|&(_, v)| v != 0)
+        .unwrap_or_else(|| {
+            let kind = match code { 0xf5 | 0xf6 => 5, 0xf8 => 3, 0xf9 => 4, _ => 0 };
+            (kind, VK_HID.iter().find(|p| p.1 as u16 == code).map_or(0, |p| p.0))
+        });
+        if swap && kind != 0 && (code == 0xf3 || code == 0xf4) {
+            value = if code == 0xf3 { 0x10 } else { 8 };
+        }
+        Some(MacAct { kind, press: flags != 0, delay, value })
+    }
+
+    /// Every record the driver made, made again here from the same macro.
+    #[test]
+    fn the_records_are_the_drivers_own() {
+        for (i, &(name, acts, devtype, want)) in DRIVER_MACROS.iter().enumerate() {
+            let acts: Vec<MacAct> = acts
+                .iter()
+                .take_while(|a| a.0 != 0)
+                .filter_map(|&(c, f, d, p)| driver_act(c, f, d, p, devtype == 1))
+                .collect();
+            assert_eq!(macro_record(name, &acts), want, "macro {i} {name:?}");
+            let (back, again) = macro_unrecord(want).expect("a record the driver made reads back");
+            assert_eq!(back, name.encode_utf16().take(MACRO_NAME).map(|u| char::from_u32(u as u32).unwrap()).collect::<String>());
+            assert_eq!(macro_record(&back, &again), want, "macro {i} rewritten from its reading");
+        }
+        assert_eq!(DRIVER_MACROS.len(), 400);
+    }
+
+    /// A macro of the window goes into a record and comes back out as the same steps.
+    #[test]
+    fn a_window_macro_survives_the_keyboard() {
+        use crate::model::{Action, Macro, MacroStep};
+        let st = |action, key: &str, ms| MacroStep { action, key: key.into(), ms };
+        let mut m = Macro::new("Combo");
+        m.steps = vec![
+            st(Action::Down, "LShift", 0),
+            st(Action::Delay, "", 30),
+            st(Action::Down, "A", 0),
+            st(Action::Delay, "", 0x123456),
+            st(Action::Up, "A", 0),
+            st(Action::Up, "LShift", 0),
+            st(Action::Down, "Mouse Back", 0),
+            st(Action::Delay, "", 5),
+            st(Action::Up, "Mouse Back", 0),
+        ];
+        let acts = macro_acts(&m).unwrap();
+        assert_eq!(acts[0], MacAct { kind: 1, press: true, delay: 30, value: 0xe1 });
+        let r = macro_record(&m.name, &acts);
+        assert_eq!(&r[..11], &[10, b'C', 0, b'o', 0, b'm', 0, b'b', 0, b'o', 0]);
+        // the long delay is clamped to the 20 bits the record has
+        assert_eq!(&r[15..19], &[0x0f, 0xff, 0xff, 0x04]);
+        let (name, back) = macro_unrecord(&r).unwrap();
+        assert_eq!(name, "Combo");
+        let mut want = m.steps.clone();
+        want[3].ms = 0xfffff;
+        assert_eq!(macro_steps(&back), want);
+        m.steps.push(st(Action::Down, "Mouse Sideways", 0));
+        assert!(macro_acts(&m).is_err());
+    }
+
+    /// The block FUN_0048c220 builds: directory, then the records, addresses past the directory.
+    #[test]
+    fn a_macro_block_is_assembled_as_the_driver_assembles_it() {
+        let a = macro_record("a", &[MacAct { kind: 0, press: true, delay: 1, value: 4 }]);
+        let b = macro_record("bb", &[]);
+        let blk = macro_block(&[a.clone(), b.clone()]).unwrap();
+        assert_eq!(&blk[..8], &[8, 0, a.len() as u8, 0, (8 + a.len()) as u8, 0, b.len() as u8, 0]);
+        assert_eq!(macro_unblock(&blk).unwrap(), vec![a.clone(), b]);
+        assert!(macros(&blk).contains("2 macro(s)"));
+        assert_eq!(macro_unblock(&[0u8; 16]).unwrap(), Vec::<Vec<u8>>::new());
+        // the driver stops once the records already taken fill the buffer
+        let big = vec![macro_record("x", &vec![MacAct { kind: 0, press: true, delay: 0, value: 4 }; 256]); 2];
+        assert!(macro_block(&big).is_err());
+        assert!(macro_block(&big[..1]).is_ok());
+    }
+
+    #[test]
+    fn a_macro_binding_carries_its_play_mode_and_buffer_id() {
+        use crate::model::PlayMode;
+        assert_eq!(macro_key(PlayMode::Loop, 3, 1), [3, 1, 3, 0]);
+        assert_eq!(macro_key(PlayMode::Loop, 0, 2), [3, 1, 1, 1]);
+        assert_eq!(macro_key(PlayMode::WhileHeld, 9, 3), [3, 2, 1, 2]);
+        assert_eq!(macro_key(PlayMode::Toggle, 9, 1), [3, 4, 1, 0]);
+        for k in [[3, 1, 7, 4], [3, 2, 1, 0], [3, 4, 1, 9]] {
+            let (m, n, id) = macro_of_key(k).unwrap();
+            assert_eq!(macro_key(m, n, id), k);
+        }
+        assert_eq!(macro_of_key([3, 0, 0, 0]), None);
+    }
+
     /// What cannot be reproduced is refused rather than guessed.
     #[test]
     fn a_key_whose_bytes_cannot_be_known_is_not_offered() {
@@ -1111,6 +1466,7 @@ mod tests {
         assert_eq!(unentry(u32::from_le_bytes([6, 0, 0, 0x04])), None);
         assert_eq!(unentry(u32::from_le_bytes([4, 1, 0, 0x04])), None);
         assert_eq!(unentry(u32::from_le_bytes([2, 0, 0, 0x04])), None);
+        assert_eq!(unentry(u32::from_le_bytes([7, 0, 0, 0xf5])), Some([7, 0, 0, 0xf5]), "not a button");
         // and the shapes it does fold come back exactly
         assert_eq!(unentry(u32::from_le_bytes([6, 0, 0, 0xe1])), Some([0, 2, 0, 0]));
         assert_eq!(unentry(u32::from_le_bytes([4, 0, 0, 0xb5])), Some([2, 0, 0, 0xb5]));
