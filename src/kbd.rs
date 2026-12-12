@@ -177,7 +177,7 @@ pub struct Kbd {
 impl Kbd {
     /// Firmware code of `f` for this keyboard.
     pub fn code(&self, f: &KFunc) -> u32 {
-        if matches!(f, KFunc::Macro(_)) && (self.byk || self.xy || self.via.is_some() || self.hs.is_some() || self.du) {
+        if matches!(f, KFunc::Macro(_)) && (self.byk || self.xy || self.hs.is_some() || self.du) {
             return u32::MAX;
         }
         if let KFunc::Media(u) = *f {
@@ -432,7 +432,8 @@ fn via_code(f: &KFunc) -> u32 {
         KFunc::Key { usage, mods } => ((mods & 0xf) as u32) << 8 | usage as u32,
         KFunc::Media(u) => VIA_MEDIA.iter().find(|m| m.1 == u).map_or(u32::MAX, |m| m.0 as u32),
         KFunc::Disabled => 0,
-        KFunc::Macro(_) => u32::MAX,
+        // a keycode of its own once the protocol version is known (`via_macro_base`)
+        KFunc::Macro(i) => macro_code(i),
         KFunc::Raw(c) => c,
         KFunc::Mouse(_) | KFunc::Fn => u32::MAX,
     }
@@ -440,6 +441,9 @@ fn via_code(f: &KFunc) -> u32 {
 
 fn via_func(c: u32) -> KFunc {
     let (usage, m) = ((c & 0xff) as u8, (c >> 8) & 0xf);
+    if let Some(i) = macro_index(c) {
+        return KFunc::Macro(i);
+    }
     match c {
         0 => KFunc::Disabled,
         _ if c > 0x1fff => KFunc::Raw(c),
@@ -979,14 +983,113 @@ fn via_index(v: u8) -> u8 {
     ((v as u16 * 4 + 127) / 255) as u8
 }
 
+// ------------------------------------------------------------------ VIA macros
+//
+// QMK's dynamic keymap macros (quantum/via.c, dynamic_keymap.c): 0c -> count, 0d -> buffer size
+// (big-endian), 0e OFF_hi OFF_lo N -> N (<= 28) bytes of the buffer, 0f OFF_hi OFF_lo N data
+// writes them. The buffer holds the macros one after another, each ended by a 0, in the
+// send_string form the VIA app writes: 01 02 kc / 01 03 kc a basic keycode down / up, 01 04
+// "ms" '|' a delay. A key plays macro n with QK_MACRO + n: 0x7700 from protocol version 12
+// (QMK's keycodes v2), 0x5f12 before.
+
+const VIA_CHUNK: usize = 28;
+
+/// The keycode of macro 0 for protocol `version` (01 -> version, big-endian).
+fn via_macro_base(version: u16) -> u32 {
+    if version >= 12 { 0x7700 } else { 0x5f12 }
+}
+
+/// QMK's mouse button keycodes in the keymap of `version`.
+fn via_mouse(version: u16, bit: u8) -> u8 {
+    if version >= 12 { 0xd1 + bit } else { 0xf4 + bit }
+}
+
+const VIA_BUTTONS: [&str; 5] = ["Mouse Left", "Mouse Right", "Mouse Middle", "Mouse Back", "Mouse Forward"];
+
+/// The window's macro as the VIA app writes it into the buffer (its 0 included), or nothing
+/// when it holds a key with no basic keycode or a play mode other than N times (played as
+/// many times over).
+pub fn via_macro(version: u16, m: &crate::model::Macro) -> Option<Vec<u8>> {
+    use crate::model::{Action, PlayMode};
+    if m.mode != PlayMode::Loop {
+        return None;
+    }
+    let mut once = Vec::new();
+    for s in &m.steps {
+        let op = match s.action {
+            Action::Delay => {
+                if s.ms > 0 {
+                    once.extend_from_slice(&[1, 4]);
+                    once.extend_from_slice(s.ms.to_string().as_bytes());
+                    once.push(b'|');
+                }
+                continue;
+            }
+            Action::Down => 2,
+            Action::Up => 3,
+        };
+        let kc = match VIA_BUTTONS.iter().position(|b| *b == s.key) {
+            Some(bit) => via_mouse(version, bit as u8),
+            None => crate::device::key_usage(&s.key).filter(|&u| (4..=0xe7).contains(&u))?,
+        };
+        once.extend_from_slice(&[1, op, kc]);
+    }
+    let mut v: Vec<u8> = (0..m.loops.max(1)).flat_map(|_| once.iter().copied()).collect();
+    v.push(0);
+    Some(v)
+}
+
+/// The macros of a VIA buffer back as the window's steps (named by number).
+pub fn via_unmacro(version: u16, buf: &[u8], count: usize) -> Vec<crate::model::Macro> {
+    use crate::model::{Action, MacroStep};
+    let mut out = Vec::new();
+    for (n, m) in buf.split(|&b| b == 0).take(count).enumerate() {
+        let mut mac = crate::model::Macro::new(&format!("VIA {}", n + 1));
+        let mut i = 0;
+        while i < m.len() {
+            if m[i] == 1 && matches!(m.get(i + 1), Some(2 | 3)) && i + 2 < m.len() {
+                let kc = m[i + 2];
+                let key = (0..5u8).find(|&b| via_mouse(version, b) == kc).map_or_else(|| crate::device::usage_key(kc), |b| VIA_BUTTONS[b as usize].to_string());
+                let action = if m[i + 1] == 2 { Action::Down } else { Action::Up };
+                mac.steps.push(MacroStep { action, key, ms: 0 });
+                i += 3;
+            } else if m[i] == 1 && m.get(i + 1) == Some(&4) {
+                let end = m[i + 2..].iter().position(|&b| b == b'|').map_or(m.len(), |p| i + 2 + p);
+                let ms = std::str::from_utf8(&m[i + 2..end]).ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+                mac.steps.push(MacroStep { action: Action::Delay, key: String::new(), ms });
+                i = end + 1;
+            } else {
+                // a character the VIA app typed as text: kept as nothing the window can show
+                i += 1;
+            }
+        }
+        out.push(mac);
+    }
+    out
+}
+
 fn via_read(d: &Device, kb: &Kbd, v: &Via) -> std::io::Result<KbConfig> {
+    let version = via_cmd(d, &[0x01]).map(|a| u16::from_be_bytes([a[1], a[2]])).unwrap_or(0);
+    let count = via_cmd(d, &[0x0c]).map(|a| a[1] as u32).unwrap_or(0);
+    let base = via_macro_base(version);
     let mut matrix = vec![u32::MAX; MATRIX];
+    let mut bound = false;
     for k in kb.keys {
         let (r, c) = (k.matrix / v.cols, k.matrix % v.cols);
         let a = via_cmd(d, &[0x04, 0, r, c])?;
-        matrix[k.matrix as usize] = (a[4] as u32) << 8 | a[5] as u32;
+        let kc = (a[4] as u32) << 8 | a[5] as u32;
+        matrix[k.matrix as usize] = if (base..base + count).contains(&kc) {
+            bound = true;
+            macro_code((kc - base) as u8)
+        } else {
+            kc
+        };
     }
     let mut cfg = KbConfig::new(vec![0; kb.glen as usize], matrix);
+    if bound {
+        let buf = via_buffer(d)?;
+        cfg.macros = via_unmacro(version, &buf, count as usize);
+    }
     let get = |id: u8| -> std::io::Result<Vec<u8>> { if id == 0 { Ok(vec![0; 8]) } else { via_cmd(d, &[0x08, v.ch, id]) } };
     let (b, e, s) = (get(v.bright)?[3], get(v.effect)?[3], get(v.speed)?[3]);
     if let Some(i) = kb.leds.iter().position(|l| l.hw == e) {
@@ -998,10 +1101,61 @@ fn via_read(d: &Device, kb: &Kbd, v: &Via) -> std::io::Result<KbConfig> {
     Ok(cfg)
 }
 
+/// The whole macro buffer.
+fn via_buffer(d: &Device) -> std::io::Result<Vec<u8>> {
+    let a = via_cmd(d, &[0x0d])?;
+    let size = u16::from_be_bytes([a[1], a[2]]) as usize;
+    let mut buf = Vec::with_capacity(size);
+    while buf.len() < size {
+        let n = (size - buf.len()).min(VIA_CHUNK);
+        let a = via_cmd(d, &[0x0e, (buf.len() >> 8) as u8, buf.len() as u8, n as u8])?;
+        buf.extend_from_slice(&a[4..4 + n]);
+    }
+    Ok(buf)
+}
+
+/// The buffer of `macros` and the reports that write it.
+pub fn via_macro_packets(version: u16, macros: &[crate::model::Macro], count: usize, size: usize) -> std::io::Result<Vec<Vec<u8>>> {
+    if macros.len() > count {
+        return Err(std::io::Error::other(format!("{} macros bound, the keyboard holds {count}", macros.len())));
+    }
+    let mut buf = Vec::new();
+    for m in macros {
+        buf.extend(via_macro(version, m).ok_or_else(|| std::io::Error::other(format!("macro \"{}\" plays only N times here, with keys and mouse buttons", m.name)))?);
+    }
+    if buf.len() > size {
+        return Err(std::io::Error::other(format!("the macros take {} bytes, the keyboard holds {size}", buf.len())));
+    }
+    Ok(buf.chunks(VIA_CHUNK).enumerate().map(|(i, c)| {
+        let off = i * VIA_CHUNK;
+        let mut p = vec![0x0f, (off >> 8) as u8, off as u8, c.len() as u8];
+        p.extend_from_slice(c);
+        p
+    }).collect())
+}
+
 fn via_write(d: &Device, kb: &Kbd, v: &Via, new: &KbConfig, current: &KbConfig, palettes: &[[u32; COLORS]]) -> std::io::Result<()> {
+    let bound = new.matrix.iter().any(|&c| macro_index(c).is_some());
+    let mut base = 0;
+    if bound {
+        let version = via_cmd(d, &[0x01]).map(|a| u16::from_be_bytes([a[1], a[2]]))?;
+        let count = via_cmd(d, &[0x0c])?[1] as usize;
+        let a = via_cmd(d, &[0x0d])?;
+        let size = u16::from_be_bytes([a[1], a[2]]) as usize;
+        base = via_macro_base(version);
+        let packets = via_macro_packets(version, &new.macros, count, size)?;
+        let same = new.macros.len() == current.macros.len() && new.macros.iter().zip(&current.macros).all(|(a, b)| via_macro(version, a) == via_macro(version, b));
+        if !same {
+            for p in packets {
+                via_cmd(d, &p)?;
+            }
+        }
+    }
     for k in kb.keys {
-        let (i, c) = (k.matrix as usize, new.matrix[k.matrix as usize]);
-        if c != current.matrix[i] && c <= 0xffff {
+        let i = k.matrix as usize;
+        let c = new.matrix[i];
+        let c = macro_index(c).map_or(c, |n| base + n as u32);
+        if new.matrix[i] != current.matrix[i] && c <= 0xffff {
             via_cmd(d, &[0x05, 0, k.matrix / v.cols, k.matrix % v.cols, (c >> 8) as u8, c as u8])?;
         }
     }
@@ -2195,8 +2349,11 @@ mod tests {
         assert_eq!(kb.code(&KFunc::Macro(2)), macro_code(2));
         for m in crate::models::MODELS {
             let Some(k) = m.kb else { continue };
-            if k.byk || k.xy || k.via.is_some() || k.hs.is_some() || k.du {
+            if k.byk || k.xy || k.hs.is_some() || k.du {
                 assert_eq!(k.code(&KFunc::Macro(0)), u32::MAX, "{}", m.name);
+            }
+            if k.via.is_some() {
+                assert_eq!(k.func(k.code(&KFunc::Macro(3))), KFunc::Macro(3), "{}", m.name);
             }
         }
         let mut pr = KbProfile::blank(kb);
@@ -2648,4 +2805,33 @@ mod tests {
         assert_eq!(&n[14..17], &[(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]);
         assert_eq!(n[4], 1);
     }
+
+    /// A macro in the VIA buffer as the VIA app writes it (send_string: 01 02 / 01 03 keycode,
+    /// 01 04 "ms|"), read back, and the buffer cut in 28-byte writes.
+    #[test]
+    fn via_macros_are_send_strings() {
+        use crate::model::{Action, Macro, MacroStep, PlayMode};
+        let st = |action, key: &str, ms| MacroStep { action, key: key.into(), ms };
+        let mut m = Macro::new("x");
+        m.steps = vec![st(Action::Down, "LShift", 0), st(Action::Down, "A", 0), st(Action::Delay, "", 120),
+                       st(Action::Up, "A", 0), st(Action::Up, "LShift", 0), st(Action::Down, "Mouse Left", 0), st(Action::Up, "Mouse Left", 0)];
+        let v = via_macro(12, &m).unwrap();
+        assert_eq!(v, [1, 2, 0xe1, 1, 2, 4, 1, 4, b'1', b'2', b'0', b'|', 1, 3, 4, 1, 3, 0xe1, 1, 2, 0xd1, 1, 3, 0xd1, 0]);
+        assert_eq!(via_macro(9, &m).unwrap()[20], 0xf4, "the old mouse keycodes");
+        let back = via_unmacro(12, &v, 1);
+        assert_eq!(back[0].steps, m.steps);
+        m.loops = 2;
+        assert_eq!(via_macro(12, &m).unwrap().len(), 2 * (v.len() - 1) + 1);
+        m.mode = PlayMode::Toggle;
+        assert!(via_macro(12, &m).is_none());
+        m.mode = PlayMode::Loop;
+        let ps = via_macro_packets(12, &[m.clone(), m.clone()], 16, 1024).unwrap();
+        let total: usize = ps.iter().map(|p| p[3] as usize).sum();
+        assert_eq!(total, 2 * via_macro(12, &m).unwrap().len());
+        assert_eq!(&ps[1][..4], &[0x0f, 0, 28, 28]);
+        assert!(via_macro_packets(12, &[m.clone(), m.clone()], 1, 1024).is_err());
+        assert!(via_macro_packets(12, &[m], 16, 10).is_err());
+        assert_eq!((via_macro_base(12), via_macro_base(11)), (0x7700, 0x5f12));
+    }
+
 }

@@ -611,6 +611,11 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   qmk_rgb_matrix list). Kbd.via; protocol in kbd.rs header (raw HID 0xff60, 04/05 keycodes,
   07/08/09 lighting). Keymap entries not shown in the layout are kept (u32::MAX).
 
+- Macros (2026-12-12): QMK dynamic keymap macros, as the VIA app writes them: 0c count, 0d buffer
+  size, 0e / 0f read / write 28 bytes at an offset; macros 0-terminated in send_string form (01 02 kc
+  down, 01 03 kc up, 01 04 "ms|" delay; basic keycodes, mouse buttons 0xd1.. from protocol 12,
+  0xf4.. before). A key plays macro n with 0x7700 + n (protocol >= 12) or 0x5f12 + n. Play N times is
+  written N times over; other modes are refused. kbd.rs `via_macro`, `via_macro_packets`.
 ## HidServ keyboards (InstallShield "<model>.exe" + HidServ.dll; 37 packages -> 29 entries)
 - Decompile: ghidra/out/hidserv-k580.c (Redragon K580RGB.exe). Device: Sonix 0c45:5004 (also
   0c45:5204 K550, 0c45:5304 K551-N, 04b4:5004 K567), interface usage page 0xff1c usage 0x92,
