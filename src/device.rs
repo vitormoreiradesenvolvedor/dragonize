@@ -1261,8 +1261,9 @@ pub fn apply_to_profile_with(dp: &DeviceProfile, p: &mut Profile, macros: &[Macr
     let before = p.buttons.clone();
     apply_to_profile(dp, p);
     for (i, b) in dp.buttons.iter().enumerate() {
-        // Sinowealth: the mouse cannot say which macro a buffer holds, the window can
-        if b[0] == 0x70 && models::current().proto == models::Proto::Sino {
+        // Sinowealth, duilib: the mouse is not asked which macro a key plays, the window knows
+        let m = models::current();
+        if b[0] == 0x70 && m.proto == models::Proto::Sino || matches!(b[0], 0x70 | 0x71) && m.is_du() {
             if let (Some(f), Some(Func::Macro(name))) = (p.buttons.get_mut(i), before.get(i)) {
                 *f = Func::Macro(name.clone());
             }
@@ -1355,12 +1356,14 @@ pub fn apply_to_profile(dp: &DeviceProfile, p: &mut Profile) {
 pub fn profile_to_device_with(p: &Profile, current: &DeviceProfile, macros: &[Macro]) -> DeviceProfile {
     let mut d = profile_to_device(p, current);
     let model = models::current();
-    if model.is_compx() || model.proto == models::Proto::Sino {
+    if model.is_compx() || model.is_du() || model.proto == models::Proto::Sino {
         for (i, f) in p.buttons.iter().enumerate().take(d.buttons.len()) {
             if let Func::Macro(name) = f {
                 let Some(n) = macros.iter().position(|m| &m.name == name) else { continue };
                 let b = if model.is_compx() {
                     crate::compx::macro_key(model, i, &macros[n])
+                } else if model.is_du() {
+                    crate::du::macro_key(n, &macros[n])
                 } else {
                     crate::sino::macro_key(n, &macros[n])
                 };
@@ -1415,6 +1418,18 @@ pub fn macro_blocks(profiles: &[Profile], macros: &[Macro]) -> Vec<(u16, Vec<u8>
                         v.push((0x80 + n as u16, crate::sino::macro_record(&acts)));
                     }
                 }
+            }
+        }
+        return v;
+    }
+    if model.is_du() {
+        // the mouse holds the active profile's keys (du::read_config)
+        let mut v: Vec<(u16, Vec<u8>)> = Vec::new();
+        for f in profiles.first().map_or(&[][..], |p| &p.buttons[..]) {
+            let Func::Macro(name) = f else { continue };
+            let Some(n) = macros.iter().position(|m| &m.name == name) else { continue };
+            if v.iter().all(|b| b.0 != 0x80 + n as u16) {
+                v.extend(crate::du::macro_block(n, &macros[n]));
             }
         }
         return v;

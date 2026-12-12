@@ -1147,3 +1147,27 @@ FUN_00414810 = StMacro_To_HdMacro. CDev816 (vtable 0x5e8f8c) has its own (FUN_00
 
 Held to the driver: tools/re/emu/sino_macro_fixture.py runs FUN_00414810 on 400 random
 objects, `sino::the_records_are_the_drivers_own` makes every record again.
+
+## duilib mouse macros (M916-LIT build, Redragon M916-LIT-1K.exe; 2026-12-11)
+
+HidServ commands of the build (FUN_00481c80 ..): 01 / 02 bracket, 03 info, 04 info back, 05 / 06
+settings, 07 / 09 key table, 0a / 0b key table of keyboards per profile (offset index * 0x200),
+0x12, 0x15 macro image, 0x17, 0x1a, 0x1b, 0x1c, 0xaa.
+
+- Key (UI FUN at the CONCAT12(0x70/0x71) switch, case 9): `70 n mode` with mode the
+  `keyset_macro_over_combo` index (0 Regular, 1 Release Stop, 2 Press Down, 3 Release
+  Immediately), or `71 n times` for index 4 ("Stop after the specified number of times",
+  `keyset_macro_cycle_edit` 1-255). The key table write FUN_004ac3f0 renumbers n by first
+  appearance over the keys.
+- Image FUN_004acd60 (command 0x15 from offset 0, between 01 and 02): `aa 55`, length, N; bytes
+  6-0x0f never written (heap); directory of N offsets from 0x10; per macro event count (2 bytes),
+  2 bytes never written, 4 bytes an event (FUN_00451200 from the JSON macro.config): Delay
+  (2 bytes LE), Type | 0x80 if Action == "down", Button. Limits: 0x40 events a macro, length within
+  info [6] * 0x80.
+- Recorder: Delay = ms since the event before (0 for the first; GetTickCount), so a delay goes
+  with the event after it. Types: 1 mouse (table 0x6d1e28: WM_LBUTTON 1, R 2, M 4, XBUTTON1 8,
+  XBUTTON2 0x10), 9 modifier (table 0x6d1e88 byte 3: LCtrl 1 .. RWin 0x80), 0x0a key (byte 4 =
+  usage; 105 usages, `du::recordable`).
+- No command reads the image back.
+
+Not emulated (the image is built from the JSON objects); du.rs follows the disassembly.
