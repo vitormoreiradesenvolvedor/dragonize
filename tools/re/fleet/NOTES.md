@@ -854,6 +854,15 @@ sino.rs s8832_*: reads 4 + 8, writes 4, 8, 6. Not on hardware.
 - Key codes FUN_00408430: mouse 10 f0/f1/f2/f3/f4 (left/right/middle/forward/back), 20 f0 32 02 double
   click, key 60 mods usage usage2, 20 usage .. single key (kind 8 0xa4), 40 00/20/40 DPI cycle/+/-,
   40 n|80 DPI lock, 50 01 disabled, 50 02 / 50 06 others, macros 90.
+- Macros (2026-12-12, sino.rs `record80`, `macro_buffers`): as the M712's CDrv8832 (above). Apply walks
+  the keys of mode 1, 2, 3; each macro gets the next buffer id from 1 (FUN_0042fb20, up to 8,
+  DAT_005c3fe0) and its record (FUN_00408b40) at the next 0x80 bytes; the key's code (0x190 / 0x290 /
+  0x490 for macro type 0 / 1 / 2) gets the id in bits 12-15 and keeps its key-number nibble. The
+  record counts delays in steps of Cfg [OPT] MinDelay (DAT_005c3fd8, 10 when absent, as here): `0x80
+  released | max(delay, step) / step, usage` up to 0x7f steps, else `.. | delay % 100, usage, delay /
+  100, 03`. Table DAT_00590288 (0x68 pairs): usages 04..31, 33..57, 59..63, 65, Win e3, right-hand
+  modifiers as left, f0..f2. Emulated (tools/re/emu/s8832_macro_fixture.py ... 8801, 300 random
+  macros -> src/s8801_driver_macros.in).
 - DPI tables FUN_0042b550 (built-in, code = index + 1): 3610 = 400 800 1000 1200 1600 2000 2400 2800 3000
   3200 4000 4800 5600 6400 (all 8 in gen_sino.py T8801). The current DPI stage is in neither block.
 - Photo: skins/key_nr.png cropped (callout numbers = K line order).
