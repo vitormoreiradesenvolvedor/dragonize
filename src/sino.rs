@@ -29,8 +29,9 @@
 //! feature reports of the usage page 0xff00 interface: 4 = general block (0x50 bytes after the
 //! id; [1] low nibble = enabled stage count, [2] low nibble = X/Y separate, [4..12] one DPI
 //! code per stage (8), | 0x80 = disabled), 8 = mode ([1] current mode + 1, [2..5] report rate
-//! codes 1-4 = 125-1000 Hz per mode, [5] current DPI stage + 1), 6 = key matrix (3 modes x 10
-//! 4-byte codes as above, then the macro buffers). The driver reads 4 and 8 back, never 6.
+//! codes 1-4 = 125-1000 Hz per mode, [5] current DPI stage + 1), 6 = the macro buffers (0x400
+//! bytes) then the key matrix (3 modes x 10 4-byte codes as above). The driver reads 4 and 8
+//! back, never 6.
 //!
 //! Macros (CDev8948 above, `Proto::Sino`; FUN_00415610, SetMacro FUN_00413960, records
 //! FUN_00414810): each macro bound somewhere goes to a buffer of its own, numbered from 1 in
@@ -439,6 +440,13 @@ fn number_macros(model: &Model, new: &DeviceConfig) -> std::io::Result<DeviceCon
 const G8832: usize = 0x51;
 const M8832: usize = 0x479;
 const KEYS8832: usize = 10;
+/// Report 6: the macro buffers before the matrix (Apply_M_CJ_8832_1 copies the matrix to 0x400
+/// of the buffer whose start FillMatrix fills with the records).
+const AREA8832: usize = 0x400;
+/// Bytes of a record (MacroBufferSize, fixed in this build) and records the driver hands out
+/// (MacroBufferNum: 8 without Cfg [OPT] KbFw).
+const REC8832: usize = 0x80;
+const MACROS8832: usize = 8;
 
 /// Size of feature report `id` in the interface's report descriptor (with the id byte).
 fn feature_len(d: &Device, id: u8) -> Option<usize> {
@@ -525,22 +533,14 @@ fn s8832_write(d: &Device, new: &DeviceConfig) -> std::io::Result<DeviceConfig> 
     }
     d.set_feature(&mode, ml)?;
     std::thread::sleep(std::time::Duration::from_millis(20));
-    // key matrix: 3 modes x 10 keys, no macros
-    let mut m = vec![0u8; feature_len(d, 6).unwrap_or(M8832)];
+    // the macro buffers, then the key matrix: 3 modes x 10 keys
+    let mut m = vec![0u8; feature_len(d, 6).unwrap_or(M8832).max(1 + AREA8832)];
     m[0] = 6;
-    let one = defaults(model);
-    for k in 0..3 {
-        let q = &new.profiles[k.min(modes - 1)];
-        let o = 1 + k * KEYS8832 * 4;
-        m[o..o + KEYS8832 * 4].copy_from_slice(&one[..KEYS8832 * 4]);
-        for (b, c) in model.buttons.iter().zip(&q.buttons) {
-            let i = b.off as usize;
-            if i < KEYS8832 {
-                m[o + 4 * i..o + 4 * i + 4].copy_from_slice(c);
-            }
-        }
-    }
+    let (area, keys) = s8832_matrix(model, new)?;
+    m[1..1 + AREA8832].copy_from_slice(&area);
     let n = m.len();
+    let k = (n - 1 - AREA8832).min(keys.len());
+    m[1 + AREA8832..1 + AREA8832 + k].copy_from_slice(&keys[..k]);
     d.set_feature(&m, n)?;
     std::thread::sleep(std::time::Duration::from_millis(20));
     let mut back = s8832_read(d)?;
@@ -549,6 +549,127 @@ fn s8832_write(d: &Device, new: &DeviceConfig) -> std::io::Result<DeviceConfig> 
     }
     back.active = new.active;
     Ok(back)
+}
+
+/// The macro buffers and the three modes' key codes of report 6, as FillMatrix (FUN_0040d990)
+/// lays them out: walking the keys of mode 1, 2, 3, each macro a key plays gets the next buffer
+/// id from 1 and its record at 0x80 * (id - 1); the key holds `90 MODE|ID<<4 00 00`
+/// (keyinfo_to_hardware_code FUN_0040caa0: 0x190 N times, 0x290 while held, 0x490 until another
+/// key; FillMatrix puts the id in bits 12-15). The window's keys play macro n of its list as
+/// `70 80|n MODE 0` (`s8832_macro_key`), its records come as blocks 0x80 + n.
+fn s8832_matrix(model: &Model, new: &DeviceConfig) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
+    let modes = (model.modes.max(1) as usize).min(3);
+    let one = defaults(model);
+    let mut area = vec![0u8; AREA8832];
+    let mut keys = vec![0u8; 3 * KEYS8832 * 4];
+    let mut order: Vec<u8> = Vec::new();
+    for k in 0..3 {
+        let q = &new.profiles[k.min(modes - 1)];
+        let o = k * KEYS8832 * 4;
+        keys[o..o + KEYS8832 * 4].copy_from_slice(&one[..KEYS8832 * 4]);
+        for (b, c) in model.buttons.iter().zip(&q.buttons) {
+            let i = b.off as usize;
+            if i >= KEYS8832 {
+                continue;
+            }
+            let mut c = *c;
+            if c[0] == 0x70 {
+                let id = match order.iter().position(|&n| n == c[1]) {
+                    Some(i) => i,
+                    None => {
+                        if order.len() == MACROS8832 {
+                            return Err(std::io::Error::other(format!("the mouse holds {MACROS8832} macros, more are bound")));
+                        }
+                        let rec = new.blocks.iter().find(|b| b.0 == c[1] as u16).map(|b| &b.1)
+                            .ok_or_else(|| std::io::Error::other("a key plays a macro the app has no record of"))?;
+                        let at = REC8832 * order.len();
+                        area[at..at + REC8832].copy_from_slice(&rec[..REC8832]);
+                        order.push(c[1]);
+                        order.len() - 1
+                    }
+                };
+                c = [0x90, c[2] | (id as u8 + 1) << 4, 0, 0];
+            }
+            keys[o + 4 * i..o + 4 * i + 4].copy_from_slice(&c);
+        }
+    }
+    Ok((area, keys))
+}
+
+/// The macro record of the CDrv8832 class (FUN_0040d090, Cfg [OPT] MacProtocol 2): the play
+/// count big-endian (0 sent as 1), then per event `0x80 when released | delay (0 sent as 1),
+/// usage` for a delay up to 0x7f ms, else `.. | delay % 100, usage, delay / 100, 03`; it stops
+/// before an event that would reach the last 3 bytes (5 for a long one) and ends with `00 00`.
+/// Events: (usage, f0..f2 for the mouse buttons, 0 for a key the driver does not know; pressed;
+/// delay ms). Also whether every event went in.
+pub fn s8832_record(count: u16, events: &[(u8, bool, u32)]) -> ([u8; REC8832], bool) {
+    let mut r = [0u8; REC8832];
+    r[..2].copy_from_slice(&if count == 0 { [0, 1] } else { count.to_be_bytes() });
+    let mut at = 2;
+    for &(usage, pressed, delay) in events {
+        if REC8832 - if delay > 0x7f { 5 } else { 3 } <= at {
+            return (r, false);
+        }
+        let flag = if pressed { 0 } else { 0x80 };
+        if delay > 0x7f {
+            r[at..at + 4].copy_from_slice(&[flag | (delay % 100) as u8, usage, (delay / 100) as u8, 3]);
+            at += 4;
+        } else {
+            r[at..at + 2].copy_from_slice(&[flag | delay.max(1) as u8, usage]);
+            at += 2;
+        }
+    }
+    (r, true)
+}
+
+/// The usages the driver's table gives a key (VK_USAGE of the fixture); right-hand modifiers
+/// are recorded as the left ones.
+fn s8832_recordable(u: u8) -> bool {
+    matches!(u, 0x04..=0x31 | 0x33..=0x65 | 0x85 | 0x87 | 0xe0..=0xe3)
+}
+
+const BUTTONS8832: [(&str, u8); 3] = [("Mouse Left", 0xf0), ("Mouse Right", 0xf1), ("Mouse Middle", 0xf2)];
+
+/// The window's macro as its record and the key's mode, or nothing when the mouse cannot hold
+/// it: a delay belongs to the step before it and stays under 25600 ms (one byte of hundreds).
+pub fn s8832_macro(m: &crate::model::Macro) -> Option<([u8; REC8832], u8)> {
+    use crate::model::{Action, PlayMode};
+    let mut ev: Vec<(u8, bool, u32)> = Vec::new();
+    for s in &m.steps {
+        let pressed = match s.action {
+            Action::Delay => {
+                let e = ev.last_mut()?;
+                e.2 = e.2.saturating_add(s.ms);
+                if e.2 > 25599 {
+                    return None;
+                }
+                continue;
+            }
+            Action::Down => true,
+            Action::Up => false,
+        };
+        let u = match BUTTONS8832.iter().find(|b| b.0 == s.key) {
+            Some(&(_, u)) => u,
+            None => match crate::device::key_usage(&s.key)? {
+                u @ 0xe4..=0xe7 => u - 4,
+                u => Some(u).filter(|&u| s8832_recordable(u))?,
+            },
+        };
+        ev.push((u, pressed, 0));
+    }
+    let (count, mode) = match m.mode {
+        PlayMode::Loop => (m.loops.clamp(1, 0xffff) as u16, 1),
+        PlayMode::WhileHeld => (1, 2),
+        PlayMode::Toggle => (1, 4),
+    };
+    let (r, all) = s8832_record(count, &ev);
+    (!ev.is_empty() && all).then_some((r, mode))
+}
+
+/// The key code of macro n of the window's list before `s8832_matrix` gives it its buffer.
+pub fn s8832_macro_key(n: usize, m: &crate::model::Macro) -> Option<[u8; 4]> {
+    let (_, mode) = s8832_macro(m)?;
+    Some([0x70, u8::try_from(n).ok().filter(|&n| n < 0x80)? | 0x80, mode, 0])
 }
 
 // ------------------------------------------------------------------ build 7a7c5b20 (Lavawolf M701)
@@ -879,6 +1000,65 @@ mod tests {
         assert_eq!(number_macros(model, &foreign).unwrap(), foreign, "nothing of ours bound: left as it is");
         m.steps.push(st(Action::Down, "F13", 0));
         assert_eq!(macro_key(3, &m), None, "a key outside the driver's table is not bound");
+    }
+
+    mod s8832 {
+        use super::super::*;
+        include!("s8832_driver_macros.in");
+
+        /// FUN_0040d090 of the M712's driver run on random macros (keys it knows and keys it does
+        /// not, short and long delays, delays past one byte of hundreds, play counts of 0 and
+        /// past 255, records that overflow), against `s8832_record`.
+        #[test]
+        fn the_m712_record_is_the_drivers_own() {
+            for (n, (count, ev, want)) in DRIVER_RECORDS.iter().enumerate() {
+                let hex: String = s8832_record(*count, ev).0.iter().map(|b| format!("{b:02x}")).collect();
+                assert_eq!(hex, *want, "case {n}");
+            }
+            for &(_, u) in VK_USAGE.iter() {
+                assert!(s8832_recordable(u) || (0xf0..=0xf2).contains(&u), "{u:#04x}");
+            }
+            for u in (0..=0xff).filter(|&u| s8832_recordable(u)) {
+                assert!(VK_USAGE.iter().any(|&(_, x)| x == u), "{u:#04x} is not in the driver's table");
+            }
+        }
+
+        /// The window's macros into the buffers before the matrix, numbered in key order over
+        /// the three modes, and the keys' `90 MODE|ID<<4 00 00`.
+        #[test]
+        fn m712_macros_fill_report_6() {
+            use crate::model::{Action, Macro, MacroStep, PlayMode};
+            let model = crate::models::MODELS.iter().find(|m| m.proto == crate::models::Proto::Sino8832).unwrap();
+            let st = |action, key: &str, ms| MacroStep { action, key: key.into(), ms };
+            let mut m = Macro::new("Q");
+            m.loops = 3;
+            m.steps = vec![st(Action::Down, "RShift", 0), st(Action::Down, "Mouse Left", 0), st(Action::Delay, "", 300),
+                           st(Action::Up, "Mouse Left", 0), st(Action::Up, "RShift", 0)];
+            let (r, mode) = s8832_macro(&m).unwrap();
+            assert_eq!((r[..12].to_vec(), mode), (vec![0, 3, 1, 0xe1, 0, 0xf0, 3, 3, 0x81, 0xf0, 0x81, 0xe1], 1));
+            m.mode = PlayMode::WhileHeld;
+            assert_eq!(s8832_macro_key(3, &m), Some([0x70, 0x83, 2, 0]));
+            m.steps[2].ms = 25600;
+            assert_eq!(s8832_macro(&m), None, "the hundreds take one byte");
+            m.steps[2].ms = 300;
+            let prof = |b: Vec<[u8; 4]>| DeviceProfile { stage: 0, stages: [[0; 5]; 5], polling_ms: 1, buttons: b, led: [0; 7], image: Vec::new() };
+            let keep = [0x11, 1, 0, 0];
+            let new = DeviceConfig {
+                active: 0,
+                profiles: vec![prof(vec![keep, [0x70, 0x85, 1, 0]]), prof(vec![[0x70, 0x83, 2, 0], [0x70, 0x85, 1, 0]])],
+                macros: Vec::new(),
+                blocks: vec![(0x83, vec![3; REC8832]), (0x85, vec![5; REC8832])],
+            };
+            let (area, keys) = s8832_matrix(model, &new).unwrap();
+            assert_eq!((area[0], area[REC8832], area[2 * REC8832]), (5, 3, 0));
+            assert_eq!(keys[..8], [0x11, 1, 0, 0, 0x90, 0x11, 0, 0]);
+            assert_eq!(keys[40..48], [0x90, 0x22, 0, 0, 0x90, 0x11, 0, 0]);
+            assert_eq!(keys[80..88], keys[40..48], "the third mode is the second's");
+            let mut many = new.clone();
+            many.profiles[0].buttons = (0..9).map(|n| [0x70, 0x80 + n, 1, 0]).collect();
+            many.blocks = (0..9).map(|n| (0x80 + n, vec![0; REC8832])).collect();
+            assert!(s8832_matrix(model, &many).is_err(), "eight buffers");
+        }
     }
 
     /// Every function this protocol can name, back as itself.
