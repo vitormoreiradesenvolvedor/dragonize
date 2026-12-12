@@ -198,7 +198,7 @@ pub fn read_config(d: &Device) -> std::io::Result<DeviceConfig> {
     let (cfg, keys) = read_all(d)?;
     let p = decode(d.found.model, &cfg, &keys);
     // one configuration on the mouse: the UI's other four profiles stay local
-    Ok(DeviceConfig { active: 0, profiles: vec![p; 5], macros: vec![[0u8; MACRO_SLOT]; MACRO_SLOTS] })
+    Ok(DeviceConfig { active: 0, profiles: vec![p; 5], macros: vec![[0u8; MACRO_SLOT]; MACRO_SLOTS], blocks: Vec::new() })
 }
 
 /// The commands that turn the mouse's (`cfg`, `keys`) into (`nc`, `nk`), in the driver's order

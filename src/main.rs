@@ -557,6 +557,7 @@ fn main() {
                 for (i, p) in c.profiles.iter().enumerate() {
                     let mut pr = model::Profile::default();
                     device::apply_to_profile_with(p, &mut pr, &macros);
+                    device::name_held_macros(&c, &mut pr);
                     let l = &pr.lights[pr.light_mode];
                     println!("profile {} lighting: mode {} color #{:06x} brightness {}", i + 1, pr.light_mode, l.color, l.brightness + 1);
                     println!("profile {}: stage {} polling {} Hz", i + 1, pr.dpi_stage + 1, model::POLLING_HZ_LIST[pr.polling]);
@@ -584,11 +585,13 @@ fn main() {
             let mut profiles = vec![model::Profile::default(); 5];
             for (i, p) in cur.profiles.iter().enumerate() {
                 device::apply_to_profile_with(p, &mut profiles[i], &macros);
+                device::name_held_macros(&cur, &mut profiles[i]);
             }
             let new = device::DeviceConfig {
                 active: cur.active,
                 macros: device::macros_to_device(&mut macros, &cur.macros),
                 profiles: (0..5).map(|i| device::profile_to_device_with(&profiles[i], &cur.profiles[i], &macros)).collect(),
+                blocks: device::macro_blocks(&profiles[0], &macros),
             };
             let mut diffs = 0;
             for (i, (a, b)) in cur.profiles.iter().zip(&new.profiles).enumerate() {
@@ -628,6 +631,7 @@ fn main() {
             let mut macros = device::macros_from_device(&cur, &[]);
             new.macros = device::macros_to_device(&mut macros, &cur.macros);
             new.profiles[n] = device::profile_to_device_with(&pr, &cur.profiles[n], &macros);
+            new.blocks = if n == 0 { device::macro_blocks(&pr, &macros) } else { Vec::new() };
             device::write_config(&d, &new, &cur).map_err(|e| e.to_string())?;
             println!("profile {} written and verified by read-back", n + 1);
             if new.profiles[n].polling_ms != cur.profiles[n].polling_ms {

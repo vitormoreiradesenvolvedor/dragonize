@@ -1166,6 +1166,9 @@ pub struct DeviceConfig {
     pub active: u8,
     pub profiles: Vec<DeviceProfile>,
     pub macros: Vec<[u8; MACRO_SLOT]>,
+    /// Flash a protocol keeps outside the blocks above, as (address, bytes) to write: the CompX
+    /// mice's macros, one per button at `compx::MACRO_AT + compx::MACRO_STRIDE * button`.
+    pub blocks: Vec<(u16, Vec<u8>)>,
 }
 
 /// The two things a mouse changes behind the window's back, read on their own: the profile its
@@ -1246,7 +1249,7 @@ pub fn read_config(d: &Device) -> std::io::Result<DeviceConfig> {
             m.copy_from_slice(&d.read(MACRO_BASE + (MACRO_SLOT * s) as u16, MACRO_SLOT)?);
             macros.push(m);
         }
-        Ok(DeviceConfig { active, profiles, macros })
+        Ok(DeviceConfig { active, profiles, macros, blocks: Vec::new() })
     })();
     d.session(false)?;
     r
@@ -1274,6 +1277,22 @@ pub fn apply_to_profile_with(dp: &DeviceProfile, p: &mut Profile, macros: &[Macr
     }
 }
 
+/// Names the buttons of a CompX mouse that play a macro after the macro it holds for them,
+/// which the bytes of the button alone (`06 k cycles`) cannot say.
+pub fn name_held_macros(cfg: &DeviceConfig, p: &mut Profile) {
+    if !models::current().is_compx() {
+        return;
+    }
+    let held = crate::compx::macros_held(cfg);
+    for (i, b) in models::current().buttons.iter().enumerate() {
+        if let (Some(f), Some((_, m))) = (p.buttons.get_mut(i), held.iter().find(|h| h.0 as u16 == b.off)) {
+            if matches!(f, Func::Raw([6, ..])) {
+                *f = Func::Macro(m.name.clone());
+            }
+        }
+    }
+}
+
 /// Macros found on the mouse, merged with the app's list (names/options kept
 /// for slots the app already knows).
 pub fn macros_from_device(cfg: &DeviceConfig, known: &[Macro]) -> Vec<Macro> {
@@ -1298,6 +1317,13 @@ pub fn macros_from_device(cfg: &DeviceConfig, known: &[Macro]) -> Vec<Macro> {
         out.push(m);
     }
     out.sort_by_key(|m| m.slot.unwrap_or(u8::MAX));
+    // CompX: one macro per button, named on the mouse; the app's copy keeps its options
+    for (_, held) in crate::compx::macros_held(cfg) {
+        match out.iter_mut().find(|m| m.name == held.name) {
+            Some(m) => (m.steps, m.mode, m.loops) = (held.steps, held.mode, held.loops),
+            None => out.push(held),
+        }
+    }
     out
 }
 
@@ -1320,7 +1346,16 @@ pub fn apply_to_profile(dp: &DeviceProfile, p: &mut Profile) {
 /// Like `profile_to_device`, also encoding macro buttons and lighting.
 pub fn profile_to_device_with(p: &Profile, current: &DeviceProfile, macros: &[Macro]) -> DeviceProfile {
     let mut d = profile_to_device(p, current);
-    // Sinowealth / CompX macros are not supported here
+    if models::current().is_compx() {
+        for (i, f) in p.buttons.iter().enumerate().take(d.buttons.len()) {
+            if let Func::Macro(name) = f {
+                if let Some(b) = macros.iter().find(|m| &m.name == name).and_then(|m| crate::compx::macro_key(models::current(), i, m)) {
+                    d.buttons[i] = b;
+                }
+            }
+        }
+    }
+    // Sinowealth macros are not supported here
     let n = if models::current().has_wheel_rows() { d.buttons.len().min(p.buttons.len()) } else { 0 };
     for i in 0..n {
         if let Func::Macro(name) = &p.buttons[i] {
@@ -1348,6 +1383,22 @@ pub fn profile_to_device_with(p: &Profile, current: &DeviceProfile, macros: &[Ma
         d.led = [(l.color >> 16) as u8, (l.color >> 8) as u8, l.color as u8, m, LED_SPEED[want.3 as usize], v, want.2 + 1];
     }
     d
+}
+
+/// What a protocol writes for the macros of `p` outside its settings (`DeviceConfig::blocks`).
+pub fn macro_blocks(p: &Profile, macros: &[Macro]) -> Vec<(u16, Vec<u8>)> {
+    let model = models::current();
+    if !model.is_compx() {
+        return Vec::new();
+    }
+    p.buttons
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| match f {
+            Func::Macro(name) => macros.iter().find(|m| &m.name == name).and_then(|m| crate::compx::macro_block(model, i, m)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Assigns free slots to macros that have none and returns the slot images.
@@ -1452,6 +1503,7 @@ pub fn apply_profiles(
         active,
         profiles: (0..5).map(|i| profile_to_device_with(&profiles[i], &current.profiles[i], macros)).collect(),
         macros: images,
+        blocks: macro_blocks(&profiles[0], macros),
     };
     if skip_same && !d.found.model.write_only() && live_image(d.found.model, &new) == current {
         return Ok((d, current));

@@ -725,6 +725,7 @@ impl State {
                             continue;
                         }
                         apply_to_profile_with(dp, &mut self.profiles[i], &self.macros);
+                        crate::device::name_held_macros(&cfg, &mut self.profiles[i]);
                     }
                     self.cur = (cfg.active as usize).min(4);
                 }

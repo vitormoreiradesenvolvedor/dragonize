@@ -271,7 +271,7 @@ pub fn read_config(d: &Device) -> std::io::Result<DeviceConfig> {
         let matrix = if by24g(model) { None } else { read_block(d, mode_cmd(mode, 2), MATRIX)? }.unwrap_or_else(|| defaults(model));
         profiles.push(decode(model, &general, &matrix));
     }
-    Ok(DeviceConfig { active: 0, profiles, macros: vec![[0u8; MACRO_SLOT]; MACRO_SLOTS] })
+    Ok(DeviceConfig { active: 0, profiles, macros: vec![[0u8; MACRO_SLOT]; MACRO_SLOTS], blocks: Vec::new() })
 }
 
 pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> std::io::Result<DeviceConfig> {
@@ -349,7 +349,7 @@ fn s8832_read(d: &Device) -> std::io::Result<DeviceConfig> {
     let modes = model.modes.max(1) as usize;
     let profiles = (0..5).map(|p| s8832_decode(model, &g, &mode, p.min(modes - 1).min(2), &matrix)).collect();
     let active = (mode[1].max(1) - 1).min(modes as u8 - 1);
-    Ok(DeviceConfig { active, profiles, macros: vec![[0u8; MACRO_SLOT]; MACRO_SLOTS] })
+    Ok(DeviceConfig { active, profiles, macros: vec![[0u8; MACRO_SLOT]; MACRO_SLOTS], blocks: Vec::new() })
 }
 
 fn s8832_write(d: &Device, new: &DeviceConfig) -> std::io::Result<DeviceConfig> {
@@ -535,7 +535,7 @@ fn s8801_read(d: &Device) -> std::io::Result<DeviceConfig> {
         let b = buttons_of(model, &defaults(model));
         s8801_decode(&g, b)
     }).collect();
-    Ok(DeviceConfig { active: 0, profiles, macros: vec![[0u8; MACRO_SLOT]; MACRO_SLOTS] })
+    Ok(DeviceConfig { active: 0, profiles, macros: vec![[0u8; MACRO_SLOT]; MACRO_SLOTS], blocks: Vec::new() })
 }
 
 fn s8801_write(d: &Device, new: &DeviceConfig) -> std::io::Result<DeviceConfig> {
