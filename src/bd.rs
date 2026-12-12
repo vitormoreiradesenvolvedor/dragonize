@@ -12,7 +12,9 @@
 //! 11 + 2 i stage i (LE, cpi / 50 - 1, 8 stages), 27 + 3 i its colour.
 //! Keys (GetMouseData): 01 b n 00 mouse button b (1 left, 2 right, 3 middle, 4 forward, 5 back,
 //! 6 / 7 wheel; n = clicks), 05 v DPI (1 +, 2 -, 4 cycle), 00 mods k2 k1 keyboard (HID usages),
-//! 02 00 hi lo consumer usage, 00 00 00 00 disabled.
+//! 02 00 hi lo consumer usage, 03 mode count n macro n, 00 00 00 00 disabled.
+//! Macros (SetMouseKeyMacroData -> SetMouseMacroData) go first, as one image over a second
+//! framing of the same report, `03 CHK 65 3a TAG DEV CMD TAG' LEN DATA..` (DEV 0 cable, 1 dongle).
 
 use crate::device::{Device, DeviceConfig, DeviceProfile, MACRO_SLOT, MACRO_SLOTS};
 use crate::model::Func;
@@ -220,8 +222,25 @@ pub fn packets(cfg: &[u8], keys: &[u8], nc: &[u8], nk: &[u8]) -> Vec<[u8; LEN]> 
     out
 }
 
-pub fn write_config(d: &Device, new: &DeviceConfig, _current: &DeviceConfig) -> std::io::Result<DeviceConfig> {
+pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> std::io::Result<DeviceConfig> {
     let model = d.found.model;
+    let new = &number_macros(new)?;
+    if let Some((_, image)) = new.blocks.first().filter(|b| !current.blocks.contains(b)) {
+        let pid = std::fs::read_to_string(d.found.usb.join("idProduct")).ok().and_then(|s| u16::from_str_radix(s.trim(), 16).ok());
+        if pid != Some(model.pid) {
+            return Err(std::io::Error::other("macros are written over the cable only; plug the mouse in"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        for (wait, p) in macro_packets(image) {
+            if wait {
+                exchange(d, &p)?;
+            } else {
+                d.set_feature(&p, LEN)?;
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     let (cfg, keys) = read_all(d)?;
     let mut n = new.profiles[0].clone();
     n.image = cfg.clone();
@@ -234,7 +253,173 @@ pub fn write_config(d: &Device, new: &DeviceConfig, _current: &DeviceConfig) -> 
     if (a.stage, a.polling_ms, &a.buttons, a.stages) != (want.stage, want.polling_ms, &want.buttons, want.stages) {
         return Err(std::io::Error::other("read-back differs from what was written"));
     }
+    let mut back = back;
+    back.blocks = new.blocks.clone();
     Ok(back)
+}
+
+// ------------------------------------------------------------------ macros
+//
+// The image (SetMouseMacroData): a directory of 4 bytes a macro (offset, size = 1 + 4 events,
+// LE), then each macro: `06 'ABCDEF'` (the driver's placeholder name) and its events, 4 bytes
+// each: flags, delay after it (big-endian; delays add up onto the event before them, a trailing
+// one is dropped and the last event keeps 00 01), code. Flags: 00 / 80 key down / up (| 10 for
+// the modifiers it lists: VK a0..a7, 5b, 5d), 20 / a0 mouse button down / up (bit: 1 left,
+// 2 right, 4 middle, 8 back, 10 forward). Key codes = ProtocolData::GetFlashKeyCode (VK -> HID).
+// At most 4000 bytes in all; the window records up to 990 events a macro (m_record_limit).
+// Key byte 1 (GetMouseData): 1 play `count` times, 4 until released, 2 until any key is pressed
+// (the window's "until the trigger key is pressed again" has no code: the driver writes it as
+// play once, so the app's Toggle takes "until any key", which the trigger key ends too).
+
+const MACRO: u8 = 3;
+const IMAGE_MAX: usize = 4000;
+pub const MACRO_EVENTS: usize = 990;
+
+const MAC_BUTTONS: [(&str, u8); 5] =
+    [("Mouse Left", 1), ("Mouse Right", 2), ("Mouse Middle", 4), ("Mouse Back", 8), ("Mouse Forward", 0x10)];
+
+/// The usages GetFlashKeyCode gives a key.
+fn recordable(u: u8) -> bool {
+    matches!(u, 0x04..=0x65 | 0x68..=0x73 | 0x88..=0x8b | 0xaf | 0xe0..=0xe7 | 0xeb | 0xec)
+}
+
+/// The window's macro as the driver's events, or nothing when the mouse cannot hold it.
+pub fn macro_events(m: &crate::model::Macro) -> Option<Vec<[u8; 4]>> {
+    use crate::model::Action;
+    let (mut v, mut wait): (Vec<[u8; 4]>, u32) = (Vec::new(), 0);
+    for s in &m.steps {
+        let up = match s.action {
+            Action::Delay => {
+                wait = wait.saturating_add(s.ms);
+                continue;
+            }
+            Action::Down => 0,
+            Action::Up => 0x80,
+        };
+        let (flags, code) = match MAC_BUTTONS.iter().find(|b| b.0 == s.key) {
+            Some(&(_, bit)) => (0x20, bit),
+            None => match crate::device::key_usage(&s.key).filter(|&u| recordable(u))? {
+                // RWin (VK 5c) is not among the driver's modifiers
+                u @ (0xe0..=0xe6 | 0x65) => (0x10, u),
+                u => (0, u),
+            },
+        };
+        if let Some(last) = v.last_mut() {
+            let w = wait.min(0xffff) as u16;
+            last[1..3].copy_from_slice(&w.to_be_bytes());
+            wait = 0;
+        }
+        v.push([flags | up, 0, 1, code]);
+    }
+    (!v.is_empty() && v.len() <= MACRO_EVENTS).then_some(v)
+}
+
+/// The image of `macros`, in the order the keys number them.
+pub fn macro_image(macros: &[Vec<[u8; 4]>]) -> Vec<u8> {
+    let mut v = vec![0u8; 4 * macros.len()];
+    for (i, m) in macros.iter().enumerate() {
+        let (at, size) = (v.len() as u16, (1 + 4 * m.len()) as u16);
+        v[4 * i..4 * i + 4].copy_from_slice(&[at as u8, (at >> 8) as u8, size as u8, (size >> 8) as u8]);
+        v.extend_from_slice(b"\x06ABCDEF");
+        v.extend(m.iter().flatten());
+    }
+    v
+}
+
+/// The `65 3a` report: TAG, DEV (0, the cable), CMD, TAG again (or the driver's other byte),
+/// then LEN and the data.
+fn fast(tag: u8, cmd: u8, tag2: u8, data: &[u8]) -> [u8; LEN] {
+    let mut p = [0u8; LEN];
+    p[..9].copy_from_slice(&[ID, 0, 0x65, 0x3a, tag, 0, cmd, tag2, data.len() as u8]);
+    p[9..9 + data.len()].copy_from_slice(data);
+    p[1] = p[2..].iter().fold(0u8, |s, &b| s.wrapping_add(b));
+    p
+}
+
+fn sum(block: &[u8]) -> [u8; 2] {
+    (block.iter().map(|&b| b as u32).sum::<u32>() as u16).to_le_bytes()
+}
+
+/// The reports that write `image` over the cable (SetMacroConfigData, then SetMouseMacroData's
+/// loop), each with whether the driver waits for its answer: 25 bytes a report, a sum of every
+/// 40 reports' 1000 bytes, the sum of the rest, then the end.
+pub fn macro_packets(image: &[u8]) -> Vec<(bool, [u8; LEN])> {
+    let len = image.len() as u16;
+    let mut out = vec![
+        (true, fast(1, 0x57, 1, &[0x57, 3, len as u8, (len >> 8) as u8, 0, 0])),
+        (true, fast(3, 0x55, 3, &[0x55, 0, 0, 0, 0, 0, 0x10, 0, 0])),
+    ];
+    let mut block: Vec<u8> = Vec::new();
+    for (i, c) in image.chunks(25).enumerate() {
+        let mut data = [0u8; 25];
+        data[..c.len()].copy_from_slice(c);
+        let mut p = fast(0, 0x50, 4, &data);
+        p[8] = c.len() as u8;
+        p[1] = p[2..].iter().fold(0u8, |s, &b| s.wrapping_add(b));
+        out.push((false, p));
+        block.extend_from_slice(&data);
+        if block.len() == 1000 {
+            let t = 0x50u8.wrapping_add(i as u8);
+            let s = sum(&block);
+            out.push((true, fast(t, 0x51, t, &[0x51, s[0], s[1]])));
+            block.clear();
+        }
+    }
+    let s = sum(&block);
+    out.push((true, fast(0x60, 0x51, 0x60, &[0x51, s[0], s[1]])));
+    out.push((true, fast(0x70, 0x5e, 0x70, &[0x5e])));
+    out
+}
+
+/// The key bytes of a macro before `number_macros` places it (0x80 + its place in the app's
+/// list), or nothing when the mouse cannot hold it.
+pub fn macro_key(n: usize, m: &crate::model::Macro) -> Option<[u8; 4]> {
+    use crate::model::PlayMode;
+    macro_events(m)?;
+    let n = u8::try_from(n).ok().filter(|&n| n < 0x80)? | 0x80;
+    Some(match m.mode {
+        PlayMode::Loop => [MACRO, 1, m.loops.clamp(1, 255) as u8, n],
+        PlayMode::WhileHeld => [MACRO, 4, 1, n],
+        PlayMode::Toggle => [MACRO, 2, 1, n],
+    })
+}
+
+/// One macro's events as `DeviceConfig::blocks` carries them before `number_macros`.
+pub fn macro_block(n: usize, m: &crate::model::Macro) -> Option<(u16, Vec<u8>)> {
+    let ev = macro_events(m)?;
+    Some((0x80 + u16::try_from(n).ok().filter(|&n| n < 0x80)?, ev.concat()))
+}
+
+/// The keys' macros numbered by first appearance (the driver numbers them by key), and the image
+/// in that order as the one block. With none of the app's bound, left as the mouse holds them.
+fn number_macros(new: &DeviceConfig) -> std::io::Result<DeviceConfig> {
+    let mut out = new.clone();
+    if new.blocks.is_empty() {
+        return Ok(out);
+    }
+    let mut order: Vec<u8> = Vec::new();
+    for b in out.profiles[0].buttons.iter_mut().filter(|b| b[0] == MACRO) {
+        if b[3] < 0x80 {
+            return Err(std::io::Error::other("a key plays a macro the mouse got from elsewhere; bind it again"));
+        }
+        let i = order.iter().position(|&n| n == b[3]).unwrap_or_else(|| {
+            order.push(b[3]);
+            order.len() - 1
+        });
+        b[3] = i as u8;
+    }
+    let mut macros = Vec::new();
+    for n in &order {
+        let rec = new.blocks.iter().find(|b| b.0 == *n as u16).map(|b| b.1.clone())
+            .ok_or_else(|| std::io::Error::other("a key plays a macro the app has no record of"))?;
+        macros.push(rec.chunks(4).map(|e| e.try_into().unwrap()).collect());
+    }
+    let image = macro_image(&macros);
+    if image.len() > IMAGE_MAX {
+        return Err(std::io::Error::other(format!("the macros take {} bytes, the mouse holds {IMAGE_MAX}", image.len())));
+    }
+    out.blocks = if order.is_empty() { Vec::new() } else { vec![(0, image)] };
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -314,4 +499,71 @@ mod tests {
         assert_eq!(ps.len(), 5);
         assert_eq!(&ps[4][..8], &[3, ps[4][1], 0x50, 1, 0x96, 0x37, 50, 0]);
     }
+
+    /// The events, image and reports SetMouseMacroData makes of a macro, byte for byte.
+    #[test]
+    fn a_macro_is_sent_as_the_driver_sends_it() {
+        use crate::model::{Action, Macro, MacroStep, PlayMode};
+        let st = |action, key: &str, ms| MacroStep { action, key: key.into(), ms };
+        let mut m = Macro::new("x");
+        m.steps = vec![st(Action::Delay, "", 7), st(Action::Down, "LShift", 0), st(Action::Down, "A", 0), st(Action::Delay, "", 300),
+                       st(Action::Delay, "", 0x1_0000), st(Action::Up, "A", 0), st(Action::Up, "LShift", 0), st(Action::Down, "Mouse Back", 0),
+                       st(Action::Up, "Mouse Back", 0), st(Action::Down, "RGui", 0), st(Action::Delay, "", 50)];
+        let ev = macro_events(&m).unwrap();
+        assert_eq!(ev, vec![[0x10, 0, 7, 0xe1], [0, 0xff, 0xff, 4], [0x80, 0, 0, 4], [0x90, 0, 0, 0xe1], [0x20, 0, 0, 8], [0xa0, 0, 0, 8], [0, 0, 1, 0xe7]]);
+        m.mode = PlayMode::Toggle;
+        assert_eq!(macro_key(5, &m), Some([3, 2, 1, 0x85]));
+        let img = macro_image(&[ev.clone(), ev[..1].to_vec()]);
+        assert_eq!(&img[..8], &[8, 0, 29, 0, 8 + 7 + 28, 0, 5, 0]);
+        assert_eq!(&img[8..15], b"\x06ABCDEF");
+        assert_eq!(&img[15..19], &ev[0]);
+        // a 1200-byte image: 48 reports, the sum of the first 40 after the 40th
+        let big: Vec<u8> = (0..1200u32).map(|i| (i * 7) as u8).collect();
+        let ps = macro_packets(&big);
+        assert_eq!(ps.len(), 2 + 48 + 1 + 2);
+        assert_eq!(&ps[0].1[..13], &[3, ps[0].1[1], 0x65, 0x3a, 1, 0, 0x57, 1, 6, 0x57, 3, 0xb0, 4]);
+        assert_eq!(&ps[1].1[..16], &[3, ps[1].1[1], 0x65, 0x3a, 3, 0, 0x55, 3, 9, 0x55, 0, 0, 0, 0, 0, 0x10]);
+        assert_eq!(&ps[2].1[..9], &[3, ps[2].1[1], 0x65, 0x3a, 0, 0, 0x50, 4, 25]);
+        assert_eq!(&ps[2].1[9..34], &big[..25]);
+        let s: u32 = big[..1000].iter().map(|&b| b as u32).sum();
+        assert_eq!(&ps[42].1[..12], &[3, ps[42].1[1], 0x65, 0x3a, 0x77, 0, 0x51, 0x77, 3, 0x51, s as u8, (s >> 8) as u8]);
+        assert!(!ps[41].0 && ps[42].0);
+        let s: u32 = big[1000..].iter().map(|&b| b as u32).sum();
+        assert_eq!(&ps[51].1[..12], &[3, ps[51].1[1], 0x65, 0x3a, 0x60, 0, 0x51, 0x60, 3, 0x51, s as u8, (s >> 8) as u8]);
+        assert_eq!(&ps[52].1[..10], &[3, ps[52].1[1], 0x65, 0x3a, 0x70, 0, 0x5e, 0x70, 1, 0x5e]);
+        for (_, p) in &ps {
+            assert_eq!(p[1], p[2..].iter().fold(0u8, |s, &b| s.wrapping_add(b)));
+        }
+    }
+
+    /// GetFlashKeyCode's whole table (VK -> HID), as parsed from the driver.
+    #[test]
+    fn recordable_keys_are_the_drivers() {
+        let table: &[u8] = &[0x2a, 0x2b, 0x28, 0x48, 0x39, 0x29, 0x2c, 0x4b, 0x4e, 0x4d, 0x4a, 0x50, 0x52, 0x4f, 0x51, 0x46, 0x49, 0x4c, 0x27,
+            0xe3, 0xe7, 0x65, 0x62, 0x59, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f, 0x60, 0x61, 0x55, 0x57, 0x58, 0x56, 0x63, 0x54, 0x3a, 0x3b,
+            0x3c, 0x3d, 0x3e, 0x3f, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x68, 0x69, 0x6a, 0x6b, 0x6c, 0x6d, 0x6e, 0x6f, 0x70, 0x71, 0x72,
+            0x73, 0x88, 0x89, 0x8a, 0x8b, 0x53, 0x47, 0xe1, 0xe5, 0xe0, 0xe4, 0xe2, 0xe6, 0x33, 0x2e, 0x36, 0x2d, 0x37, 0x38, 0x35, 0x2f,
+            0x31, 0x30, 0x34, 0x64, 0xaf, 0xec, 0xeb, 0x32];
+        for u in 0..=255u8 {
+            let driver = (0x04..=0x26).contains(&u) || table.contains(&u);
+            assert_eq!(recordable(u), driver, "usage {u:#x}");
+        }
+    }
+
+    /// Keys are numbered by first appearance; one of the mouse's own with the app's is refused.
+    #[test]
+    fn macros_are_numbered_by_key() {
+        let model = crate::models::MODELS.iter().find(|m| m.proto == crate::models::Proto::Bydui).unwrap();
+        let mut p = super::decode(model, &[0u8; CFG], &[0u8; 24]);
+        p.buttons[0] = [3, 1, 2, 0x84];
+        p.buttons[2] = [3, 4, 1, 0x81];
+        p.buttons[3] = [3, 1, 1, 0x84];
+        let new = DeviceConfig { active: 0, profiles: vec![p.clone()], macros: Vec::new(), blocks: vec![(0x81, vec![0, 0, 1, 4]), (0x84, vec![0x20, 0, 1, 1])] };
+        let out = number_macros(&new).unwrap();
+        assert_eq!((out.profiles[0].buttons[0], out.profiles[0].buttons[2], out.profiles[0].buttons[3]), ([3, 1, 2, 0], [3, 4, 1, 1], [3, 1, 1, 0]));
+        assert_eq!(out.blocks, vec![(0, macro_image(&[vec![[0x20, 0, 1, 1]], vec![[0, 0, 1, 4]]]))]);
+        p.buttons[4] = [3, 1, 1, 2];
+        assert!(number_macros(&DeviceConfig { profiles: vec![p], ..new }).is_err());
+    }
+
 }
