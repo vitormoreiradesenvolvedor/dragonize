@@ -32,6 +32,9 @@ run the scripts from this directory with `python -I`, and pass the driver's path
   bytes.
 - `g5_macro.py DIR DRIVER.exe SEED COUNT` runs the macro serializer (`FUN_0048be50`) on random
   macros and compares each with a model of it, byte for byte.
+- `g5_macro_fixture.py DIR DRIVER.exe src/g5_driver_macros.in` writes the driver's virtual-key
+  table and 400 random macros with the record the serializer made of each, which
+  `g5::the_records_are_the_drivers_own` makes again in Rust.
 
 ## What it found
 
@@ -44,4 +47,9 @@ run the scripts from this directory with `python -I`, and pass the driver's path
 - The macro wire format had been written down with ordinary keys as kind 1. They are kind 0;
   kind 1 is the modifiers alone, 2 the mouse buttons. 9300 random macros now agree with the
   driver byte for byte.
+- With the format proved, keys of a CDevG5KB keyboard on its cable can be bound to macros:
+  `g5::macro_record` is the driver's serializer, `g5::macro_block` its block assembler
+  (FUN_0048c220: directory of `u16 addr, u16 size`, buffer ids in the order the keys come up),
+  and the key entry `03 mode count id-1` is its `keyinfo_to_hardware_code` (mode 1 = count
+  times, 2 = until released, 4 = until any key).
 - The driver offers twenty media functions on these keyboards, where the window offered eleven.

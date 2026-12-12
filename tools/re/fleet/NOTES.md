@@ -1068,3 +1068,29 @@ carries each rectangle's centre through the same fit. Run against the M694-RGB i
 a few pixels of the hand-placed marks (94 vs 95, 82 vs 81, 92 vs 93, the worst 134 vs 145),
 which is also what shows that the registry's picture is that render. Only the drawing is
 approximate: a button is addressed by its `off`, which is read from the package.
+
+## G5 macros written (2026-12-11)
+
+The block, read out of `FUN_0048c220` (the assembler `CDevG5KB::ApplySetting` calls before it
+sends anything) and `FUN_0048aa10` (SetMacro):
+
+- SetMacro is AccessData command 5, argument **0**, the whole block in one go, `total` bytes:
+  there is one Macro block, not one per layer (`dump` still asks arguments 0-3, to see what a
+  keyboard answers for the others). GetMacro (`FUN_0048aa60`) has no caller: the Windows app never
+  reads macros back, it keeps them itself.
+- Block = directory of `u16 addr, u16 size` per macro, then the records. `addr` counts from the
+  block's start (the running data offset plus `count * 4`).
+- Buffer ids from 1, given in the order the keys bound to a macro are met walking layers 0-3 and
+  each layer's editor keys; a macro bound to several keys is written once. Before each new macro
+  the assembler stops if the data already taken has reached `MacroBufferSize` (1024 in all 82
+  KB.ini that declare it).
+- A key bound to a macro: `keyinfo_to_hardware_code` (FUN_0048b7c0, major 5) gives
+  `03 mode count 00` from the macro object (`+0x0f` play mode: 0 -> `03 01 count`, 1 -> `03 02 01`
+  "until the key is released", 2 -> `03 04 01` "until any key is pressed"; `+0x0e` the count),
+  and the assembler puts `id - 1` in the last byte.
+
+Dragonize writes it (`g5::macro_record` / `macro_block` / `macro_key`, `kbd::g5_macro_block`)
+only over the cable, only when no key outside the window's layer 0 plays a macro (it would be
+renumbered), and keeps the block it replaces beside the key table. The records are held to the
+driver byte for byte (`g5_driver_macros.in`, 400 macros); the assembler and the binding are
+read, not run, since the assembler walks the app's macro manager objects.
