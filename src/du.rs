@@ -17,7 +17,11 @@
 //! Key codes [type, p1, p2] (FUN_00410db0 and its tables): 10 mouse button mask, 13 DPI
 //! (1 +, 2 -, 3 cycle), 20 key (p1 modifier mask, p2 usage), 30 consumer usage (lo, hi),
 //! 40 system, 14 fire (interval ms, count), 11 / 12 swing / wheel, 70 / 71 macro.
-//! Lighting, macros and the sensor extras are left as the mouse holds them.
+//! Macros (M916-LIT build, FUN_004ac3f0 / FUN_004acd60, `macro_image`): the key holds
+//! `70 n mode` (mode 0 once, 1 until released, 2 until pressed again, 3 stop at release) or
+//! `71 n times`, n = the macro's place in an image of every macro the keys play, numbered by
+//! first appearance, written with command 0x15 from 0 between 01 and 02.
+//! Lighting and the sensor extras are left as the mouse holds them.
 
 use std::sync::Mutex;
 
@@ -36,6 +40,8 @@ pub struct Info {
     pub step: u8,
     pub max: u16,
     pub min: u16,
+    /// Room for macros, in 0x80-byte units (info [6], checked by FUN_004acd60).
+    pub macro_room: u8,
 }
 
 static INFO: Mutex<Option<(Info, &'static [(u32, u16)])>> = Mutex::new(None);
@@ -164,7 +170,7 @@ pub(crate) fn info(d: &Device) -> std::io::Result<(Info, usize)> {
         cmd(d, 2, 0, 0, &[])?;
     }
     let le = |o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
-    Ok((Info { sensor: le(9), step: b[0xb], max: le(0xc), min: le(0xe) }, b[5] as usize))
+    Ok((Info { sensor: le(9), step: b[0xb], max: le(0xc), min: le(0xe), macro_room: b[6] }, b[5] as usize))
 }
 
 fn rate_ms(code: u8) -> u8 {
@@ -241,6 +247,17 @@ pub fn read_config(d: &Device) -> std::io::Result<DeviceConfig> {
 pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> std::io::Result<DeviceConfig> {
     let model = d.found.model;
     let one = one_byte_dpi();
+    let new = &number_macros(new)?;
+    if let Some((_, img)) = new.blocks.first() {
+        let room = INFO.lock().ok().and_then(|g| g.map(|(i, _)| i.macro_room as usize * 0x80)).unwrap_or(0);
+        if img.len() > room {
+            return Err(std::io::Error::other(format!("the macros take {} bytes, the mouse holds {room}", img.len())));
+        }
+        // before the keys that play them
+        cmd(d, 1, 0, 0, &[])?;
+        write(d, 0x15, 0, img)?;
+        cmd(d, 2, 0, 0, &[])?;
+    }
     let (n, c) = (encode(model, &new.profiles[0], one), encode(model, &current.profiles[0], one));
     let active = n[0];
     if n[..BLOCK] != c[..BLOCK] {
@@ -260,6 +277,136 @@ pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> s
         return Err(std::io::Error::other("read-back differs from what was written"));
     }
     Ok(back)
+}
+
+// ------------------------------------------------------------------ macros
+//
+// The image FUN_004acd60 sends (command 0x15, offset 0):
+//   00 55aa   02 its length   04 number of macros N   06-0f left as the heap had them (0 here)
+//   10 + 2i   offset of macro i
+//   macro     event count (2 bytes), 2 bytes the driver leaves unset (0 here), 4 bytes an event:
+//             delay before it (2 bytes, ms), type | 0x80 when pressed, value
+// Types (the recorder, FUN_0042f5xx / FUN_00433xxx): 1 mouse button (1 left, 2 right, 4 middle,
+// 8 back, 0x10 forward), 9 modifier (LCtrl 1 .. RWin 0x80), 0x0a key (usage). At most 0x40
+// events a macro, and the image within info [6] * 0x80 bytes.
+
+/// One event of a duilib macro.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DuEvent {
+    pub kind: u8,
+    pub value: u8,
+    pub press: bool,
+    pub delay: u16,
+}
+
+pub const MACRO_EVENTS: usize = 0x40;
+
+/// The usages the driver's recorder gives a key (its table at 0x6d1e88).
+fn recordable(u: u8) -> bool {
+    matches!(u, 0x04..=0x31 | 0x33..=0x65 | 0x85 | 0x87..=0x8b | 0x90 | 0x91)
+}
+
+/// The image of macros, in the order the keys number them.
+pub fn macro_image(macros: &[Vec<DuEvent>]) -> Vec<u8> {
+    let mut v = vec![0u8; 0x10 + 2 * macros.len()];
+    for (i, m) in macros.iter().enumerate() {
+        let at = v.len() as u16;
+        v[0x10 + 2 * i..0x12 + 2 * i].copy_from_slice(&at.to_le_bytes());
+        v.extend_from_slice(&(m.len() as u16).to_le_bytes());
+        v.extend_from_slice(&[0, 0]);
+        for e in m {
+            v.extend_from_slice(&e.delay.to_le_bytes());
+            v.push(e.kind | if e.press { 0x80 } else { 0 });
+            v.push(e.value);
+        }
+    }
+    let len = v.len() as u16;
+    v[..6].copy_from_slice(&[0xaa, 0x55, len as u8, (len >> 8) as u8, macros.len() as u8, (macros.len() >> 8) as u8]);
+    v
+}
+
+const MAC_BUTTONS: [(&str, u8); 5] =
+    [("Mouse Left", 1), ("Mouse Right", 2), ("Mouse Middle", 4), ("Mouse Back", 8), ("Mouse Forward", 0x10)];
+
+/// The window's macro as events, the way the driver's recorder makes them: a delay is the
+/// time before the event that follows it (16 bits); a trailing delay has no event to go with.
+pub fn macro_events(m: &crate::model::Macro) -> Option<Vec<DuEvent>> {
+    use crate::model::Action;
+    let (mut v, mut wait) = (Vec::new(), 0u32);
+    for s in &m.steps {
+        let press = match s.action {
+            Action::Delay => {
+                wait = (wait + s.ms).min(0xffff);
+                continue;
+            }
+            Action::Down => true,
+            Action::Up => false,
+        };
+        let (kind, value) = match MAC_BUTTONS.iter().find(|b| b.0 == s.key) {
+            Some(&(_, bit)) => (1, bit),
+            None => match crate::device::key_usage(&s.key)? {
+                u @ 0xe0..=0xe7 => (9, 1 << (u - 0xe0)),
+                u if recordable(u) => (0x0a, u),
+                _ => return None,
+            },
+        };
+        v.push(DuEvent { kind, value, press, delay: wait as u16 });
+        wait = 0;
+    }
+    (!v.is_empty() && v.len() <= MACRO_EVENTS).then_some(v)
+}
+
+/// The key code of a macro before `number_macros` places it: 0x80 + its place in the app's list.
+pub fn macro_key(n: usize, m: &crate::model::Macro) -> Option<[u8; 4]> {
+    use crate::model::PlayMode;
+    macro_events(m)?;
+    let n = u8::try_from(n).ok().filter(|&n| n < 0x80)? | 0x80;
+    Some(match m.mode {
+        PlayMode::Loop if m.loops > 1 => [0x71, n, m.loops.min(255) as u8, 0],
+        PlayMode::Loop => [0x70, n, 0, 0],
+        PlayMode::WhileHeld => [0x70, n, 1, 0],
+        PlayMode::Toggle => [0x70, n, 2, 0],
+    })
+}
+
+/// The keys' macros numbered as FUN_004ac3f0 numbers them (first appearance), and the image
+/// in that order as the one block. With none of the app's bound, left as the mouse holds them.
+fn number_macros(new: &DeviceConfig) -> std::io::Result<DeviceConfig> {
+    let mut out = new.clone();
+    if new.blocks.is_empty() {
+        return Ok(out);
+    }
+    let mut order: Vec<u8> = Vec::new();
+    for b in out.profiles[0].buttons.iter_mut().filter(|b| matches!(b[0], 0x70 | 0x71)) {
+        if b[1] < 0x80 {
+            return Err(std::io::Error::other("a key plays a macro the mouse got from elsewhere; bind it again"));
+        }
+        let i = order.iter().position(|&n| n == b[1]).unwrap_or_else(|| {
+            order.push(b[1]);
+            order.len() - 1
+        });
+        b[1] = i as u8;
+    }
+    let mut events = Vec::new();
+    for n in &order {
+        let rec = new.blocks.iter().find(|b| b.0 == *n as u16).map(|b| b.1.clone())
+            .ok_or_else(|| std::io::Error::other("a key plays a macro the app has no record of"))?;
+        events.push(rec.chunks(4).map(|e| DuEvent { kind: e[2] & 0x7f, value: e[3], press: e[2] & 0x80 != 0, delay: u16::from_le_bytes([e[0], e[1]]) }).collect());
+    }
+    out.blocks = vec![(0, macro_image(&events))];
+    Ok(out)
+}
+
+/// One macro's events as `DeviceConfig::blocks` carries them before `number_macros`.
+pub fn macro_block(n: usize, m: &crate::model::Macro) -> Option<(u16, Vec<u8>)> {
+    let ev = macro_events(m)?;
+    let mut v = Vec::new();
+    for e in ev {
+        v.extend_from_slice(&e.delay.to_le_bytes());
+        v.push(e.kind | if e.press { 0x80 } else { 0 });
+        v.push(e.value);
+    }
+    Some((0x80 + u16::try_from(n).ok().filter(|&n| n < 0x80)?, v))
 }
 
 // ------------------------------------------------------------------ buttons
@@ -329,6 +476,40 @@ pub fn decode_func(b: [u8; 4]) -> Option<Func> {
 #[cfg(test)]
 mod tests {
 
+    /// The image is laid out the way FUN_004acd60 lays it out, and the keys are numbered by
+    /// first appearance as FUN_004ac3f0 numbers them.
+    #[test]
+    fn macros_are_laid_out_as_the_driver_lays_them() {
+        use crate::model::{Action, Macro, MacroStep, PlayMode};
+        let st = |action, key: &str, ms| MacroStep { action, key: key.into(), ms };
+        let mut m = Macro::new("A");
+        m.steps = vec![st(Action::Delay, "", 7), st(Action::Down, "RGui", 0), st(Action::Delay, "", 300),
+                       st(Action::Down, "Mouse Back", 0), st(Action::Up, "Mouse Back", 0), st(Action::Up, "RGui", 0),
+                       st(Action::Delay, "", 50)];
+        let ev = macro_events(&m).unwrap();
+        assert_eq!(ev[0], DuEvent { kind: 9, value: 0x80, press: true, delay: 7 });
+        assert_eq!(ev[1], DuEvent { kind: 1, value: 8, press: true, delay: 300 });
+        assert_eq!(ev.len(), 4, "a trailing delay has no event to go with");
+        let img = macro_image(&[ev.clone(), ev[..1].to_vec()]);
+        assert_eq!(&img[..6], &[0xaa, 0x55, img.len() as u8, 0, 2, 0]);
+        assert_eq!(&img[0x10..0x14], &[0x14, 0, 0x28, 0]);
+        assert_eq!(&img[0x14..0x1c], &[4, 0, 0, 0, 7, 0, 0x89, 0x80]);
+        assert_eq!(img.len(), 0x10 + 6 * 2 + 4 * 5);
+        assert_eq!(macro_key(2, &m), Some([0x70, 0x82, 0, 0]));
+        m.loops = 9;
+        assert_eq!(macro_key(2, &m), Some([0x71, 0x82, 9, 0]));
+        m.mode = PlayMode::Toggle;
+        assert_eq!(macro_key(2, &m), Some([0x70, 0x82, 2, 0]));
+        let (_, rec) = macro_block(2, &m).unwrap();
+        let prof = DeviceProfile { stage: 0, stages: [[0; 5]; 5], polling_ms: 1, buttons: vec![[0x10, 1, 0, 0], [0x70, 0x85, 1, 0], [0x70, 0x82, 2, 0], [0x71, 0x85, 3, 0]], led: [0; 7], image: Vec::new() };
+        let new = DeviceConfig { active: 0, profiles: vec![prof], macros: Vec::new(), blocks: vec![(0x82, rec.clone()), (0x85, rec[..4].to_vec())] };
+        let out = number_macros(&new).unwrap();
+        assert_eq!(out.profiles[0].buttons, vec![[0x10, 1, 0, 0], [0x70, 0, 1, 0], [0x70, 1, 2, 0], [0x71, 0, 3, 0]]);
+        assert_eq!(out.blocks, vec![(0, macro_image(&[ev[..1].to_vec(), ev]))]);
+        m.steps.push(st(Action::Down, "F13", 0));
+        assert_eq!(macro_key(2, &m), None, "a key the driver's recorder cannot give is not bound");
+    }
+
     /// Every function this protocol can name, back as itself.
     ///
     /// A button whose bytes decode to something other than what was asked for is the worst
@@ -370,7 +551,7 @@ mod tests {
 
     #[test]
     fn dpi_follows_the_driver() {
-        let i = |sensor| Info { sensor, step: 50, max: 26000, min: 50 };
+        let i = |sensor| Info { sensor, step: 50, max: 26000, min: 50, macro_room: 0 };
         assert_eq!(cpi(&i(0x3395), 0x207), 26000);
         assert_eq!((cpi(&i(0x8925), 7), cpi(&i(0x8925), 0x95)), (400, 10000));
         assert_eq!((cpi(&i(0x0070), 390), cpi(&i(0x0070), 44990)), (400, 45000));

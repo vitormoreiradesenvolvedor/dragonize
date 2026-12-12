@@ -13,6 +13,8 @@
 //! other values are HID key usages. The layouts' defaults use 1 left, 2 middle, 3 right,
 //! 5 forward, 6 back (type 1). Profile = the driver's database row id, 1 for its first profile
 //! (assumed: the mouse's own profile numbering is not in the driver). Lighting not sent.
+//! Macros (FUN_00426cb0): a key that plays one gets no f6; its macro goes as f0..f5, 23 bytes
+//! each, of one 0x8a-byte block `profile | loop, key, times, count, events` (`macro_block`).
 
 use crate::device::{Device, DeviceConfig, DeviceProfile, MACRO_SLOT, MACRO_SLOTS};
 use crate::model::Func;
@@ -103,7 +105,8 @@ pub fn read_config(d: &Device) -> std::io::Result<DeviceConfig> {
 pub fn packets(model: &crate::models::Model, n: &DeviceProfile, c: &DeviceProfile) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     for (i, (a, b)) in n.buttons.iter().zip(&c.buttons).enumerate() {
-        if a != b {
+        // a macro key is sent as its block (write_config)
+        if a != b && a[0] != MACRO {
             out.push(vec![0xf6, PROFILE, model.slot(i).off as u8, a[0]]);
         }
     }
@@ -129,6 +132,14 @@ pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> s
         // the driver waits 100 ms after every command
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    for (_, block) in new.blocks.iter().filter(|b| !current.blocks.contains(b)) {
+        for (i, part) in block.chunks(23).enumerate() {
+            let mut p = vec![0xf0 + i as u8];
+            p.extend_from_slice(part);
+            d.write_report(&packet(dongle, &p))?;
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
     let mut back = new.clone();
     for p in back.profiles.iter_mut() {
         *p = n.clone();
@@ -136,8 +147,116 @@ pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> s
     Ok(back)
 }
 
+// ------------------------------------------------------------------ macros
+//
+// Block (FUN_00426cb0, FUN_00427220): [0] profile | loop (0 the play count, 0x10 until the key
+// is released, 0x20 until any key is pressed), [1] the key's layout value, [2] play count
+// (1-99), [3] number of events, then two bytes an event: HID usage (FUN_0044fba0 from the
+// recorded virtual key), FUN_00421200(released, delay ms). Only key events are sent.
+
+/// What a macro key holds in the app's button bytes: the block carries the rest.
+const MACRO: u8 = 0xf0;
+pub const MACRO_EVENTS: usize = (0x8a - 4) / 2;
+
+/// FUN_00421200: release bit, then 10 ms steps to 310, 50 ms steps to 1550 and 100 ms steps
+/// to 3100 (the same unit bits: the driver cannot tell those two apart), 1 s steps to 31 s.
+pub fn delay_byte(up: bool, ms: i32) -> u8 {
+    let d = ms.min(31000);
+    let b = match d {
+        ..=-1 => 0,
+        ..=10 => 1,
+        ..=310 => d / 10,
+        ..=1550 => 0x20 | d / 50,
+        ..=3100 => 0x20 | d / 100,
+        _ => 0x60 | d / 1000,
+    } as u8 | if up { 0x80 } else { 0 };
+    // a byte under 2 is sent as 1
+    b.max(1)
+}
+
+/// The usages the driver's recorder gives a key (FUN_0044fba0).
+fn recordable(u: u8) -> bool {
+    matches!(u, 0x04..=0x65 | 0x68..=0x73 | 0x88..=0x8b | 0xe0..=0xe7)
+}
+
+/// The window's macro as the block's events: a delay goes with the key event before it.
+pub fn macro_events(m: &crate::model::Macro) -> Option<Vec<(u8, bool, u32)>> {
+    use crate::model::Action;
+    let mut v: Vec<(u8, bool, u32)> = Vec::new();
+    for s in &m.steps {
+        let up = match s.action {
+            Action::Delay => {
+                v.last_mut()?.2 += s.ms;
+                continue;
+            }
+            Action::Down => false,
+            Action::Up => true,
+        };
+        let u = crate::device::key_usage(&s.key).filter(|&u| recordable(u))?;
+        v.push((u, up, 0));
+    }
+    (!v.is_empty() && v.len() <= MACRO_EVENTS).then_some(v)
+}
+
+/// The block of button `i` playing `m`, and the bytes its button keeps in the app.
+pub fn macro_block(model: &crate::models::Model, i: usize, m: &crate::model::Macro) -> Option<([u8; 4], (u16, Vec<u8>))> {
+    use crate::model::PlayMode;
+    let ev = macro_events(m)?;
+    let key = model.slot(i).off as u8;
+    let (mode, times) = match m.mode {
+        PlayMode::Loop => (0, m.loops.clamp(1, 99) as u8),
+        PlayMode::WhileHeld => (0x10, 1),
+        PlayMode::Toggle => (0x20, 1),
+    };
+    let mut b = vec![0u8; 0x8a];
+    b[..4].copy_from_slice(&[PROFILE | mode, key, times, ev.len() as u8]);
+    for (j, &(u, up, ms)) in ev.iter().enumerate() {
+        b[4 + 2 * j] = u;
+        b[5 + 2 * j] = delay_byte(up, ms.min(i32::MAX as u32) as i32);
+    }
+    Some(([MACRO, mode, times, ev.len() as u8], (key as u16, b)))
+}
+
 #[cfg(test)]
 mod tests {
+    include!("xy_driver_macros.in");
+
+    /// FUN_00421200 run over every delay it is given, against `delay_byte`.
+    #[test]
+    fn delays_are_the_drivers_own() {
+        for up in [false, true] {
+            let steps: Vec<_> = DELAY_STEPS.iter().filter(|s| s.0 == up as u8).collect();
+            for d in -20..=33000 {
+                let want = steps.iter().rev().find(|s| s.1 <= d).unwrap().2;
+                assert_eq!(delay_byte(up, d), want, "up {up} delay {d}");
+            }
+        }
+        for u in (0..=0xffu8).filter(|&u| recordable(u)) {
+            assert!(VK_USAGE.iter().any(|v| v.1 == u as u32), "usage {u:#x} is one the recorder gives");
+        }
+    }
+
+    /// A window macro becomes the block FUN_00426cb0 sends, in its six packets.
+    #[test]
+    fn a_macro_is_the_block_the_driver_sends() {
+        use crate::model::{Action, Macro, MacroStep, PlayMode};
+        let model = crate::models::MODELS.iter().find(|m| m.proto == crate::models::Proto::Xyui).unwrap();
+        let st = |action, key: &str, ms| MacroStep { action, key: key.into(), ms };
+        let mut m = Macro::new("x");
+        m.steps = vec![st(Action::Down, "LCtrl", 0), st(Action::Down, "A", 0), st(Action::Delay, "", 400),
+                       st(Action::Up, "A", 0), st(Action::Up, "LCtrl", 0), st(Action::Delay, "", 2000)];
+        m.loops = 150;
+        let (code, (key, b)) = macro_block(model, 1, &m).unwrap();
+        assert_eq!(key, model.slot(1).off);
+        assert_eq!(code, [MACRO, 0, 99, 4]);
+        assert_eq!(&b[..12], &[PROFILE, key as u8, 99, 4, 0xe0, 1, 4, 0x28, 4, 0x81, 0xe0, 0x80 | 0x34]);
+        assert_eq!(b.len(), 6 * 23);
+        m.mode = PlayMode::WhileHeld;
+        assert_eq!(macro_block(model, 1, &m).unwrap().1 .1[0], PROFILE | 0x10);
+        m.steps.push(st(Action::Down, "Mouse Left", 0));
+        assert!(macro_block(model, 1, &m).is_none(), "the driver sends key events only");
+    }
+
 
     /// Every function this protocol can name, back as itself.
     ///

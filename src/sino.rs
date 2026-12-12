@@ -31,12 +31,22 @@
 //! code per stage (8), | 0x80 = disabled), 8 = mode ([1] current mode + 1, [2..5] report rate
 //! codes 1-4 = 125-1000 Hz per mode, [5] current DPI stage + 1), 6 = key matrix (3 modes x 10
 //! 4-byte codes as above, then the macro buffers). The driver reads 4 and 8 back, never 6.
+//!
+//! Macros (CDev8948 above, `Proto::Sino`; FUN_00415610, SetMacro FUN_00413960, records
+//! FUN_00414810): each macro bound somewhere goes to a buffer of its own, numbered from 1 in
+//! the order the keys of mode 1, 2, 3 come up, written before the matrices as feature report 4
+//! `04 30 02 00 00 00 00 00 id` + 0x1fe bytes. The key holds `70 id mode loops`. A record is
+//! a big-endian count, then 3 bytes an action (`macro_record`). The mouse is never asked for
+//! its buffers back.
 
 use crate::device::{Device, DeviceConfig, DeviceProfile, MACRO_SLOT, MACRO_SLOTS};
 use crate::model::{FireKey, Func};
 use crate::models::Model;
 
 pub const GENERAL: usize = 0x8c;
+/// Bytes of a macro buffer that SetMacro sends, and buffers the app hands out.
+pub const MACRO_BUF: usize = 0x1fe;
+pub const MACROS: usize = 10;
 const GENERAL24: usize = 0x92;
 const MATRIX: usize = 0x50;
 const STAGES: usize = 5;
@@ -282,6 +292,16 @@ pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> s
     if s8801(model) {
         return s8801_write(d, new);
     }
+    let new = &number_macros(model, new)?;
+    // the macros first, as the driver sends them (20 ms before each)
+    for (id, rec) in &new.blocks {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut pkt = vec![4, 0x30, 2, 0, 0, 0, 0, 0, *id as u8];
+        pkt.extend_from_slice(rec);
+        pkt.resize(9 + MACRO_BUF, 0);
+        d.set_feature(&pkt, 520)?;
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
     for mode in 0..(model.modes.max(1) as usize).min(new.profiles.len()) {
         let (n, c) = (&new.profiles[mode], &current.profiles[mode]);
         let (g, m) = encode(model, n);
@@ -302,6 +322,116 @@ pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> s
         }
     }
     Ok(back)
+}
+
+// ------------------------------------------------------------------ macros
+
+/// HID usages the driver's VK table (DAT_005e8618) names: the keys a macro can press.
+const MACRO_KEYS: [u8; 108] = [0x64, 0x29, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2b, 0x39, 0x28, 0x2a, 0x2c, 0x2f, 0x30, 0x31, 0x33, 0x34, 0x36, 0x37, 0x38, 0x35, 0x2e, 0x2d, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x52, 0x51, 0x50, 0x4f, 0x59, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f, 0x60, 0x61, 0x62, 0x57, 0x56, 0x55, 0x54, 0x53, 0x58, 0x63, 0xe0, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0x65, 0x85, 0x87, 0x89];
+
+/// One action of a record: kind 1 mouse button (bit), 5 key (usage), 6 modifier (1 Ctrl, 2 Shift,
+/// 4 Alt, 8 Win), 2-4 movement; `press` only for 1, 5 and 6; the delay after it, ms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SinoAct {
+    pub kind: u8,
+    pub value: u8,
+    pub press: bool,
+    pub delay: u32,
+}
+
+/// The bytes FUN_00414810 makes of a macro: count (big-endian), then per action
+/// `kind << 4 | delay bits 8-11 | 0x80 when pressed`, the delay's low byte (0 sent as 1), value.
+pub fn macro_record(acts: &[SinoAct]) -> Vec<u8> {
+    let n = acts.len().min((MACRO_BUF - 4) / 3);
+    let mut v = vec![(n >> 8) as u8, n as u8];
+    for a in &acts[..n] {
+        let b0 = a.kind << 4 | (a.delay >> 8) as u8 & 0xf;
+        v.push(if a.press && matches!(a.kind, 1 | 5 | 6) { b0 | 0x80 } else { b0 });
+        v.push(if a.delay as u8 == 0 { 1 } else { a.delay as u8 });
+        v.push(a.value);
+    }
+    v
+}
+
+const MAC_BUTTONS: [(&str, u8); 5] =
+    [("Mouse Left", 1), ("Mouse Right", 2), ("Mouse Middle", 4), ("Mouse Back", 8), ("Mouse Forward", 0x10)];
+
+/// The window's macro as record actions, or nothing when the mouse cannot hold it: a delay
+/// belongs to the action before it and has 12 bits; right-hand modifiers are the left ones.
+pub fn macro_acts(m: &crate::model::Macro) -> Option<Vec<SinoAct>> {
+    use crate::model::Action;
+    let mut v: Vec<SinoAct> = Vec::new();
+    for s in &m.steps {
+        let press = match s.action {
+            Action::Delay => {
+                let a = v.last_mut()?;
+                a.delay = (a.delay + s.ms).min(0xfff);
+                continue;
+            }
+            Action::Down => true,
+            Action::Up => false,
+        };
+        let (kind, value) = match MAC_BUTTONS.iter().find(|b| b.0 == s.key) {
+            Some(&(_, bit)) => (1, bit),
+            None => match crate::device::key_usage(&s.key)? {
+                u @ 0xe0..=0xe7 => (6, [1, 2, 4, 8][(u & 3) as usize]),
+                u if MACRO_KEYS.contains(&u) => (5, u),
+                _ => return None,
+            },
+        };
+        v.push(SinoAct { kind, value, press, delay: 0 });
+    }
+    (!v.is_empty() && v.len() <= (MACRO_BUF - 4) / 3).then_some(v)
+}
+
+/// The key code of a macro before `number_macros` gives it its buffer: `70 n mode loops`, n
+/// 0x80 + the macro's place in the app's list, apart from the buffers (1-14) a mouse holds.
+/// Modes as the G5 driver's (FUN_004140d0).
+pub fn macro_key(n: usize, m: &crate::model::Macro) -> Option<[u8; 4]> {
+    use crate::model::PlayMode;
+    macro_acts(m)?;
+    let (mode, loops) = match m.mode {
+        PlayMode::Loop => (1, m.loops.clamp(1, 255) as u8),
+        PlayMode::WhileHeld => (2, 1),
+        PlayMode::Toggle => (4, 1),
+    };
+    Some([0x70, u8::try_from(n).ok().filter(|&n| n < 0x80)? | 0x80, mode, loops])
+}
+
+/// Buffers numbered the driver's way: from 1, in the order the keys of each mode come up
+/// (FUN_00415610), the key codes and the records following them; refused past `MACROS`.
+/// With no macro of the app bound, the keys keep what the mouse holds, buffers and all.
+fn number_macros(model: &Model, new: &DeviceConfig) -> std::io::Result<DeviceConfig> {
+    let mut out = new.clone();
+    if new.blocks.is_empty() {
+        return Ok(out);
+    }
+    let mut order: Vec<u8> = Vec::new();
+    for p in out.profiles.iter_mut().take(model.modes.max(1) as usize) {
+        for b in p.buttons.iter_mut().filter(|b| b[0] == 0x70) {
+            if b[1] < 0x80 {
+                return Err(std::io::Error::other("a key plays a macro the mouse got from elsewhere; bind it again"));
+            }
+            let id = match order.iter().position(|&n| n == b[1]) {
+                Some(i) => i,
+                None => {
+                    order.push(b[1]);
+                    order.len() - 1
+                }
+            };
+            b[1] = id as u8 + 1;
+        }
+    }
+    if order.len() > MACROS {
+        return Err(std::io::Error::other(format!("the mouse holds {MACROS} macros, {} are bound", order.len())));
+    }
+    out.blocks = Vec::new();
+    for (i, n) in order.iter().enumerate() {
+        let rec = new.blocks.iter().find(|b| b.0 == *n as u16).map(|b| b.1.clone())
+            .ok_or_else(|| std::io::Error::other("a key plays a macro the app has no record of"))?;
+        out.blocks.push((i as u16 + 1, rec));
+    }
+    Ok(out)
 }
 
 // ------------------------------------------------------------------ CDrv8832 (M712)
@@ -675,6 +805,81 @@ fn decode_std(b: [u8; 4]) -> Option<Func> {
 
 #[cfg(test)]
 mod tests {
+
+    include!("sino_driver_macros.in");
+
+    /// What FUN_00414810 makes of one action of its macro object (VK, parameter, flags 0 =
+    /// down, delay), read out of its switch: the driver's half of the comparison below.
+    fn driver_act(vk: u8, param: u8, flags: u16, delay: u32) -> SinoAct {
+        let neg = param.wrapping_neg();
+        let (mut kind, mut value, mut press) = match vk {
+            0x10 | 0xa0 | 0xa1 => (6, 2, true),
+            0x11 | 0xa2 | 0xa3 => (6, 1, true),
+            0x12 | 0xa4 | 0xa5 => (6, 4, true),
+            0x5b | 0x5c => (6, 8, true),
+            0xf0..=0xf4 => (1, 1 << (vk - 0xf0), true),
+            0xf5 => (4, param, false),
+            0xf6 => (4, neg, false),
+            0xf7 => (3, neg, false),
+            0xf8 => (3, param, false),
+            0xf9 => (2, neg, false),
+            0xfa => (2, param, false),
+            _ => (5, 0, true),
+        };
+        if kind == 5 || value == 0 && matches!(vk, 0xf5..=0xfa) {
+            // a movement of 0 falls to the key table too, and stays without the press bit
+            press = kind == 5;
+            kind = 5;
+            value = VK_HID.iter().find(|h| h.1 == vk).map_or(0, |h| h.0);
+        }
+        SinoAct { kind, value, press: press && flags == 0, delay }
+    }
+
+    /// Every record the driver's serializer made, made again here from the same actions.
+    #[test]
+    fn the_records_are_the_drivers_own() {
+        assert_eq!(MACRO_KEYS.to_vec(), VK_HID.iter().map(|h| h.0).collect::<Vec<_>>());
+        for (i, &(acts, want)) in DRIVER_MACROS.iter().enumerate() {
+            let end = acts.iter().position(|a| a.0 == 0 && a.3 == 0).unwrap_or(acts.len());
+            let ours: Vec<SinoAct> = acts[..end].iter().map(|&(v, p, f, d)| driver_act(v, p, f, d)).collect();
+            assert_eq!(macro_record(&ours), want, "macro {i}: {:?}", &acts[..end.min(4)]);
+        }
+        assert_eq!(DRIVER_MACROS.len(), 400);
+    }
+
+    /// The window's macros go to buffers numbered as the driver numbers them, and the keys
+    /// follow; a code the mouse got elsewhere is refused rather than pointed at our records.
+    #[test]
+    fn macros_get_the_drivers_buffers() {
+        use crate::model::{Action, Macro, MacroStep, PlayMode};
+        let model = crate::models::MODELS.iter().find(|m| m.proto == crate::models::Proto::Sino && m.modes >= 2).unwrap();
+        let st = |action, key: &str, ms| MacroStep { action, key: key.into(), ms };
+        let mut m = Macro::new("Q");
+        m.steps = vec![st(Action::Down, "RShift", 0), st(Action::Down, "Q", 0), st(Action::Delay, "", 300),
+                       st(Action::Up, "Q", 0), st(Action::Delay, "", 9000), st(Action::Up, "RShift", 0)];
+        let acts = macro_acts(&m).unwrap();
+        assert_eq!(macro_record(&acts), vec![0, 4, 0xe0, 1, 2, 0xd1, 0x2c, 0x14, 0x5f, 0xff, 0x14, 0x60, 1, 2]);
+        m.mode = PlayMode::WhileHeld;
+        assert_eq!(macro_key(3, &m), Some([0x70, 0x83, 2, 1]));
+        let prof = |b: Vec<[u8; 4]>| DeviceProfile { stage: 0, stages: [[0; 5]; 5], polling_ms: 1, buttons: b, led: [0; 7], image: Vec::new() };
+        let new = DeviceConfig {
+            active: 0,
+            profiles: vec![prof(vec![[0x11, 1, 0, 0], [0x70, 0x85, 1, 3]]), prof(vec![[0x70, 0x83, 2, 1], [0x70, 0x85, 1, 3]])],
+            macros: Vec::new(),
+            blocks: vec![(0x83, vec![3]), (0x85, vec![5])],
+        };
+        let out = number_macros(model, &new).unwrap();
+        assert_eq!(out.profiles[0].buttons[1], [0x70, 1, 1, 3]);
+        assert_eq!(out.profiles[1].buttons, vec![[0x70, 2, 2, 1], [0x70, 1, 1, 3]]);
+        assert_eq!(out.blocks, vec![(1, vec![5]), (2, vec![3])]);
+        let mut foreign = new.clone();
+        foreign.profiles[1].buttons[0] = [0x70, 1, 1, 1];
+        assert!(number_macros(model, &foreign).is_err());
+        foreign.blocks.clear();
+        assert_eq!(number_macros(model, &foreign).unwrap(), foreign, "nothing of ours bound: left as it is");
+        m.steps.push(st(Action::Down, "F13", 0));
+        assert_eq!(macro_key(3, &m), None, "a key outside the driver's table is not bound");
+    }
 
     /// Every function this protocol can name, back as itself.
     ///

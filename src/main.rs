@@ -591,7 +591,7 @@ fn main() {
                 active: cur.active,
                 macros: device::macros_to_device(&mut macros, &cur.macros),
                 profiles: (0..5).map(|i| device::profile_to_device_with(&profiles[i], &cur.profiles[i], &macros)).collect(),
-                blocks: device::macro_blocks(&profiles[0], &macros),
+                blocks: device::macro_blocks(&profiles, &macros),
             };
             let mut diffs = 0;
             for (i, (a, b)) in cur.profiles.iter().zip(&new.profiles).enumerate() {
@@ -631,7 +631,7 @@ fn main() {
             let mut macros = device::macros_from_device(&cur, &[]);
             new.macros = device::macros_to_device(&mut macros, &cur.macros);
             new.profiles[n] = device::profile_to_device_with(&pr, &cur.profiles[n], &macros);
-            new.blocks = if n == 0 { device::macro_blocks(&pr, &macros) } else { Vec::new() };
+            new.blocks = if n == 0 { device::macro_blocks(std::slice::from_ref(&pr), &macros) } else { Vec::new() };
             device::write_config(&d, &new, &cur).map_err(|e| e.to_string())?;
             println!("profile {} written and verified by read-back", n + 1);
             if new.profiles[n].polling_ms != cur.profiles[n].polling_ms {

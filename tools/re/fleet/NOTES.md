@@ -1123,3 +1123,73 @@ Dragonize: `compx::macro_buffer` is held to MacroKeyToBuffer run under emulation
 (tools/re/emu/compx_macro_fixture.py, 300 macros, byte for byte); a button bound to a macro of
 the window gets `06 k cycles` and its macro is written first, and only when the mouse holds
 other bytes there; reading a mouse names its macro buttons after the macros it holds.
+
+## Sinowealth mouse macros (OemDrv 7875e77b, CDev8948; 2026-12-11)
+
+vtable 0x5e8fb8 (RTTI .?AVCDev8948@@): slot 4 FUN_004140d0 = keyinfo_to_hardware_code, slot 5
+FUN_00414810 = StMacro_To_HdMacro. CDev816 (vtable 0x5e8f8c) has its own (FUN_00410f80).
+
+- Key code: macro (key type 5) `70 id mode loops`, mode from the macro object +0x10 (0 -> 1,
+  1 -> 2, 2 -> 4), loops +0x68 (0 -> 1); fire / bullet (type 0xc) `60 id|0x80 mode loops`.
+  The id is filled in by FUN_00415610: buffers from 1 by first appearance over modes 1..n and
+  each mode's key list; bullets after the macros (or from 11 on firmware type 2).
+- SetMacro FUN_00413960 (ecx = id, esi = record, length 0x1fe): feature report 4,
+  `04 30 02 00 00 00 00 00 id` + 0x1fe bytes (FUN_00413430 sends 0x207 bytes). Apply sends
+  the macros (20 ms before each), the bullets, then each mode's matrix.
+- Record (FUN_00414810): count big-endian, then 3 bytes an action while it fits under 0x1fa
+  (168 actions): `kind << 4 | (delay >> 8) & 0xf`, `| 0x80` when the action is a press of kind
+  1, 5 or 6; delay low byte (0 written as 1); value. Kinds: 1 mouse button (f0-f4 -> 1, 2, 4,
+  8, 0x10), 2 / 3 / 4 movements (f9/fa, f7/f8, f5/f6, value = parameter or its negation; 0
+  falls to the key table), 5 key (HID from the VK table DAT_005e8618, 0x6c pairs), 6 modifier
+  (Shift 2, Ctrl 1, Alt 4, Win 8; left and right alike).
+- The mouse is never asked for its buffers; Dragonize keeps the window's macro names for keys
+  that read back as `70 ..`.
+
+Held to the driver: tools/re/emu/sino_macro_fixture.py runs FUN_00414810 on 400 random
+objects, `sino::the_records_are_the_drivers_own` makes every record again.
+
+## duilib mouse macros (M916-LIT build, Redragon M916-LIT-1K.exe; 2026-12-11)
+
+HidServ commands of the build (FUN_00481c80 ..): 01 / 02 bracket, 03 info, 04 info back, 05 / 06
+settings, 07 / 09 key table, 0a / 0b key table of keyboards per profile (offset index * 0x200),
+0x12, 0x15 macro image, 0x17, 0x1a, 0x1b, 0x1c, 0xaa.
+
+- Key (UI FUN at the CONCAT12(0x70/0x71) switch, case 9): `70 n mode` with mode the
+  `keyset_macro_over_combo` index (0 Regular, 1 Release Stop, 2 Press Down, 3 Release
+  Immediately), or `71 n times` for index 4 ("Stop after the specified number of times",
+  `keyset_macro_cycle_edit` 1-255). The key table write FUN_004ac3f0 renumbers n by first
+  appearance over the keys.
+- Image FUN_004acd60 (command 0x15 from offset 0, between 01 and 02): `aa 55`, length, N; bytes
+  6-0x0f never written (heap); directory of N offsets from 0x10; per macro event count (2 bytes),
+  2 bytes never written, 4 bytes an event (FUN_00451200 from the JSON macro.config): Delay
+  (2 bytes LE), Type | 0x80 if Action == "down", Button. Limits: 0x40 events a macro, length within
+  info [6] * 0x80.
+- Recorder: Delay = ms since the event before (0 for the first; GetTickCount), so a delay goes
+  with the event after it. Types: 1 mouse (table 0x6d1e28: WM_LBUTTON 1, R 2, M 4, XBUTTON1 8,
+  XBUTTON2 0x10), 9 modifier (table 0x6d1e88 byte 3: LCtrl 1 .. RWin 0x80), 0x0a key (byte 4 =
+  usage; 105 usages, `du::recordable`).
+- No command reads the image back.
+
+Not emulated (the image is built from the JSON objects); du.rs follows the disassembly.
+
+## xyui mouse macros (DeviceDriver.exe, M821-AIR package; 2026-12-11)
+
+- The driver keeps keys and macros in SQLite (t_mousekey_macro_data, t_macro_data, t_macrorecord).
+  On apply (FUN_00426fa0 / the loop at 0x427xxx) a key with macro_type 3 (macro) or 7 (built-in
+  shortcut) is sent with FUN_00426cb0 and no f6.
+- FUN_00426cb0(key_code, type, id): a 0x200 buffer, of which 6 x 0x17 bytes go as commands
+  f0..f5 (20 ms apart): [0] profile (list 0x4a0) | loop_type, [1] key_code, [2] play_times,
+  [3] events (FUN_00427220 for a macro), then [usage, FUN_00421200(up, delay)] per record of
+  type 2 (down) or 3 (up); other record types are skipped.
+- t_macro_data (FUN_00408dd0, set at 0x4202xx): play_times 1-99 (edit 0x3f0); loop_type 0
+  (radio 0x400, string 342 "Loop playback is normal"), 0x10 (0x404, 343 "Cycle until the button
+  is released"), 0x20 (0x408, 344 "Loop until any key is pressed"); delay_type 1 / 2 / 3 with
+  delay_time for the editor.
+- FUN_00421200(up, ms): ms clamped to 31000; 0-10 -> 1, then count | unit << 5 with 10 ms
+  (to 310), 50 ms (to 1550), 100 ms (to 3100, unit bits as for 50 ms), 1000 ms (to 31000,
+  unit 3); bit 7 = up; a result under 2 is sent as 1.
+- Built-in shortcuts (type 7, FUN_00427390): four events each, e.g. 1 = Ctrl+A (e0, 04), 7 =
+  Win+E (e3, 08), all at 10 ms.
+
+xy.rs builds the block for a window macro; the codecs are held to the driver under emulation
+(tools/re/emu/xy_macro_fixture.py).
