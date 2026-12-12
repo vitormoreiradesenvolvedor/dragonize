@@ -72,7 +72,7 @@ def rust(key, name, num, e, photo_out):
              f'proto: SinoKbd, defaults: &[], modes: 1, kb: Some(&KB{num}) }},')
     kbd = (f'static KB{num}: Kbd = Kbd {{ glen: {8 + 0x16 + 2 * len(e["leds"]):#x}, pro: 0x0, key: 0x0, rgb: 0x0, '
            f'led_off: 4, byk: false, xy: false, via: None, hs: Some(Hs {{ stride: {e["stride"]:#x} }}), jl: None, '
-           f'du: false, st: false, mk: false, mg: false, '
+           f'du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, '
            f'psd: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00], light: &[0, 1, 2, 3, 4, 5], speed: &[5, 4, 3, 2, 1, 0], '
            f'rgbi: [0, 1, 2], random: 7, photo_w: {WIDTH}, photo_h: {h},\n'
            f'    keys: &[{ks}],\n'

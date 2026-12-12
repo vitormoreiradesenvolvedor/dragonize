@@ -60,7 +60,7 @@ def rust(key, name, num, g, photo_out):
              f'proto: SinoKbd, defaults: &[], modes: 1, kb: Some(&KB{num}) }},')
     kbd = (f'static KB{num}: Kbd = Kbd {{ glen: {g["glen"]:#x}, pro: {g["pro"]:#x}, key: {g["key"]:#x}, '
            f'rgb: {g["rgb"]:#x}, led_off: {g["led_off"]}, byk: false, xy: true, via: None, hs: None, '
-           f'jl: None, du: false, st: false, mk: false, mg: false, '
+           f'jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, '
            f'psd: [{", ".join(f"{b:#04x}" for b in g["psd"])}], '
            f'light: &{g["light"]}, speed: &{g["speed"]}, rgbi: {g["rgbi"]}, random: {g["random"]}, '
            f'photo_w: {w}, photo_h: {h},\n'

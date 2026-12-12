@@ -357,7 +357,7 @@ if KBD:
                        f'light: {str(l["light"]).lower()}, color: {str(l["color"]).lower()}, random: {str(l["random"]).lower()}, rgb: {str(l.get("rgb", False)).lower()} }}'
                        for l in e['leds'])
         kbds.append(f'static KB{n}: Kbd = Kbd {{ glen: {e["glen"]:#x}, pro: {e["pro"]:#x}, key: {e["key"]:#x}, rgb: {e["rgb"]:#x}, '
-                    f'led_off: {e["led_off"]}, byk: {str(e.get("proto") == "byk").lower()}, xy: {str(e.get("proto") == "xy").lower()}, via: {via(e)}, hs: {hs(e)}, jl: {jl(e)}, du: {str(e.get("proto") == "du").lower()}, st: {str(bool(e.get("st"))).lower()}, mk: {str(e.get("proto") == "mk").lower()}, mg: {str(e.get("proto") == "mg").lower()}, psd: [{", ".join(f"{b:#04x}" for b in e["psd"])}], '
+                    f'led_off: {e["led_off"]}, byk: {str(e.get("proto") == "byk").lower()}, xy: {str(e.get("proto") == "xy").lower()}, via: {via(e)}, hs: {hs(e)}, jl: {jl(e)}, du: {str(e.get("proto") == "du").lower()}, st: {str(bool(e.get("st"))).lower()}, mk: {str(e.get("proto") == "mk").lower()}, mg: {str(e.get("proto") == "mg").lower()}, mbuf: {e.get("mbuf", 0)}, mbuf_left: {str(bool(e.get("mbuf_left"))).lower()}, psd: [{", ".join(f"{b:#04x}" for b in e["psd"])}], '
                     f'light: &[{", ".join(map(str, e["light"]))}], speed: &[{", ".join(map(str, e["speed"]))}], '
                     f'rgbi: [{", ".join(map(str, e["rgbi"]))}], random: {e["random"]}, photo_w: {im.width}, photo_h: {im.height},\n'
                     f'    keys: &[{ks}],\n    leds: &[{ls}] }};')

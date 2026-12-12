@@ -81,7 +81,7 @@ def main():
           f'not in the keyboard table: {" ".join(missed)}', file=sys.stderr)
     print(f'static {name}: Kbd = Kbd {{ glen: {8 + 0x16 + 2 * len(leds):#x}, pro: 0x0, key: 0x0, rgb: 0x0, led_off: 4, '
           'byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, '
-          'mk: false, mg: false, psd: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00], light: &[0, 1, 2, 3, 4, 5], '
+          'mk: false, mg: false, mbuf: 0, mbuf_left: false, psd: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00], light: &[0, 1, 2, 3, 4, 5], '
           f'speed: &[5, 4, 3, 2, 1, 0], rgbi: [0, 1, 2], random: 7, photo_w: {crop.width}, photo_h: {crop.height},')
     print('    keys: &[' + ', '.join(
         f'Key {{ x: {k["x"]}, y: {k["y"]}, w: {k["w"]}, h: {k["h"]}, matrix: {k["matrix"]}, default: {k["default"]:#08x} }}'
