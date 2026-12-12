@@ -339,8 +339,10 @@ M901P-KS (5710f22a) joined BUILDS 2026-11-06 (8 functions hash-identical to 6707
   speed 1..5. Sliders (FUN_00449cc0): 10 / 10 / 10 / 5, DPI 10 / 5. [DEV_n] ShowMainEffect
   (+0x61c, default 1), ShowDpiLED (+0x618, 1), ShowLogoEffect (+0x620, 0; set by none);
   DpiLEDMode / LEDParam = profile defaults only. Main shown: M693, M806, M914; DPI: those and
-  M917, M994, M995. 2bb2937b (M656) logs "Set LED: mode=%x, color=%d,%d,%d, speed=%d,
-  light=%d" and has none of these tables: another encoder, not decoded.
+  M917, M994, M995. 2bb2937b (M656, FUN_00407230) writes 0x35, 7 bytes `MODE R G B SPEED
+  LIGHT chk` (mode = radio 0..4: Neon, Steady, Colorful, Respiration, OFF; sliders 0..4), shown
+  only with [DEV_n] ShowLED (DEV +0x600, default 0): the M656 package sets ShowLED=0, so the
+  driver offers no lighting for it and neither does this app.
 - DEV_n builds 43d56b1f (decompiled) bede2dce (all protocol functions match) 2bb2937b (read side
   matches): same packets (SendCommand FUN_00451420, GetData FUN_00450130 = input report 9). One
   dongle id 25a7:fa7b/fa7c serves M994/M995/M917/M693/M806: CheckPsd FUN_0044ff10 = command 1
