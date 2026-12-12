@@ -415,7 +415,7 @@ impl Model {
         if self.is_du() {
             return (crate::du::light(self.key), None);
         }
-        if self.proto == Proto::Sino {
+        if matches!(self.proto, Proto::Sino | Proto::SinoBy24g) {
             return (crate::sino::light(self.key).map(|l| &l.light), None);
         }
         (None, None)

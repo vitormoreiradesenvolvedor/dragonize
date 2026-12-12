@@ -19,6 +19,9 @@
 //! order), 3 0x34 (0x35 colour count, colours from 0x36), 4 0x4b, 5 0x4c, 6 0x4d (high only;
 //! colours from 0x4e), 7 0x6c (colours 0x6d), 8 0x73, 9 0x74, 10 0x75 (low only); [0x7a] =
 //! LedOffVal when off, else 0. The driver writes the current mode's slot only (ApplyAllLed 0).
+//! The BY24G drivers (FUN_0040b9a0 of 987426b5, FUN_0040b980 of 030c3779) keep the same slots
+//! 0x10 further on (mode at 0x3d), the mode being the effect's place in the list + 1 (0 = off),
+//! and write [0x90] = 0xa5; nothing at 0x7a.
 //!
 //! The "CDrvBY24G" builds (987426b5 / c1111b9b, Proto::SinoBy24g; FUN_00409f30,
 //! FUN_0040a1c0, FUN_0040a480, FUN_0040a630, FUN_0040b700): command = feature report 5 of
@@ -258,11 +261,14 @@ pub fn encode(model: &Model, p: &DeviceProfile) -> (Vec<u8>, Vec<u8>) {
 
 // ------------------------------------------------------------------ lighting
 
-/// A mouse's light list and how its block takes the colour (Cfg [MS] RGBIndex, LedOffVal).
+/// A mouse's light list and how its block takes it: the colour's byte order (Cfg [MS]
+/// RGBIndex), what goes to 0x7a when off (LedOffVal; None: the BY24G drivers write nothing) and
+/// where the light fields start (0x10 further on the BY24G block).
 pub struct SinoLight {
     pub light: crate::models::MouseLight,
     pub rgb: [usize; 3],
-    pub off: u8,
+    pub off: Option<u8>,
+    pub at: usize,
 }
 
 include!("sino_lights.in");
@@ -290,20 +296,20 @@ fn light_slot(mode: u8) -> Option<(usize, bool, bool)> {
 
 /// The window's lighting from the general block (an unlisted mode leaves it unedited).
 pub fn lights_to_profile(model: &Model, img: &[u8], p: &mut crate::model::Profile) {
-    let (Some(sl), Some(g)) = (light(model.key), img.get(..GENERAL)) else { return };
-    let ml = &sl.light;
-    let Some(i) = ml.modes.iter().position(|m| m.hw == g[0x2d]) else { return };
+    let (Some(sl), Some(g)) = (light(model.key), img.get(..general_len(model))) else { return };
+    let (ml, o) = (&sl.light, sl.at);
+    let Some(i) = ml.modes.iter().position(|m| m.hw == g[o + 0x2d]) else { return };
     p.lights_known = true;
     p.light_mode = i;
     let place = crate::compx::place;
     for (k, m) in ml.modes.iter().enumerate() {
         let mut l = p.lights.get(k).cloned().unwrap_or(crate::model::LightMode { color: 0xff0000, brightness: 0, speed: 0 });
         if let Some((at, _, _)) = light_slot(m.hw) {
-            l.speed = place(ml.speed, g[at] & 0xf);
-            l.brightness = place(ml.light, g[at] >> 4);
+            l.speed = place(ml.speed, g[o + at] & 0xf);
+            l.brightness = place(ml.light, g[o + at] >> 4);
         }
         if m.hw == 2 {
-            let c = &g[0x31..0x34];
+            let c = &g[o + 0x31..o + 0x34];
             l.color = (c[sl.rgb[0]] as u32) << 16 | (c[sl.rgb[1]] as u32) << 8 | c[sl.rgb[2]] as u32;
         }
         if p.lights.len() <= k {
@@ -316,15 +322,18 @@ pub fn lights_to_profile(model: &Model, img: &[u8], p: &mut crate::model::Profil
 /// The window's lighting put into the general block: the mode, and in its slot only what the
 /// mode's page shows.
 pub fn lights_from_profile(model: &Model, p: &crate::model::Profile, img: &mut [u8]) {
-    if !p.lights_known || img.len() < GENERAL {
+    if !p.lights_known || img.len() < general_len(model) {
         return;
     }
     let Some(sl) = light(model.key) else { return };
-    let ml = &sl.light;
+    let (ml, o) = (&sl.light, sl.at);
     let (Some(m), Some(l)) = (ml.modes.get(p.light_mode), p.lights.get(p.light_mode)) else { return };
-    img[0x2d] = m.hw;
-    img[0x7a] = if m.hw == 0 { sl.off } else { 0 };
+    img[o + 0x2d] = m.hw;
+    if let Some(off) = sl.off {
+        img[0x7a] = if m.hw == 0 { off } else { 0 };
+    }
     if let Some((at, lo, hi)) = light_slot(m.hw) {
+        let at = o + at;
         if let (true, true, Some(&v)) = (lo, m.speed, ml.speed.get(l.speed as usize)) {
             img[at] = (img[at] & 0xf0) | v;
         }
@@ -335,7 +344,7 @@ pub fn lights_from_profile(model: &Model, p: &crate::model::Profile, img: &mut [
     if m.hw == 2 && m.color {
         let rgb = [(l.color >> 16) as u8, (l.color >> 8) as u8, l.color as u8];
         for (k, &v) in rgb.iter().enumerate() {
-            img[0x31 + sl.rgb[k]] = v;
+            img[o + 0x31 + sl.rgb[k]] = v;
         }
     }
 }
@@ -1076,11 +1085,36 @@ mod tests {
         assert!(!q.lights_known, "Colorful Steady is masked off on this mouse");
     }
 
+    /// The BY24G drivers: the list's place + 1 at 0x3d, the off effect 0, the slots 0x10 on.
+    #[test]
+    fn by24g_lights_are_0x10_further_on() {
+        let m = crate::models::by_key("m602-ks").unwrap();
+        let ml = m.mouse_lights().0.expect("listed");
+        assert_eq!(ml.modes.iter().map(|x| x.hw).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]);
+        let mut g = vec![0u8; GENERAL24];
+        g[0x3d] = 2;
+        g[0x40] = 0x40;
+        let mut p = crate::model::Profile::default();
+        lights_to_profile(m, &g, &mut p);
+        assert_eq!((p.light_mode, p.lights[1].brightness), (1, 3));
+        p.light_mode = 3;
+        p.lights[3].speed = 2;
+        let mut back = g.clone();
+        lights_from_profile(m, &p, &mut back);
+        assert_eq!((back[0x3d], back[0x5b]), (4, 3));
+        assert_eq!(back[0x7a], 0);
+        let m811 = crate::models::by_key("m811-rgb-pro-m811w").unwrap().mouse_lights().0.unwrap();
+        assert_eq!(m811.modes.len(), 3, "LedMask 0xff8");
+        assert_eq!((m811.light, m811.speed), (&[0, 1, 2, 3, 4][..], &[0, 1, 2, 3, 4][..]));
+        assert!(!m811.modes[1].color, "SubFw 1: Steady's palette stays as the mouse holds it");
+    }
+
     #[test]
     fn every_sino_light_key_is_a_sino_mouse() {
         for (k, l) in LIGHTS {
-            assert!(crate::models::by_key(k).is_some_and(|m| m.proto == crate::models::Proto::Sino), "{k}");
-            assert_eq!(l.light.modes.last().map(|m| m.hw), Some(0), "{k} ends with off");
+            let m = crate::models::by_key(k).unwrap_or_else(|| panic!("{k}"));
+            assert_eq!(l.at == 0x10, m.proto == crate::models::Proto::SinoBy24g, "{k}");
+            assert!(matches!(m.proto, crate::models::Proto::Sino | crate::models::Proto::SinoBy24g), "{k}");
         }
     }
 

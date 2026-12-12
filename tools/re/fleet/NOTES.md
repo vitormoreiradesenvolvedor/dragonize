@@ -1405,3 +1405,14 @@ mode: N times. tools/re/emu/pxi_macro_fixture.py runs the compiler on 120 random
   tc_ms2_led13, 11 -> tc_ms_led11). gen_sino_lights.py -> src/sino_lights.in (16 mice; M601RGB =
   the S101-4 combo's CDrv8948 build 66995128, not decoded). Only Steady's one colour is edited;
   the multi-colour modes keep theirs, direction stays as read.
+- BY24G (2026-12-12): same slots 0x10 further on (mode 0x3d .. 10 at 0x85), [0x90] = 0xa5, no
+  0x7a. LedOpt<n> = speed, brightness, direction, ?, colour count, colours (no mode number); the
+  list is text.xml tc_led_mode<n>; mode byte = place in the list + 1, the off effect 0, every
+  effect's slot written each time. 987426b5 / c1111b9b (encoder FUN_0040b9a0, page
+  FUN_004165c0, sliders FUN_0043d7c0 range 1..n: brightness 0x268 4 steps -> effect +8, speed
+  0xb84 3 steps -> +4): all named effects, the last off. 030c3779 / ff62fb10 (FUN_0040b980, logs
+  "pAdv->nCurMode=%d, gVar.nOFFIndex=%d"): LedMask, OFFIndex (-1 = last), LightUI / LightHW
+  and SpeedUI / SpeedHW step tables (defaults 1-4 / 1-3), SubFw = 1: Steady's colours go to
+  0x5e as a palette with the chosen one in 0x40's low nibble (not edited). M811 / M690:
+  LedMask 0xff8 = Colorful Streaming, Steady, Breathing only (no off), steps 0-4. Encoders and
+  page identical by mnemonic hash: c1111b9b = 987426b5, ff62fb10 = 030c3779.
