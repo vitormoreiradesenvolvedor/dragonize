@@ -33,8 +33,16 @@ def model_name(pkg):
 
 def keys(skin):
     t = re.sub(r'<!--.*?-->', '', (skin / 'XML/DeviceXml/keyboarddevice.xml').read_text('utf-8', 'replace'), flags=re.S)
-    # some skins repeat the layout per legend set (ru / kr / sp photos): the first one only
-    t = t.split('keyboard_device_key_light_1')[0]
+    # Some skins repeat the whole layout per legend set (ru / kr / sp photos), each set in a
+    # SelectPanel of its own. Splitting on "keyboard_device_key_light_1" by name missed the
+    # K774-WL, whose second set is in panel 3: it came out with 166 rectangles over 86 slots,
+    # 80 of them twice, and the set that matches the photo is the first. Cut at whichever
+    # panel opens after the first key button instead of at a panel's number.
+    first = re.search(r'<DeviceKeyButton name="key_\d+"', t)
+    if first:
+        nxt = re.search(r'<SelectPanel name="keyboard_device_key_light_\d+"', t[first.end():])
+        if nxt:
+            t = t[:first.end() + nxt.start()]
     out = []
     for m in re.finditer(r'<DeviceKeyButton name="key_(\d+)"([^>]*)>', t):
         a = dict(re.findall(r'(\w+)="([^"]*)"', m.group(2)))
@@ -52,7 +60,11 @@ def main():
     for kj in sorted(R.rglob('DefaultData/Keyboard.json')):
         app = kj.parent.parent
         pkg = str(app.relative_to(R))
-        if not pkg.startswith('Teclados') or not (app / 'Skin/Kb/KbKey_normal.png').exists():
+        # The category gate this had ("Teclados/...") was the old download layout, which
+        # fetch_all.py no longer writes: every package now unpacks under x/all/, so the gate
+        # silently matched nothing and the generator reported zero keyboards. What actually
+        # tells a keyboard package apart is the skin it ships and the device in its json.
+        if not (app / 'Skin/Kb/KbKey_normal.png').exists():
             continue
         exe = next((e for e in sorted(app.glob('*.exe')) if not SKIP.search(e.name) and b'DuiLib' in e.read_bytes()), None)
         if not exe:
