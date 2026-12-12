@@ -512,6 +512,43 @@ pub static OLD_DPI: crate::models::MouseLight = crate::models::MouseLight {
     speed: &[1, 2, 3, 4, 5],
 };
 
+// The DEV_n builds (43d56b1f, bede2dce, 6124669c; same FUN_00410fxx "Set LED" writes) keep the
+// layout with seven main effects (FUN_004184d8 list, hidden by [DEV_n] LedMask): 1 Steady,
+// 2 Breathing, 3 Streaming, 4 Neon, 5 Single color flow, 6 Colorful breathing = hw 2 / 1 / 0 /
+// 3 / 5 / 7, 0 OFF = hw 4 over what is read back; speed / brightness steps through
+// DAT_005dd59b / DAT_005dd5a7 (DAT_005dd58f / DAT_005dd583 for Streaming). DPI as above with
+// DAT_005dd577. Shown by [DEV_n] ShowMainEffect (DEV +0x61c, default 1), ShowDpiLED (+0x618, 1);
+// ShowLogoEffect (0) is set by none. Effect settings: [OPT] LedOpt1..7 (the built-in defaults).
+const DEV_SPEED: [u8; 10] = OLD_SPEED;
+const DEV_BRIGHT: [u8; 10] = [0x2d, 0x32, 0x4b, 0x64, 0x7d, 0x96, 0xaf, 0xc8, 0xe1, 0xff];
+const DEV_STREAM_SPEED: [u8; 10] = [0x0a, 0x09, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01];
+const DEV_STREAM_BRIGHT: [u8; 10] = [0x48, 0x5c, 0x70, 0x84, 0x98, 0xac, 0xc0, 0xd4, 0xe8, 0xfc];
+
+pub static DEV_MAIN: crate::models::MouseLight = crate::models::MouseLight {
+    modes: &[
+        led_mode(1, "Steady", true, false, true),
+        led_mode(2, "Breathing", true, true, true),
+        led_mode(3, "Streaming", false, true, true),
+        led_mode(4, "Neon", false, true, true),
+        led_mode(5, "Single color flow", true, true, true),
+        led_mode(6, "Colorful breathing", false, true, true),
+        led_mode(0, "OFF", false, false, false),
+    ],
+    light: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    speed: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+};
+
+pub static DEV_DPI: crate::models::MouseLight = crate::models::MouseLight {
+    modes: &[led_mode(1, "Steady", false, false, true), led_mode(2, "Breathing", false, true, false), led_mode(0, "OFF", false, false, false)],
+    light: &[0x10, 0x1e, 0x3c, 0x5a, 0x80, 0x96, 0xb4, 0xd2, 0xe6, 0xff],
+    speed: &[1, 2, 3, 4, 5],
+};
+
+/// The DEV_n entries showing the main effect / the DPI effect (the M656's build, 2bb2937b,
+/// writes its lighting another way: not here).
+pub const DEV_MAIN_KEYS: &[&str] = &["m693-rgb-b", "m806rgb-pro", "m914"];
+pub const DEV_DPI_KEYS: &[&str] = &["m693-rgb-b", "m806rgb-pro", "m914", "m917-pro-b", "m994", "m995-pro"];
+
 /// The old builds' packages showing the main / logo / DPI effect (Cfg ShowMainEffect,
 /// ShowLogoEffect, ShowDpiEffect, each 1 when absent). The M801P-RGB shows the logo too: only its
 /// main effect is offered.
@@ -526,7 +563,19 @@ fn old_lights_from_profile(model: &Model, p: &crate::model::Profile, f: &mut [u8
     let step = |t: &[u8], i: u8| t.get(i as usize).or(t.last()).copied().unwrap_or(0);
     if let Some((ml, m)) = bar.and_then(|ml| ml.modes.get(p.light_mode).map(|m| (ml, m))) {
         let l = p.lights.get(p.light_mode).cloned().unwrap_or(crate::model::LightMode { color: 0, brightness: 0, speed: 0 });
-        if std::ptr::eq(ml, &OLD_MAIN) {
+        if std::ptr::eq(ml, &DEV_MAIN) {
+            let mut b = [0u8; 6];
+            b.copy_from_slice(&f[BAR_AT..BAR_AT + 6]);
+            if m.hw == 0 {
+                b[0] = 4;
+            } else {
+                let (speed, bright) = if m.hw == 3 { (&DEV_STREAM_SPEED, &DEV_STREAM_BRIGHT) } else { (&DEV_SPEED, &DEV_BRIGHT) };
+                b = [[0, 2, 1, 0, 3, 5, 7][m.hw as usize], 0, 0, 0, step(speed, l.speed), step(bright, l.brightness)];
+                b[1..4].copy_from_slice(&rgb(l.color));
+            }
+            f[BAR_AT..BAR_AT + 6].copy_from_slice(&b);
+            f[BAR_AT + 6] = chk(&b);
+        } else if std::ptr::eq(ml, &OLD_MAIN) {
             let mut b = [0u8; 6];
             b.copy_from_slice(&f[BAR_AT..BAR_AT + 6]);
             if m.hw == 0 {
@@ -936,7 +985,7 @@ mod tests {
     /// FUN_0040acc0 of the old builds: the main, logo and DPI writes with their check bytes.
     #[test]
     fn old_builds_write_their_lights() {
-        for k in OLD_MAIN_KEYS.iter().chain(OLD_LOGO_KEYS).chain(OLD_DPI_KEYS) {
+        for k in OLD_MAIN_KEYS.iter().chain(OLD_LOGO_KEYS).chain(OLD_DPI_KEYS).chain(DEV_MAIN_KEYS).chain(DEV_DPI_KEYS) {
             let m = crate::models::by_key(k).unwrap_or_else(|| panic!("{k}"));
             assert_eq!(m.proto, crate::models::Proto::CompxFeature, "{k}");
         }
@@ -960,6 +1009,16 @@ mod tests {
         lights_from_profile(m, &p, &mut f);
         assert_eq!(f[0x54..0x5e], [0x10, 0x20, 0x30, chk(&[0x10, 0x20, 0x30]), 3, 0x52, 0xff, 0x56, 5, 0x50]);
         assert_eq!(f[0x4c..0x52], [0; 6], "no DPI effect on the M913");
+        // DEV_n: Streaming = hw 0 with its own tables, DPI brightness from 0x10
+        let m = crate::models::by_key("m806rgb-pro").unwrap();
+        p.light_mode = 2;
+        p.dpi_light = (0, crate::model::LightMode { color: 0, brightness: 0, speed: 0 });
+        let mut f = vec![0u8; FLASH];
+        lights_from_profile(m, &p, &mut f);
+        let main = [0, 0x10, 0x20, 0x30, 0x05, 0xfc];
+        assert_eq!(f[0xa0..0xa7], [&main[..], &[chk(&main)]].concat()[..]);
+        assert_eq!(f[0x4c..0x52], [1, 0x54, 0x10, 0x45, 1, 0x54]);
+        assert_eq!(crate::models::by_key("m994").unwrap().mouse_lights().0.map(|l| l.modes.len()), None, "ShowMainEffect 0");
     }
 
     #[test]

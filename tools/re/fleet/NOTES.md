@@ -329,6 +329,18 @@ M901P-KS (5710f22a) joined BUILDS 2026-11-06 (8 functions hash-identical to 6707
   Respiration speed. Same addresses, lengths and tables in all seven Lowerdev builds (28bab71d
   passes the length on the stack). Integrated: compx.rs OLD_MAIN / OLD_LOGO / OLD_DPI,
   `old_lights_from_profile` (write-only, as the driver).
+- DEV_n builds' lighting (43d56b1f, bede2dce, 6124669c: same tables, addresses and lengths, EDX
+  = length): main 0xa0 7 bytes with seven effects (list at 0x4187cd: values 1..6, OFF 0, names
+  tc_led_mode1..7 = Steady, Breathing, Streaming, Neon, Single color flow, Colorful breathing,
+  OFF; [DEV_n] LedMask bit i hides item i) = hw 2 1 0 3 5 7, OFF = hw 4 over the 7 bytes read
+  back; speed / brightness DAT_005dd59b / DAT_005dd5a7 (2d 32 4b 64 7d 96 af c8 e1 ff), Streaming
+  DAT_005dd58f (0a..01) / DAT_005dd583 (48 5c .. fc). Logo 0x54 one 10-byte write (speed at
+  0x5c in it), off 0x58 `00 55`. DPI 0x4c 6 bytes, brightness DAT_005dd577 (10 1e 3c .. ff),
+  speed 1..5. Sliders (FUN_00449cc0): 10 / 10 / 10 / 5, DPI 10 / 5. [DEV_n] ShowMainEffect
+  (+0x61c, default 1), ShowDpiLED (+0x618, 1), ShowLogoEffect (+0x620, 0; set by none);
+  DpiLEDMode / LEDParam = profile defaults only. Main shown: M693, M806, M914; DPI: those and
+  M917, M994, M995. 2bb2937b (M656) logs "Set LED: mode=%x, color=%d,%d,%d, speed=%d,
+  light=%d" and has none of these tables: another encoder, not decoded.
 - DEV_n builds 43d56b1f (decompiled) bede2dce (all protocol functions match) 2bb2937b (read side
   matches): same packets (SendCommand FUN_00451420, GetData FUN_00450130 = input report 9). One
   dongle id 25a7:fa7b/fa7c serves M994/M995/M917/M693/M806: CheckPsd FUN_0044ff10 = command 1

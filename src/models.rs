@@ -414,6 +414,9 @@ impl Model {
         }
         if self.proto == Proto::CompxFeature {
             let has = |keys: &[&str]| keys.contains(&self.key);
+            if has(crate::compx::DEV_DPI_KEYS) {
+                return (has(crate::compx::DEV_MAIN_KEYS).then_some(&crate::compx::DEV_MAIN), Some(&crate::compx::DEV_DPI));
+            }
             let bar = if has(crate::compx::OLD_MAIN_KEYS) {
                 Some(&crate::compx::OLD_MAIN)
             } else {
