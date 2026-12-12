@@ -724,7 +724,7 @@ Interface usage page 0xff00 usage 1 (0xff06 = the TFT screen). Feature report 3,
   05 v DPI (1 +, 2 -, 4 cycle), 00 mods k2 k1 keyboard (HID usages; modifiers as mask), 02 00 hi lo
   consumer, 03 01 01 n macro, 00 00 00 00 off. Default table: L, R, M, back(slot 3), fwd(slot 4), DPI cycle.
 App: src/bd.rs reads both areas, writes only changed blocks in the driver's order, reads back.
-Not done: macros (f0-like `SetMouseMacroData`), TFT images (SendDeviceTFTData), lighting (menu light=0).
+Macros: see "BYDUI mice: written" below. Not done: TFT images (SendDeviceTFTData), lighting (menu light=0).
 
 ## MosArt mice (C++Builder + JVCL TJvHidDevice; M690 "2645", M688 "2613", M691; 062a:415e)
 Decompiles ghidra/out/mosart-m690.c / -m688.c / -m691.c (same send code, tables per exe; Ghidra loses
@@ -1194,27 +1194,33 @@ Not emulated (the image is built from the JSON objects); du.rs follows the disas
 xy.rs builds the block for a window macro; the codecs are held to the driver under emulation
 (tools/re/emu/xy_macro_fixture.py).
 
-## Macros not written yet: what is known (2026-12-11)
+## Macros: what is known beyond the families already written (2026-12-11)
 
-### BYDUI mice (DeviceDriver.exe with its .pdb, M998-ULT)
-`DeviceMainDlg::SetMouseKeyMacroData` -> `SetMouseMacroData` builds one image of up to 0x2000
-bytes (refused past 4000) from `KeyboardDB::QueryMacroRecordData`:
-- directory first, 4 bytes a macro (macros of `m_mapMacroIndex2` in map order): offset (LE),
-  size (LE) = 1 + 4 * events;
-- a macro: `06 'A' 'B' 'C' 'D' 'E' 'F'` (a placeholder name of 6), then 4 bytes an event:
-  flags, delay after it (big-endian, starts at 1; delay records add to the event before, a
-  trailing delay is dropped), code;
-- record type (RecordInfo.link_app): 1 delay (status = ms), 2 key down (flags 0) / 3 key up
-  (0x80), | 0x10 for VK 0xa0..0xa7, 0x5b, 0x5d, code `ProtocolData::GetFlashKeyCode(VK)`;
-  4 mouse down (0x20) / 5 mouse up (0xa0), code = button; "Scroll Up" / "Scroll Down" in the
-  name -> flags 0x50, code 1 / 0xff; 6 / 7 wheel up / down (0x50, 1 / 0xff).
-- send: `SetMacroConfigData(len)` (wired: `03 00 65 3a 01 cmd 57 01 06 57 03 len_lo len_hi`;
-  2.4 GHz: Start24GRFFastData then `03 00 65 3a 02 cmd 52 02 02 52`), then 0x19-byte packets
-  `03 00 65 3a 00 cmd 50 04 19 data` (30 ms apart, 50 on 2.4 GHz), then a sum of the first
-  0x3ee bytes; then `03 00 65 3a 03 cmd 55 03 09 55`, byte 15 = 0x10.
-- keys: `03 01 01 n` (NOTES "BYDUI mice").
-Still to read: `DriverComm::SendFeatureReport` framing of these `65 3a` reports (bd.rs speaks
-`03 CHK 50 LEN TAG CMD AT`), `GetFlashKeyCode`, the end-of-image check reply.
+### BYDUI mice: written (src/bd.rs, 2026-12-11)
+`DeviceMainDlg::SetMouseKeyMacroData` numbers the profile's macro keys (m_mapMacroIndex: macro id
+-> counter in key order), calls `SetMouseMacroData`, sleeps 100 ms, then writes the keys
+(`31` / `32` blocks) with `03 mode count n` (GetMouseData: mode 1 = play `count` times, 4 = until
+released, 2 = until any key; the window's third loop radio, "until the trigger key is pressed
+again", is macro_type 3, which GetMouseData writes as mode 1 count 1).
+- image (up to 0x2000, refused past 4000 bytes): directory of 4 bytes a macro (offset LE16,
+  size LE16 = 1 + 4 events), then per macro `06 'A' 'B' 'C' 'D' 'E' 'F'` and 4-byte events:
+  flags, delay after it (big-endian; delay records add onto the event before them, a leading
+  delay onto the first event's, a trailing one is dropped, the last event keeps 00 01), code.
+- records (RecordInfo.type_): 1 delay (value = ms), 2 / 3 key down / up (flags 00 / 80, | 10
+  for VK a0..a7, 5b, 5d; code = GetFlashKeyCode(VK): A..Z, 1..0 and a 90-entry table, all plain
+  HID usages, modifiers e0..e7), 4 / 5 mouse down / up (flags 20 / a0, code = button bit 1 L,
+  2 R, 4 M, 8 back, 10 forward: OnMacroInsertEventValueMessage), "Scroll Up" / "Scroll Down" in
+  the name -> 50 .. 01 / ff; 6 / 7 wheel (50, 01 / ff). The window records 990 events a macro.
+- framing (DriverComm::SendFeatureReport, the same 64-byte report 3, CHK = sum of 2..63):
+  `03 CHK 65 3a TAG DEV CMD TAG' LEN DATA` with DEV = m_dev_cmd (0 cable, 1 dongle:
+  UpdateDeviceList / GetMouseStatusData); answer as for `50`: byte 2 status, byte 4 = TAG.
+- cable: (200 ms) `TAG 1 CMD 57 01 LEN 6: 57 03 len_lo len_hi` and `TAG 3 CMD 55 03 LEN 9:
+  55 00 00 00 00 00 10` (both answered, SetMacroConfigData), then 25 bytes a report `TAG 0
+  CMD 50 04 LEN n` (not answered, 30 ms apart; LEN = what is left on the last), after every
+  40th `TAG 50+i CMD 51 TAG LEN 3: 51 sum_lo sum_hi` (16-bit sum of those 1000 bytes; i = the
+  report's index), at the end `TAG 60 .. 51 60 03 51 sum` of the rest and `TAG 70 .. 5e 70 01 5e`.
+- dongle: Start24GRFFastData first (`44`, `57`, then polls), TAG 2 `52 02 02 52` instead of
+  `57`, 50 ms apart. Not done: the app writes macros over the cable only.
 
 ### PixArt mice (PXICtrl3169.dll, M709-1)
 FUN_1001ae70 rebuilds a 0x1000-byte settings struct from the JSON ("Macros", "Profiles",
