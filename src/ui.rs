@@ -2634,15 +2634,22 @@ impl State {
         }
         // the M998-ULT's screen (addition: the dock software's "Write to Screen", its
         // animation / system switch and its time correction; tft.rs)
-        if crate::tft::has(crate::models::current()) {
-            let labels = [2, 3, 4, 5].map(|k| s.s("SCREEN", k));
+        // and the keyboards with one: their driver's "Screen" page writes an animation and
+        // keeps the clock, the keyboard itself switches what it shows
+        let actions: &[usize] = match crate::models::current() {
+            m if crate::tft::has(m) => &[0, 1, 2, 3],
+            m if crate::tft::g5_screen(m).is_some() => &[0, 3],
+            _ => &[],
+        };
+        if !actions.is_empty() {
             let enabled = self.device.is_some() && self.screen.is_none();
-            let (w, gap) = (120, 10);
-            let x0 = c.x + (c.w - 4 * w - 3 * gap) / 2;
-            for (i, l) in labels.iter().enumerate() {
-                let r = Rect::new(x0 + i as i32 * (w + gap), 306, w, 24);
+            let (w, gap, n) = (120, 10, actions.len() as i32);
+            let x0 = c.x + (c.w - n * w - (n - 1) * gap) / 2;
+            for (k, &i) in actions.iter().enumerate() {
+                let l = s.s("SCREEN", i as u32 + 2);
+                let r = Rect::new(x0 + k as i32 * (w + gap), 306, w, 24);
                 p.img_w("bottom_btn", r.x - 2, r.y - 2, r.w + 4);
-                p.label_fit(r, l, &T_BOTTOM, r.x + r.w - 5);
+                p.label_fit(r, &l, &T_BOTTOM, r.x + r.w - 5);
                 self.btn_fx(p, 0, r, enabled, false);
                 if enabled && self.clicked(0, r) {
                     self.screen_action(i);
@@ -2678,6 +2685,27 @@ impl State {
             _ => None,
         };
         let (tx, rx) = std::sync::mpsc::channel();
+        if let (Some(id), Some((w, h, max))) = (found.g5(), crate::tft::g5_screen(crate::models::current())) {
+            std::thread::spawn(move || {
+                let run = || -> Result<(), String> {
+                    let d = crate::device::Device::open(&found).map_err(|e| format!("{}: {e}", found.hidraw.display()))?;
+                    let err = |e: std::io::Error| format!("{}: {e}", found.hidraw.display());
+                    match path {
+                        Some(p) => {
+                            let frames = crate::tft::g5_load(&p, w, h)?;
+                            crate::tft::g5_animation(&d, id, &frames, max, crate::tft::G5_DELAY, |n, all| {
+                                let _ = tx.send(Ok(Some((n * 100 / all) as u8)));
+                            })
+                            .map_err(err)
+                        }
+                        None => crate::tft::g5_clock(&d, id).map_err(err),
+                    }
+                };
+                let _ = tx.send(run().map(|()| None));
+            });
+            self.screen = Some(rx);
+            return;
+        }
         std::thread::spawn(move || {
             let run = || -> Result<(), String> {
                 let reports = match (i, path) {
