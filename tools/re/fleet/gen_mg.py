@@ -21,9 +21,9 @@ import sys
 
 # found wherever the package now unpacks, not where it unpacked when this was written
 APP = layout.one('x/Teclados/OTIIM MAGNETIC K729RGB-M/inno.x/app')
-# (mode, config_func); 0x80 music and 0 per-key are left out
+# (mode, config_func); 0x80 music is left out
 MODES = [(1, 3), (2, 0x31), (3, 0x31), (4, 0x33), (5, 3), (6, 0x37), (7, 0x3b), (8, 0x73), (9, 0x33), (10, 0xb3)] + \
-        [(m, 0x33) for m in range(11, 23)]
+        [(m, 0x33) for m in range(11, 23)] + [(0, 0x111)]  # per-key ("Custom Light", 662) last, so the modes before keep their places
 
 
 def mg_code(c):

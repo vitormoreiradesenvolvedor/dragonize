@@ -1015,7 +1015,7 @@ sino.rs s8832_*: reads 4 + 8, writes 4, 8, 6. Not on hardware.
   settings block (0x20 at profile << 6), 7 / 8 key map (0x200), 9, 0xa / 0xb per-key RGB (0x180 at
   profile * 0x200), 0xa0 (0x400 at profile * 0x400: switch performance table), 0xa1 / 0xa3 / 0xa5 / 0xa7,
   0xd macros, 0xdd / 0xde, 0xee. SQLite tables (t_light_data, t_key_perf_data ...) name the fields.
-- Generator `fleet/gen_mg.py`: 22 effects (music and per-key left out), 87 keys of layouts/K729RGB-M.xml. Not hardware-verified.
+- Generator `fleet/gen_mg.py`: 22 effects and the per-key mode last (music left out), 87 keys of layouts/K729RGB-M.xml. Not hardware-verified.
 - Keys and macros (decompile redone 2026-12-15, "Redragon Driver.exe" of 811-OTIIM_MAGNETIC_K729RGB-M),
   written by kbd.rs `mg_packets`. Not hardware-verified.
   - Layers: a key table is 0x200 (0x90 entries of 3 bytes), layer n at n << 9, read with 7 and
@@ -1033,8 +1033,11 @@ sino.rs s8832_*: reads 4 + 8, writes 4, 8, 6. Not on hardware.
     same with the table it reads.
   - Write (FUN_0042bab0): 1, the base is layer 0 as read when the profile is 0 and zeros otherwise,
     every key of the profile encoded over it, ten 9s at layer << 9, 2.
-  - Per-key colours (FUN_0042d540): 0b at profile * 0x200, 3 bytes a slot, seven reports (the last
-    0x30). Not ported.
+  - Per-key colours, mode 0 "Custom Light" (config_func 0x111): read with 0a (FUN_0042b460) and
+    written with 0b (FUN_0042d540, after a 100 ms wait) at profile << 9, seven reports (the last
+    0x30), R G B at each key's slot for the first 0x80 slots (the colours are COLORREFs, byte 0 red:
+    the palette buttons are 0x505ff red, 0x12fbff yellow). The write is zeros with every key's
+    colour laid over. Off on this keyboard is ff, not 0 (kbd.rs `off_hw`).
   - Macros (FUN_0042c3f0), written with 0d inside 1 / 2: 32 offsets of 16 bits, then from 0x40
     each macro's events `delay_lo delay_hi flags code`, delay at least 1. Key pressed `40|2 usage`,
     released `2 usage` (usage by the VK table FUN_0046b3b0), modifier `40|1 bit` / `1 bit`, mouse

@@ -281,7 +281,7 @@ impl Kbd {
     /// The mode that lights every key on its own, which is 21 where the app met it first and
     /// 20 ("Coastal") on the HidServ keyboards.
     pub fn custom_hw(&self) -> Option<u8> {
-        let want = if self.hs.is_some() { 20 } else { 21 };
+        let want = if self.hs.is_some() { 20 } else if self.mg { 0 } else { 21 };
         self.leds.iter().any(|l| l.hw == want).then_some(want)
     }
 
@@ -289,11 +289,18 @@ impl Kbd {
         self.leds.iter().position(|l| Some(l.hw) == self.custom_hw())
     }
 
-    /// Can the colour of one key be read and written? Only the HidServ keyboards, whose table
-    /// `hs_colour` finds. The others list a mode that lights every key on its own, so
-    /// `custom_index` is Some for them too, but nothing here can edit what it shows.
+    /// Can the colour of one key be read and written? The HidServ keyboards, whose table
+    /// `hs_colour` finds, and the K729RGB-M (`mg_colours`). The others list a mode that lights
+    /// every key on its own, so `custom_index` is Some for them too, but nothing here can edit
+    /// what it shows.
     pub fn paints_keys(&self) -> bool {
-        self.hs.is_some() && self.custom_index().is_some()
+        (self.hs.is_some() || self.mg) && self.custom_index().is_some()
+    }
+
+    /// The mode byte that turns the lights off: 0, except on the K729RGB-M, whose 0 is its
+    /// per-key mode ("Custom Light") and whose off is ff.
+    pub fn off_hw(&self) -> u8 {
+        if self.mg { 0xff } else { 0 }
     }
 }
 
@@ -649,7 +656,7 @@ impl KbConfig {
             let speed = (kb.speed.len() / 2) as u8;
             c.set_light(kb, i, Light { color: 0, speed, bright: kb.light.len().saturating_sub(1) as u8 });
         }
-        if let Some(i) = kb.leds.iter().position(|l| l.hw != 0 && Some(l.hw) != kb.custom_hw()) {
+        if let Some(i) = kb.leds.iter().position(|l| l.hw != kb.off_hw() && Some(l.hw) != kb.custom_hw()) {
             c.set_mode(kb, i, None);
         }
         c
@@ -2772,6 +2779,9 @@ const MG_TABLE: usize = 0x200;
 const MG_SLOTS: usize = 0x90;
 /// The macro image (`mg_image`) is written once a profile, 0x800 apart.
 const MG_MACROS: usize = 0x800;
+/// The per-key mode's colours: R G B for the first 0x80 slots, at profile << 9, read with 0a and
+/// written with 0b, six reports of 0x38 and the last 0x30 (FUN_0042b460 / FUN_0042d540).
+const MG_COLOURS: usize = 0x180;
 
 /// The general block past the settings and the profile: the table the keys are written over, then
 /// the slot of each key of the layout (0xff: none).
@@ -2824,6 +2834,34 @@ pub fn mg_config(kb: &Kbd, a: &[u8], profile: u8, t0: &[u8], tp: &[u8]) -> KbCon
         }
     }
     KbConfig::new(general, matrix)
+}
+
+/// The per-key colours from the profile's colour table `kc`, by the keys' slots.
+pub fn mg_set_colours(kb: &Kbd, c: &mut KbConfig, kc: &[u8]) {
+    let b = mg_keys_base(kb) + MG_TABLE;
+    c.colours = vec![u32::MAX; MATRIX];
+    for (k, &s) in kb.keys.iter().zip(&c.general[b..b + kb.keys.len()]) {
+        let s = 3 * s as usize;
+        if s < MG_COLOURS {
+            c.colours[k.matrix as usize] = (kc[s] as u32) << 16 | (kc[s + 1] as u32) << 8 | kc[s + 2] as u32;
+        }
+    }
+}
+
+/// The colour table FUN_0042d540 writes: zeros, each key's colour at its slot (one the window
+/// does not know as the keyboard has it, else 0).
+fn mg_colours(kb: &Kbd, c: &KbConfig, current: &KbConfig) -> Vec<u8> {
+    let b = mg_keys_base(kb) + MG_TABLE;
+    let mut t = vec![0u8; MG_COLOURS];
+    for (k, &s) in kb.keys.iter().zip(&current.general[b..b + kb.keys.len()]) {
+        let (i, s) = (k.matrix as usize, 3 * s as usize);
+        if s < MG_COLOURS {
+            let known = |c: &KbConfig| c.colours.get(i).copied().filter(|&v| v != u32::MAX);
+            let v = known(c).or_else(|| known(current)).unwrap_or(0);
+            t[s..s + 3].copy_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8]);
+        }
+    }
+    t
 }
 
 /// The key table FUN_0042bab0 writes for `c`: the base `current` keeps, each key of the layout
@@ -2933,7 +2971,8 @@ pub fn mg_macros(new: &KbConfig) -> std::io::Result<(Vec<(usize, [u8; 3])>, Opti
 
 /// The writes of an Apply, each list inside its own 1 / 2 as the driver does: the macro image
 /// (0d, every profile's copy, 0x38 at a time and the rest, an empty write when nothing is left),
-/// then the profile's key table (09, ten writes) when it changed. The lighting follows (`mg_write`).
+/// the profile's key table (09, ten writes) and its per-key colours (0b, seven) when they changed.
+/// The lighting follows (`mg_write`).
 pub fn mg_packets(kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io::Result<Vec<Vec<(u8, u16, Vec<u8>)>>> {
     let (macros, img) = mg_macros(new)?;
     let mut out = Vec::new();
@@ -2948,6 +2987,11 @@ pub fn mg_packets(kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io::Resu
     if t != mg_table(kb, current, current, &[]) {
         let off = (current.general[mg_base(kb) + MG] as usize * 4) << 9;
         out.push((0..10).map(|i| (9, (off + i * 0x38) as u16, t[i * 0x38..(i * 0x38 + 0x38).min(MG_TABLE)].to_vec())).collect());
+    }
+    let kc = mg_colours(kb, new, current);
+    if kb.paints_keys() && kc != mg_colours(kb, current, current) {
+        let off = (current.general[mg_base(kb) + MG] as usize) << 9;
+        out.push((0..7).map(|i| (0xb, (off + i * 0x38) as u16, kc[i * 0x38..(i * 0x38 + 0x38).min(MG_COLOURS)].to_vec())).collect());
     }
     Ok(out)
 }
@@ -2968,7 +3012,15 @@ fn mg_read(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
         let a = mg_cmd(d, 5, (p as u16) << 6, &[], MG as u8, true)?;
         let t0 = mg_table_read(d, 0)?;
         let tp = if p == 0 { t0.clone() } else { mg_table_read(d, p as u16 * 4)? };
-        Ok(mg_config(kb, &a, p, &t0, &tp))
+        let mut c = mg_config(kb, &a, p, &t0, &tp);
+        if kb.paints_keys() {
+            let mut kc = Vec::with_capacity(MG_COLOURS);
+            for i in 0..7u16 {
+                kc.extend(mg_cmd(d, 0xa, ((p as u16) << 9) + i * 0x38, &[], if i == 6 { 0x30 } else { 0x38 }, true)?);
+            }
+            mg_set_colours(kb, &mut c, &kc);
+        }
+        Ok(c)
     })();
     mg_cmd(d, 2, 0, &[], 0, false)?;
     r
@@ -2978,6 +3030,10 @@ fn mg_read(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
 /// 400 ms, 2.
 fn mg_write(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io::Result<()> {
     for s in mg_packets(kb, new, current)? {
+        if s.first().is_some_and(|w| w.0 == 0xb) {
+            // FUN_0042d540 waits before its colours
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
         mg_cmd(d, 1, 0, &[], 0, false)?;
         let r = s.iter().try_for_each(|(c, off, data)| mg_cmd(d, *c, *off, data, data.len() as u8, false).map(|_| ()));
         mg_cmd(d, 2, 0, &[], 0, false)?;
@@ -3875,6 +3931,32 @@ mod tests {
         fn e2(t: &[u8], k: usize) -> &[u8] {
             &t[3 * (k + 3)..3 * (k + 3) + 3]
         }
+    }
+
+    /// K729RGB-M per-key colours: R G B at each key's slot, the table written whole with 0b at
+    /// profile << 9 once one changed.
+    #[test]
+    fn mg_key_colours_follow_the_driver() {
+        let kb = crate::models::MODELS.iter().filter_map(|m| m.kb).find(|k| k.mg).unwrap();
+        assert!(kb.paints_keys() && kb.leds[kb.custom_index().unwrap()].hw == 0 && kb.off_hw() == 0xff);
+        let mut t0 = vec![0u8; MG_TABLE];
+        for (i, k) in kb.keys.iter().enumerate() {
+            t0[3 * i..3 * i + 3].copy_from_slice(&k.default.to_le_bytes()[..3]);
+        }
+        let mut kc = vec![0u8; MG_COLOURS];
+        kc[3..6].copy_from_slice(&[0xff, 0x80, 0x01]);
+        let mut cur = mg_config(kb, &[0u8; MG], 1, &t0, &t0);
+        mg_set_colours(kb, &mut cur, &kc);
+        assert_eq!((cur.colours[kb.keys[1].matrix as usize], cur.colours[kb.keys[0].matrix as usize]), (0xff8001, 0));
+        assert!(mg_packets(kb, &cur, &cur).unwrap().is_empty());
+        let mut new = cur.clone();
+        new.colours[kb.keys[2].matrix as usize] = 0x112233;
+        let s = mg_packets(kb, &new, &cur).unwrap();
+        assert_eq!(s.len(), 1);
+        let w: Vec<(u8, u16, usize)> = s[0].iter().map(|(c, o, d)| (*c, *o, d.len())).collect();
+        assert_eq!(w, (0..7).map(|i| (0xb, 0x200 + i * 0x38, if i == 6 { 0x30 } else { 0x38 })).collect::<Vec<_>>());
+        let t: Vec<u8> = s[0].iter().flat_map(|w| w.2.clone()).collect();
+        assert_eq!(&t[..9], &[0, 0, 0, 0xff, 0x80, 1, 0x11, 0x22, 0x33]);
     }
 
     /// A macro in the VIA buffer as the VIA app writes it (send_string: 01 02 / 01 03 keycode,
