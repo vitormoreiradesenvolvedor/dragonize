@@ -273,7 +273,12 @@ Work dir (outside repo, regenerable): `~/.cache/redragon-all/`
     with len 200 (FUN_0044bab0). LED: same bytes (0x449+8p, +0x80 at 0x448+8p), sent as one
     report 3 of 0x32 bytes from 0x446 (FUN_00448c40, variant 3). The builds never read the
     mouse (no hid_get_feature_report/hid_read import) -> Dragonize reads with the classic f2
-    (unverified on these firmwares). Light variant 10 (M728-AIR) = other LED map, unsupported.
+    (unverified on these firmwares). Light variant 10 (M728-AIR, build 5194b908 FUN_00449730):
+    one effect for the mouse from profile 1's settings (FUN_0042bc20 uses profile 0 for
+    variants 4 and 10), menu breathing / static / off only (FUN_0042c3b0 adds actions 0, 2, 7).
+    Same report 3 at 0x446, 0x32 bytes: [effect 1/2/3][0] then slot 0x448
+    `80 ff 00 00 02 (9-speed) 01 03`, slot 0x450 `80 00 00 ff 01 05 01 brightness`, 0x458 = 80,
+    rest 0; then `02 f1 02 04` (16 bytes). No colour. Dragonize: `device::light10_block`.
   - `EmuCall.java`: run any function with stack args / pokes / stubs, dumps buffers and
     out-params (`EMU_DUMP`); `~/.cache/redragon-all/tools/emucall.sh`. One Ghidra run per
     project at a time (project lock).

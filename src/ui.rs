@@ -742,6 +742,7 @@ impl State {
                         }
                         apply_to_profile_with(dp, &mut self.profiles[i], &self.macros);
                         crate::device::name_held_macros(&cfg, &mut self.profiles[i]);
+                        crate::device::apply_light10(&cfg, &mut self.profiles[i]);
                     }
                     self.cur = (cfg.active as usize).min(4);
                 }
@@ -1878,10 +1879,13 @@ impl State {
             }
             return;
         };
-        if !modes.contains(&self.profiles[self.cur].light_mode) {
-            self.p().light_mode = modes[0];
+        // lighting variant 10 has one effect for the whole mouse, kept in profile 1 as the driver does
+        let ten = crate::models::current().led == 10;
+        let li = if ten { 0 } else { self.cur };
+        if !modes.contains(&self.profiles[li].light_mode) {
+            self.profiles[li].light_mode = modes[0];
         }
-        let mode = self.profiles[self.cur].light_mode;
+        let mode = self.profiles[li].light_mode;
         p.fill(Rect::ltrb(100, 236, 699, 479), rgb(0x272727));
         for i in 0..8 {
             let top = i < 4;
@@ -1902,7 +1906,7 @@ impl State {
                 continue;
             }
             if self.pressed(0, Rect::new(x, y, 150, h)) {
-                self.p().light_mode = i;
+                self.profiles[li].light_mode = i;
             }
         }
         let lay = LIGHT_LAYOUT[mode];
@@ -1910,36 +1914,36 @@ impl State {
             p.text(109, 260, &s.s("General", 88), &T_LLABEL);
             return;
         }
-        if lay.color {
+        if lay.color && !ten {
             p.text(110, 259, &s.s("General", 23), &T_LLABEL);
             p.text(310, 259, &s.s("General", 24), &T_LLABEL);
             for (k, c) in SWATCHES.iter().enumerate() {
                 let r = Rect::new(SWATCH_X0 + 26 * k as i32, SWATCH_Y, 24, 24);
                 p.tint("swatch_mask", r.x, r.y, rgb(*c));
                 // mark the preset in use with the original's check mark
-                if self.profiles[self.cur].lights[mode].color == *c {
+                if self.profiles[li].lights[mode].color == *c {
                     let luma = ((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255);
                     let ink = if luma > 1500 { rgb(0x000000) } else { WHITE };
                     p.tint("check_mask", r.x + 4, r.y + 4, ink);
                 }
                 if self.pressed(0, r) {
-                    self.p().lights[mode].color = *c;
+                    self.profiles[li].lights[mode].color = *c;
                 }
             }
-            p.picker(PICKER, self.profiles[self.cur].lights[mode].color);
+            p.picker(PICKER, self.profiles[li].lights[mode].color);
             if self.pressed(0, PICKER) {
                 self.drag = Some((DRAG_PICKER, 0));
             }
             if self.drag == Some((DRAG_PICKER, 0)) && self.inp.down {
                 let u = ((self.inp.mouse.0 - PICKER.x) as f32 / (PICKER.w - 1) as f32).clamp(0.0, 1.0);
                 let v = ((self.inp.mouse.1 - PICKER.y) as f32 / (PICKER.h - 1) as f32).clamp(0.0, 1.0);
-                let base = self.profiles[self.cur].lights[mode].color;
+                let base = self.profiles[li].lights[mode].color;
                 let (r0, g0, b0) = hue_of(base);
                 let mix = |c: f32| ((255.0 + (c - 255.0) * u) * (1.0 - v)).round() as u32;
-                self.p().lights[mode].color = (mix(r0) << 16) | (mix(g0) << 8) | mix(b0);
+                self.profiles[li].lights[mode].color = (mix(r0) << 16) | (mix(g0) << 8) | mix(b0);
             }
             // current colour, drawn as a small chip under the swatches
-            let c = self.profiles[self.cur].lights[mode].color;
+            let c = self.profiles[li].lights[mode].color;
             if !SWATCHES.contains(&c) {
                 p.fill(Rect::new(SWATCH_X0, SWATCH_Y + 30, 23, 8), rgb(c));
             }
@@ -1955,12 +1959,12 @@ impl State {
             p.text(x + 1, y - 1, &s.s("General", if is_speed { 29 } else { 25 }), &T_LLABEL);
             for k in 0..3u8 {
                 let ry = y + 30 + 24 * k as i32;
-                let cur = if is_speed { self.profiles[self.cur].lights[mode].speed } else { self.profiles[self.cur].lights[mode].brightness };
+                let cur = if is_speed { self.profiles[li].lights[mode].speed } else { self.profiles[li].lights[mode].brightness };
                 p.img(if cur == k { "lrow_on" } else { "lrow_off" }, x + 17, ry - 1);
                 let base = if is_speed { 30 } else { 26 };
                 p.text_in(Rect::new(x + 37, ry + 1, 70, 14), &s.s("General", base + k as u32), &T_LROW);
                 if self.pressed(0, Rect::new(x + 17, ry - 1, 91, 18)) {
-                    let l = &mut self.p().lights[mode];
+                    let l = &mut self.profiles[li].lights[mode];
                     if is_speed { l.speed = k } else { l.brightness = k }
                 }
             }
