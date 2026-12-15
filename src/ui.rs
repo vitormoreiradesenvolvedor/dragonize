@@ -534,6 +534,10 @@ pub struct State {
     ksel: Vec<usize>,
     /// the SnapTap mode a new pair gets (Jieli magnetic keyboards)
     ksnap: u8,
+    /// the advanced keys view (Jieli magnetic keyboards), and the action whose key the next
+    /// click on the keyboard sets
+    kadv: bool,
+    karm: Option<usize>,
     kbrush: usize,
     /// Lighting tab of a mouse with two lights (`Model::mouse_lights`): 1 = the DPI light
     light_zone: usize,
@@ -621,6 +625,8 @@ impl State {
             ktravel: false,
             ksel: Vec::new(),
             ksnap: 0,
+            kadv: false,
+            karm: None,
             kbrush: 0,
             saved: profiles.clone(),
             profiles,
@@ -2223,7 +2229,8 @@ impl State {
         // the switch settings, on a keyboard that answered them (K729RGB-M)
         let has_travel = self.kprof.as_ref().is_some_and(|pr| pr.cfg.perf.len() == if kb.jl_he() { crate::kbd::JL_PERF } else { crate::kbd::MG_PERF });
         let travel = has_travel && self.ktravel;
-        let paint = kb.paints_keys() && self.kpaint && !travel;
+        let adv = has_travel && kb.jl_he() && self.kadv;
+        let paint = kb.paints_keys() && self.kpaint && !travel && !adv;
         let mut tabs = vec![(0, s.s("KBD", 20))];
         if kb.paints_keys() {
             tabs.push((1, s.s("KBD", 21)));
@@ -2231,11 +2238,16 @@ impl State {
         if has_travel {
             tabs.push((2, s.s("KBD", 36)));
         }
+        if has_travel && kb.jl_he() {
+            tabs.push((3, s.s("KBD", 57)));
+        }
         if tabs.len() > 1 {
-            let now = if travel { 2 } else if paint { 1 } else { 0 };
+            let now = if adv { 3 } else if travel { 2 } else if paint { 1 } else { 0 };
+            // four tabs narrower, clear of the report rate on the right
+            let (step, w) = if tabs.len() > 3 { (68, 64) } else { (84, 80) };
             for (j, (id, lbl)) in tabs.iter().enumerate() {
                 let st = TextStyle::new(11.0, Weight::Regular, rgb(0xdcdcdc));
-                let r = Rect::new(104 + 84 * j as i32, 204, 80, 18);
+                let r = Rect::new(104 + step * j as i32, 204, w, 18);
                 let on = now == *id;
                 p.fill(r, rgb(if on { 0x8c0000 } else if self.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
                 p.cv.frame(r, 1, rgb(if on { 0xff4d5a } else { 0x6e6e6e }));
@@ -2243,6 +2255,11 @@ impl State {
                 if self.pressed(0, r) {
                     self.kpaint = *id == 1;
                     self.ktravel = *id == 2;
+                    self.kadv = *id == 3;
+                    self.karm = None;
+                    if *id == 3 {
+                        self.ksel.truncate(1);
+                    }
                 }
             }
         }
@@ -2288,7 +2305,7 @@ impl State {
                 }
             }
         }
-        let fn_layer = layers > 1 && self.klayer.min(layers - 1) > 0 && !travel;
+        let fn_layer = layers > 1 && self.klayer.min(layers - 1) > 0 && !travel && !adv;
         // 193 keys across 40 products have no usable rectangle on their photo: 139 are 0x0,
         // and the K670-RGB's entry has 14 measured against a photo that is not the one
         // shipped, one of them at (1220, 480) on a 650x211 image. A zero-area rect is never
@@ -2330,6 +2347,12 @@ impl State {
                     // rapid trigger on: a lighter mark, so the keys that have it show at a glance
                     p.fill(r, Rgba(255, 140, 0, 90));
                 }
+            } else if adv {
+                if self.ksel.first() == Some(&i) {
+                    p.fill(r, Rgba(230, 0, 18, 150));
+                } else if self.kprof.as_ref().and_then(|pr| crate::kbd::jl_adv(kb, &pr.cfg, i)).is_some() {
+                    p.fill(r, Rgba(150, 70, 255, 110));
+                }
             } else if paint {
                 if let Some(c) = self.kcolour(kb, i) {
                     p.fill(r, Rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, 190));
@@ -2355,7 +2378,21 @@ impl State {
                     None => self.ksel.push(i),
                 }
             }
-            if !paint && !travel && self.pressed(0, r) && self.kremap(kb, i) {
+            // the advanced keys: a click picks the key, or with an action armed gives it this key
+            if adv && self.pressed(0, r) {
+                match (self.karm.take(), self.ksel.first().copied()) {
+                    (Some(n), Some(at)) => {
+                        if let Some(pr) = &mut self.kprof {
+                            if let Some(mut a) = crate::kbd::jl_adv(kb, &pr.cfg, at) {
+                                a.set_key(n, k.default);
+                                crate::kbd::jl_set_adv(kb, &mut pr.cfg, at, Some(a));
+                            }
+                        }
+                    }
+                    _ => self.ksel = vec![i],
+                }
+            }
+            if !paint && !travel && !adv && self.pressed(0, r) && self.kremap(kb, i) {
                 let items = self.key_menu(s, i);
                 let h = MENU_ITEM_H * items.len() as i32;
                 let x = (r.x + r.w / 2).min(WIN_W - MENU_W - 4);
@@ -2397,7 +2434,15 @@ impl State {
         if travel {
             self.draw_travel(p, kb);
         }
+        if adv {
+            self.draw_jl_adv(p, kb);
+            if !self.ksel.is_empty() {
+                return;
+            }
+        }
         let line = match hot {
+            Some(i) if adv => self.kprof.as_ref().and_then(|pr| crate::kbd::jl_adv(kb, &pr.cfg, i)).map_or_else(|| s.s("KBD", 57), |a| ["DKS", "MT", "TGL"][a.kind() as usize - 1].to_string()),
+            _ if adv => s.s("KBD", 58),
             Some(i) if travel => match self.kprof.as_ref().and_then(|pr| crate::kbd::key_perf(kb, &pr.cfg, i)) {
                 Some(f) => travel_label(s, f, crate::kbd::perf_range(kb, 0).2),
                 None => s.s("KBD", 19),
@@ -2495,6 +2540,127 @@ impl State {
                     if want.release != cur.release { f.release = want.release; }
                     mg_set_perf(kb, &mut pr.cfg, k, f);
                 }
+            }
+        }
+    }
+
+    /// The picked key's advanced function on a Jieli magnetic keyboard: none, DKS, MT or TGL,
+    /// then what each needs. An action's key is set by arming its button and clicking a key.
+    fn draw_jl_adv(&mut self, p: &mut P, kb: &crate::kbd::Kbd) {
+        use crate::kbd::{jl_adv, jl_set_adv, JlAdv};
+        let s = &p.r.strs;
+        let st = TextStyle::new(11.0, Weight::Regular, rgb(0xdcdcdc));
+        let Some(&k) = self.ksel.first() else { return };
+        let Some(pr) = self.kprof.as_ref() else { return };
+        let cur = jl_adv(kb, &pr.cfg, k);
+        let mut want = cur;
+        let button = |p: &mut P, ui: &Self, r: Rect, lbl: &str, lit: bool| {
+            p.fill(r, rgb(if lit { 0x8c0000 } else if ui.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
+            p.cv.frame(r, 1, rgb(if lit { 0xff4d5a } else { 0x6e6e6e }));
+            p.text_in(r, lbl, &st);
+        };
+        let kinds = [(s.s("KBD", 59), None), ("DKS".to_string(), Some(JlAdv::DKS)), ("MT".to_string(), Some(JlAdv::MT)), ("TGL".to_string(), Some(JlAdv::TGL))];
+        for (j, (lbl, a)) in kinds.into_iter().enumerate() {
+            let r = Rect::new(62 + 78 * j as i32, 470, 74, 18);
+            let on = cur.map(|c| c.kind()) == a.map(|a| a.kind());
+            button(p, self, r, &lbl, on);
+            if self.pressed(0, r) && !on {
+                want = a;
+                self.karm = None;
+            }
+        }
+        if self.karm.is_some() {
+            p.text_in(Rect::new(376, 470, 361, 18), &s.s("KBD", 68), &T_INFO);
+        }
+        // an action's key: armed by a click, emptied by a second
+        let mut arm = None;
+        let mut key_button = |p: &mut P, ui: &Self, r: Rect, n: usize, a: &JlAdv| {
+            let code = a.key(n);
+            let lbl = if code == 0 { "-".to_string() } else { kfunc_label(s, kb, &[], code) };
+            button(p, ui, r, &lbl, ui.karm == Some(n));
+            if ui.pressed(0, r) {
+                arm = Some(n);
+            }
+        };
+        let mut steps: Vec<(Rect, i32, usize)> = Vec::new();
+        match cur {
+            Some(a @ JlAdv::Dks { points, stages, .. }) => {
+                for j in 0..4 {
+                    let x = 62 + 160 * j as i32;
+                    p.text_in(Rect::new(x, 494, 64, 18), &s.s("KBD", 60 + j as u32), &T_INFO);
+                    p.text_in(Rect::new(x + 88, 494, 48, 18), &format!("{:.1} mm", points[j] as f32 / 10.0), &st);
+                    for (dx, d) in [(66, -1), (138, 1)] {
+                        let r = Rect::new(x + dx, 494, 20, 18);
+                        button(p, self, r, if d < 0 { "-" } else { "+" }, false);
+                        steps.push((r, d, j));
+                    }
+                }
+                let mut new_stages = stages;
+                for i in 0..4 {
+                    let x = 62 + 168 * i as i32;
+                    key_button(p, self, Rect::new(x, 520, 76, 18), i, &a);
+                    for (sn, v) in stages[i].iter().enumerate() {
+                        let r = Rect::new(x + 80 + 22 * sn as i32, 520, 20, 18);
+                        p.fill(r, rgb(if self.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
+                        p.cv.frame(r, 1, rgb(0x6e6e6e));
+                        match v {
+                            0 => {}
+                            1 => p.fill(Rect::new(r.x + 6, r.y + 5, 8, 8), rgb(0xff4d5a)),
+                            // held on to the next point: a bar across to it
+                            _ => p.fill(Rect::new(r.x + 3, r.y + 6, if sn < 3 { 19 } else { 14 }, 6), rgb(0xff4d5a)),
+                        }
+                        if self.pressed(0, r) {
+                            new_stages[i][sn] = (v + 1) % 3;
+                        }
+                    }
+                }
+                if let Some(JlAdv::Dks { stages, .. }) = want.as_mut() {
+                    *stages = new_stages;
+                }
+            }
+            Some(a @ JlAdv::Mt { ms, .. }) => {
+                p.text_in(Rect::new(62, 494, 64, 18), &s.s("KBD", 64), &T_INFO);
+                key_button(p, self, Rect::new(130, 494, 96, 18), 0, &a);
+                p.text_in(Rect::new(240, 494, 64, 18), &s.s("KBD", 65), &T_INFO);
+                key_button(p, self, Rect::new(308, 494, 96, 18), 1, &a);
+                p.text_in(Rect::new(420, 494, 64, 18), &s.s("KBD", 66), &T_INFO);
+                p.text_in(Rect::new(508, 494, 60, 18), &format!("{ms} ms"), &st);
+                for (dx, d) in [(486, -1), (570, 1)] {
+                    let r = Rect::new(dx, 494, 20, 18);
+                    button(p, self, r, if d < 0 { "-" } else { "+" }, false);
+                    steps.push((r, d, 0));
+                }
+            }
+            Some(a @ JlAdv::Tgl { .. }) => {
+                p.text_in(Rect::new(62, 494, 64, 18), &s.s("KBD", 67), &T_INFO);
+                key_button(p, self, Rect::new(130, 494, 96, 18), 0, &a);
+            }
+            None => {}
+        }
+        for (r, d, j) in steps {
+            if !self.pressed(0, r) {
+                continue;
+            }
+            match want.as_mut() {
+                Some(JlAdv::Dks { points, .. }) => points[j] = (points[j] as i32 + d).clamp(1, 30) as u8,
+                Some(JlAdv::Mt { ms, .. }) => *ms = (*ms as i32 + 10 * d).clamp(10, 2550) as u16,
+                _ => {}
+            }
+        }
+        if let Some(n) = arm {
+            if self.karm == Some(n) {
+                // a second click empties it
+                self.karm = None;
+                if let Some(a) = want.as_mut() {
+                    a.set_key(n, 0);
+                }
+            } else {
+                self.karm = Some(n);
+            }
+        }
+        if want != cur {
+            if let Some(pr) = &mut self.kprof {
+                jl_set_adv(kb, &mut pr.cfg, k, want);
             }
         }
     }
@@ -3964,7 +4130,7 @@ impl State {
                     self.kset(30, kb.code(&crate::kbd::KFunc::Media(0xe9)));
                 }
                 // the per-key colour painting of the Keys tab, with a few keys already painted
-                "ktravel" | "ksnap" => {
+                "ktravel" | "ksnap" | "kadv" => {
                     // a table as a K729RGB-M answers it: 1.50 mm, rapid trigger on the WASD keys
                     let kb = crate::models::current().kb.expect("keyboard");
                     self.ktravel = true;
@@ -3981,6 +4147,18 @@ impl State {
                         crate::kbd::jl_set_rate_debounce(&mut pr.cfg, Some(3), Some(2));
                     }
                     self.ksel = vec![32];
+                    // an advanced key, DKS: the picked key plays four others by how far it goes down
+                    if name == "kadv" {
+                        if let Some(pr) = &mut self.kprof {
+                            let keys = [kb.keys[31].default, kb.keys[33].default, kb.keys[46].default, 0];
+                            let dks = crate::kbd::JlAdv::Dks { points: [15, 30, 28, 12], keys, stages: [[1, 0, 0, 1], [0, 2, 0, 0], [2, 2, 2, 0], [0; 4]] };
+                            crate::kbd::jl_set_adv(kb, &mut pr.cfg, 32, Some(dks));
+                            crate::kbd::jl_set_adv(kb, &mut pr.cfg, 47, Some(crate::kbd::JlAdv::MT));
+                        }
+                        self.ktravel = false;
+                        self.kadv = true;
+                        self.karm = Some(3);
+                    }
                     // a SnapTap pair on the two keys either side of the picked one (Jieli magnetic keyboards)
                     if name == "ksnap" {
                         if let Some(pr) = &mut self.kprof {

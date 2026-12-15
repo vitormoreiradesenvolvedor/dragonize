@@ -951,7 +951,14 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   Apply as `01 24 00 00 n 28`, two packets of ten (FUN_004a0120, the entry bytes read from the
   XML node at +0x88 mode, +0x8c and +0xd0 the keys' Dec); on / off `01 24 03 00 00 01 v`
   (FUN_0049e070), its state asked `01 24 02 00 00 01` (FUN_0049df60, answered as status and
-  two key codes). DKS not yet.
+  two key codes). Advanced keys ("senior keys", `JlAdv`): a key given one is [17 SLOT 00 00] in
+  the base layer and its slot goes out as it is met, `01 2a SLOT 00 00 32` + [type ..]
+  (FUN_004b2880, slots from 0, the counter at +0x7c4 starts at -1); the slots left up to 40 are
+  emptied after the macros. Type 1 DKS: [7..10] the four travel points in 0.1 mm (the stroke
+  slider 1-30, FUN_00604fb0 / 10; start 15 30 30 15, FUN_005ec140), then for each of four
+  actions its key (a table entry) and four stage bytes (0 nothing, 1 tap, 2 / 3 held to the next
+  point, DDksShowWidget). Type 2 MT: hold key, tap key, time / 10 (start 150 ms). Type 3 TGL:
+  the key.
 - Integrated: kbd.rs `jl_name`, `jl_light`, `jl_custom`, `jl_side_light`, `jl_code` / `jl_func`, `jl_tables` (key table and
   macros, both layers, slot clearing), Kbd.jl (firmware names), gen_jieli.py -> emu/jl_kbd.json
   (LedOpt.hw = ledType + 1; keys placed through the frame above, `Key::matrix` = position, default
