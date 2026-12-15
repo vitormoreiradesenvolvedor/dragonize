@@ -2216,7 +2216,7 @@ impl State {
         // the keyboards with a mode that lights every key on its own are painted here, the photo
         // and its key rectangles being the only place the app has to point at one key
         // the switch settings, on a keyboard that answered them (K729RGB-M)
-        let has_travel = self.kprof.as_ref().is_some_and(|pr| pr.cfg.perf.len() == crate::kbd::MG_PERF);
+        let has_travel = self.kprof.as_ref().is_some_and(|pr| pr.cfg.perf.len() == if kb.jl_he() { crate::kbd::JL_PERF } else { crate::kbd::MG_PERF });
         let travel = has_travel && self.ktravel;
         let paint = kb.paints_keys() && self.kpaint && !travel;
         let mut tabs = vec![(0, s.s("KBD", 20))];
@@ -2321,7 +2321,7 @@ impl State {
             if travel {
                 if self.ksel.contains(&i) {
                     p.fill(r, Rgba(230, 0, 18, 150));
-                } else if self.kprof.as_ref().and_then(|pr| crate::kbd::mg_perf(kb, &pr.cfg, i)).is_some_and(|f| f.mode == 1) {
+                } else if self.kprof.as_ref().and_then(|pr| crate::kbd::key_perf(kb, &pr.cfg, i)).is_some_and(|f| f.mode == 1) {
                     // rapid trigger on: a lighter mark, so the keys that have it show at a glance
                     p.fill(r, Rgba(255, 140, 0, 90));
                 }
@@ -2341,7 +2341,7 @@ impl State {
                 let c = self.kpalette(kb)[self.kbrush];
                 self.kset_colour(kb, i, c);
             }
-            let has_perf = self.kprof.as_ref().and_then(|pr| crate::kbd::mg_perf(kb, &pr.cfg, i)).is_some();
+            let has_perf = self.kprof.as_ref().and_then(|pr| crate::kbd::key_perf(kb, &pr.cfg, i)).is_some();
             if travel && has_perf && self.pressed(0, r) {
                 match self.ksel.iter().position(|&x| x == i) {
                     Some(n) => {
@@ -2393,8 +2393,8 @@ impl State {
             self.draw_travel(p, kb);
         }
         let line = match hot {
-            Some(i) if travel => match self.kprof.as_ref().and_then(|pr| crate::kbd::mg_perf(kb, &pr.cfg, i)) {
-                Some(f) => travel_label(s, f),
+            Some(i) if travel => match self.kprof.as_ref().and_then(|pr| crate::kbd::key_perf(kb, &pr.cfg, i)) {
+                Some(f) => travel_label(s, f, crate::kbd::perf_range(kb, 0).2),
                 None => s.s("KBD", 19),
             },
             _ if travel => s.s("KBD", 42),
@@ -2422,7 +2422,7 @@ impl State {
     /// press and release again. 0.01 mm steps, as the keyboard keeps them, at most the 3.40 mm
     /// travel of its switches.
     fn draw_travel(&mut self, p: &mut P, kb: &crate::kbd::Kbd) {
-        use crate::kbd::{mg_perf, mg_set_perf};
+        use crate::kbd::{key_perf as mg_perf, perf_range, set_key_perf as mg_set_perf};
         let s = &p.r.strs;
         let st = TextStyle::new(11.0, Weight::Regular, rgb(0xdcdcdc));
         let Some(first) = self.ksel.first().copied() else { return };
@@ -2452,7 +2452,8 @@ impl State {
                 p.cv.frame(r, 1, rgb(0x6e6e6e));
                 p.text_in(r, if step.abs() == 10 { if step < 0 { "«" } else { "»" } } else if step < 0 { "-" } else { "+" }, &st);
                 if self.pressed(0, r) {
-                    let nv = (v as i32 + step).clamp(1, 340) as u16;
+                    let (lo, hi, _) = perf_range(kb, field);
+                    let nv = (v as i32 + step).clamp(lo as i32, hi as i32) as u16;
                     match field {
                         0 => want.actuation = nv,
                         1 => want.press = nv,
@@ -2460,7 +2461,8 @@ impl State {
                     }
                 }
             }
-            p.text_in(Rect::new(x + 44, 486, 60, 18), &format!("{:.2} mm", v as f32 / 100.0), &st);
+            let unit = perf_range(kb, field).2;
+            p.text_in(Rect::new(x + 44, 486, 60, 18), &format!("{:.2} mm", (v * unit) as f32 / 100.0), &st);
         }
         if want != cur {
             let sel = self.ksel.clone();
@@ -3803,12 +3805,14 @@ impl State {
                     let kb = crate::models::current().kb.expect("keyboard");
                     self.ktravel = true;
                     if let Some(pr) = &mut self.kprof {
-                        pr.cfg.perf = vec![0; crate::kbd::MG_PERF];
+                        // a Jieli keyboard's in its steps (`kbd::perf_range`)
+                        let u = crate::kbd::perf_range(kb, 0).2;
+                        pr.cfg.perf = vec![0; if kb.jl_he() { crate::kbd::JL_PERF } else { crate::kbd::MG_PERF }];
                         for i in 0..kb.keys.len() {
-                            crate::kbd::mg_set_perf(kb, &mut pr.cfg, i, crate::kbd::Perf { mode: 0, actuation: 150, press: 5, release: 5 });
+                            crate::kbd::set_key_perf(kb, &mut pr.cfg, i, crate::kbd::Perf { mode: 0, actuation: 150 / u, press: 5 / u.min(5), release: 5 / u.min(5) });
                         }
                         for i in [32, 46, 47, 48] {
-                            crate::kbd::mg_set_perf(kb, &mut pr.cfg, i, crate::kbd::Perf { mode: 1, actuation: 75, press: 5, release: 5 });
+                            crate::kbd::set_key_perf(kb, &mut pr.cfg, i, crate::kbd::Perf { mode: 1, actuation: 75 / u, press: 5 / u.min(5), release: 5 / u.min(5) });
                         }
                     }
                     self.ksel = vec![32];
@@ -4009,8 +4013,9 @@ fn media_label(s: &Strings, u: u16) -> String {
 }
 
 /// Lighting mode name; the off and custom modes are translated.
-fn travel_label(s: &Strings, f: crate::kbd::Perf) -> String {
-    let mm = |v: u16| format!("{:.2} mm", v as f32 / 100.0);
+/// A key's switch settings, its distances in units of `unit` x 0.01 mm (`kbd::perf_range`).
+fn travel_label(s: &Strings, f: crate::kbd::Perf, unit: u16) -> String {
+    let mm = |v: u16| format!("{:.2} mm", (v * unit) as f32 / 100.0);
     match f.mode {
         1 => format!("{}  ·  {} {}  ·  {} {}  ·  {} {}", s.s("KBD", 38), s.s("KBD", 39), mm(f.actuation), s.s("KBD", 40), mm(f.press), s.s("KBD", 41), mm(f.release)),
         _ => format!("{}  ·  {} {}", s.s("KBD", 37), s.s("KBD", 39), mm(f.actuation)),

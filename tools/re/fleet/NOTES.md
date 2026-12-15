@@ -919,7 +919,24 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   have them: 7259DUSXYXRECPHERGB and 7554KUSHEXYXHJARGB.
   Dragonize keeps the side settings in 4 bytes past the light pairs (glen + 4: mode + 1, colour,
   brightness, speed; `jl_side_light`), sent after the keyboard's lighting once set.
-- Not decoded: trigger / rapid-trigger / DKS (0x29, 0x91, 0x92, 0x2a).
+- Magnetic switches (K617RGB-MP.exe). A firmware is magnetic when its name is in FUN_004898a0's
+  list or has "HE" (all of ours): the app then asks 0x29 SUB 4, 9, 10 (`01 29 00 00 00 18 SUB`,
+  wire 0x21). Answer SUB 4 (FUN_00487cc0): [7]/[10] travel in steps (low/high), [8] step in
+  0.01 mm (0 = 10), [11] least trigger; SUB 9 [7] report rate, SUB 10 [7] debounce. DDevicePage
+  metacall FUN_00624b20 names the writers: onMagnetsKeysApplyConfig(selMode, travel, travel, rt
+  press, rt release) FUN_0049b3c0 = SUB selMode, 22 mask bytes from [7] (byte = column, bit =
+  row of the 6 x 22 table), low bytes [29..33], high [33..37]; selMode from FUN_00515d30 =
+  0 / 1 (Secondary sensitivity) / 0x0c (Quick trigger) / 0x0d (both); sliders (FUN_00512260):
+  trigger from [11] (or 1) to the steps, rapid trigger 1 to steps / 2, mm = value * unit / 100.
+  SUB 6 = reset sensitivity (FUN_0049bc30), SUB 5 [row col] = ask a key's live values,
+  SUB 10 [1 n] debounce (onKeyAntiShakeCurrentNum), SUB 9 [1 n] report rate 1/2/4/8 kHz (the
+  board restarts), SUB 7 [row col] calibrate a key, SUB 2 mask / SUB 3 = live travel display
+  on / off (and calibration mode), SUB 8 / 0xf / 0x10 all-keys calibration (FUN_0049d160).
+  0x92 dead zones: 5 packets `01 92 01 00 n len` (4 x 0x3a + 0x20 bytes, top/bottom per key in
+  the order of the app's key map, FUN_0049e780); 0x91 axial type: 3 packets (0x3a, 0x3a, 0x10,
+  FUN_0049e190); 0x90 SnapTap, 0x2a DKS (FUN_004b2880). Dragonize sends the trigger page's
+  packet for each set of keys sharing settings (`jl_perf_packets`, travel asked with SUB 4 in
+  `jl_identify`); dead zones, axial type, SnapTap, DKS, rate and debounce not yet.
 - Integrated: kbd.rs `jl_name`, `jl_light`, `jl_custom`, `jl_side_light`, `jl_code` / `jl_func`, `jl_tables` (key table and
   macros, both layers, slot clearing), Kbd.jl (firmware names), gen_jieli.py -> emu/jl_kbd.json
   (LedOpt.hw = ledType + 1; keys placed through the frame above, `Key::matrix` = position, default
