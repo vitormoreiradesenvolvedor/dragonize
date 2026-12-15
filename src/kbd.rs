@@ -159,7 +159,7 @@ pub struct Kbd {
     pub st: bool,
     /// MosArt keyboard (K598-KNS / K599; `mk_read`, `mk_write`): lighting only
     pub mk: bool,
-    /// magnetic keyboard of the MFC "Redragon Driver.exe" (K729RGB-M; `mg_read`, `mg_write`): lighting only
+    /// magnetic keyboard of the MFC "Redragon Driver.exe" (K729RGB-M; `mg_code`, `mg_read`, `mg_write`)
     pub mg: bool,
     /// macro records the driver writes (Cfg [OPT] MacroBufferNum) on the KeyboardDrv builds and
     /// the OemDrv ones of their 0x88-byte general block (`kd_macro_record`); 0 = none, as the
@@ -205,6 +205,8 @@ impl Kbd {
             hs_code(f)
         } else if self.du {
             du_code(f)
+        } else if self.mg {
+            mg_code(f)
         } else {
             f.encode()
         }
@@ -221,6 +223,8 @@ impl Kbd {
             hs_func(c)
         } else if self.du {
             du_func(c)
+        } else if self.mg {
+            mg_func(c)
         } else {
             KFunc::decode(c)
         }
@@ -229,7 +233,7 @@ impl Kbd {
     /// Macros reach the keyboard by a write of its own (VIA, xyui, HidServ, KeyboardDrv): the G5 blocks hold theirs
     /// in `g5_write`, every other family is refused one in `code`.
     fn takes_macros(&self) -> bool {
-        self.via.is_some() || self.xy && !self.st || self.hs.is_some() || self.du || self.mbuf > 0
+        self.via.is_some() || self.xy && !self.st || self.hs.is_some() || self.du || self.mg || self.mbuf > 0
     }
 
     /// Key combinations can be assigned.
@@ -250,7 +254,7 @@ impl Kbd {
 
     /// Key entries the app may leave as the keyboard has them (u32::MAX in the matrix).
     fn keeps_unset(&self) -> bool {
-        self.via.is_some() || self.hs.is_some() || self.du
+        self.via.is_some() || self.hs.is_some() || self.du || self.mg
     }
 
     /// Does this keyboard keep its key table in an order of its own (`hs_slot`)?
@@ -536,6 +540,42 @@ fn du_func(c: u32) -> KFunc {
         0x10 if b.count_ones() == 1 && b < 0x20 => KFunc::Mouse(b.trailing_zeros() as u8),
         0x30 => KFunc::Media((c >> 8) as u16),
         0xa0 if c == 0x01a0 => KFunc::Fn,
+        _ => KFunc::Raw(c),
+    }
+}
+
+/// K729RGB-M key entry [type, p1, p2] as type | p1 << 8 | p2 << 16 (FUN_0042e290): key [10 modifier
+/// mask, usage] (a modifier alone: [10 mask 00], FUN_0046bb00), mouse button [20 mask] (the
+/// driver's left 1, right 2, middle 4, back 8, forward 0x10), consumer [30 usage lo, usage hi], Fn
+/// [f0 ff 01] (the layouts' 0x1ff), disabled [10 00 00]. A macro is kept as `macro_code` and becomes
+/// [70 n v] on Apply (`mg_macros`).
+fn mg_code(f: &KFunc) -> u32 {
+    match *f {
+        KFunc::Key { usage, mods: 0 } if (0xe0..=0xe7).contains(&usage) => 0x10 | 1 << (8 + usage - 0xe0),
+        KFunc::Key { usage, mods } => 0x10 | (mods as u32) << 8 | (usage as u32) << 16,
+        KFunc::Mouse(n) if n < 5 => 0x20 | 1 << (8 + n),
+        KFunc::Media(u) => 0x30 | (u as u32 & 0xffff) << 8,
+        KFunc::Fn => 0x01fff0,
+        KFunc::Disabled => 0x10,
+        KFunc::Macro(i) => macro_code(i),
+        KFunc::Raw(c) => c,
+        KFunc::Mouse(_) => u32::MAX,
+    }
+}
+
+fn mg_func(c: u32) -> KFunc {
+    if let Some(i) = macro_index(c) {
+        return KFunc::Macro(i);
+    }
+    let [a, b, v, _] = c.to_le_bytes();
+    match a {
+        _ if c > 0xffffff => KFunc::Raw(c),
+        0x10 if c == 0x10 => KFunc::Disabled,
+        0x10 if v == 0 && b.count_ones() == 1 => KFunc::Key { usage: 0xe0 + b.trailing_zeros() as u8, mods: 0 },
+        0x10 if v != 0 => KFunc::Key { usage: v, mods: b },
+        0x20 if v == 0 && b.count_ones() == 1 && b < 0x20 => KFunc::Mouse(b.trailing_zeros() as u8),
+        0x30 => KFunc::Media((c >> 8) as u16),
+        0xf0 if c == 0x01fff0 => KFunc::Fn,
         _ => KFunc::Raw(c),
     }
 }
@@ -2726,19 +2766,223 @@ pub fn mg_block(kb: &Kbd, c: &KbConfig) -> Vec<u8> {
     a
 }
 
+/// A key table: 0x90 entries of 3 bytes (`mg_code`) in 0x200, one per key layer, layer `n` at `n
+/// << 9`; a profile's keys are its first layer, profile * 4 (0x9b4 = 0x9b8 * 4, FUN_00435000).
+const MG_TABLE: usize = 0x200;
+const MG_SLOTS: usize = 0x90;
+/// The macro image (`mg_image`) is written once a profile, 0x800 apart.
+const MG_MACROS: usize = 0x800;
+
+/// The general block past the settings and the profile: the table the keys are written over, then
+/// the slot of each key of the layout (0xff: none).
+fn mg_keys_base(kb: &Kbd) -> usize {
+    mg_base(kb) + MG + 1
+}
+
+/// The key a table entry stands for, as FUN_0042a060 files it: [10 bit ..] the modifier of that
+/// bit, [10 .. usage] the usage (none for 00 and ff), [f0 ff n] n << 8 | 0xff (the layouts' Fn is
+/// 0x1ff).
+fn mg_id(e: &[u8]) -> Option<u32> {
+    match (e[0], e[1], e[2]) {
+        (0x10, b, _) if b.count_ones() == 1 => Some(0xe0 + b.trailing_zeros()),
+        (0x10, _, 0 | 0xff) => None,
+        (0x10, _, u) => Some(u as u32),
+        (0xf0, 0xff, n) => Some((n as u32) << 8 | 0xff),
+        _ => None,
+    }
+}
+
+/// The slot of each key of the layout (0xff: none), found as the driver finds it: the driver keeps
+/// no slot numbers (the layouts' key_index are parsed and dropped), it reads layer 0 and files every
+/// entry under the key it stands for (FUN_0042a060, the map at +0x9d4; a later entry wins).
+pub fn mg_slots(kb: &Kbd, t0: &[u8]) -> Vec<u8> {
+    let mut at = std::collections::HashMap::new();
+    for (s, e) in t0.chunks(3).take(MG_SLOTS).enumerate() {
+        if let Some(id) = mg_id(e) {
+            at.insert(id, s as u8);
+        }
+    }
+    kb.keys.iter().map(|k| mg_id(&k.default.to_le_bytes()).and_then(|id| at.get(&id).copied()).unwrap_or(0xff)).collect()
+}
+
+/// What the keyboard holds, from its settings block, profile, layer 0 (`t0`) and the profile's own
+/// layer (`tp`).
+pub fn mg_config(kb: &Kbd, a: &[u8], profile: u8, t0: &[u8], tp: &[u8]) -> KbConfig {
+    let mut general = mg_general(kb, a, profile);
+    let slots = mg_slots(kb, t0);
+    let b = mg_keys_base(kb);
+    // FUN_0042bab0 lays the keys over layer 0 as read for profile 0, and over zeros for the others
+    if profile == 0 {
+        general[b..b + MG_TABLE].copy_from_slice(&tp[..MG_TABLE]);
+    }
+    general[b + MG_TABLE..b + MG_TABLE + slots.len()].copy_from_slice(&slots);
+    let mut matrix = vec![u32::MAX; MATRIX];
+    for (k, &s) in kb.keys.iter().zip(&slots) {
+        if s != 0xff {
+            let e = &tp[3 * s as usize..];
+            matrix[k.matrix as usize] = e[0] as u32 | (e[1] as u32) << 8 | (e[2] as u32) << 16;
+        }
+    }
+    KbConfig::new(general, matrix)
+}
+
+/// The key table FUN_0042bab0 writes for `c`: the base `current` keeps, each key of the layout
+/// at its slot, a key left unset as the keyboard has it.
+fn mg_table(kb: &Kbd, c: &KbConfig, current: &KbConfig, macros: &[(usize, [u8; 3])]) -> Vec<u8> {
+    let b = mg_keys_base(kb);
+    let mut t = current.general[b..b + MG_TABLE].to_vec();
+    let slots = &current.general[b + MG_TABLE..b + MG_TABLE + kb.keys.len()];
+    for (k, &s) in kb.keys.iter().zip(slots) {
+        let (i, s) = (k.matrix as usize, s as usize);
+        if s == 0xff {
+            continue;
+        }
+        let e = match macros.iter().find(|m| m.0 == i) {
+            Some(m) => m.1,
+            None => {
+                let v = if c.matrix[i] == u32::MAX || macro_index(c.matrix[i]).is_some() { current.matrix[i] } else { c.matrix[i] };
+                [v as u8, (v >> 8) as u8, (v >> 16) as u8]
+            }
+        };
+        t[3 * s..3 * s + 3].copy_from_slice(&e);
+    }
+    t
+}
+
+const MG_MOUSE: [(&str, u8); 3] = [("Mouse Left", 1), ("Mouse Middle", 2), ("Mouse Right", 3)];
+
+/// A macro as FUN_0042c3f0 lays out its events: [delay lo, delay hi, flags, code], the delay
+/// being the time after the event (the recorder puts the interval on the event before it,
+/// FUN_0043aeb0), at least 1. A key is [40 | 2, usage] pressed and [2, usage] released (its usage
+/// one FUN_0046b3b0 can give), a modifier [40 | 1, bit] / [1, bit], a mouse button [c2, n] / [82,
+/// n] with the recorder's 1 left, 2 middle, 3 right (its side buttons come out as 7 and 8 whichever
+/// was pressed, so they are not offered); the last event, when a release of a key, gets 0x80.
+fn mg_events(m: &crate::model::Macro) -> Option<Vec<[u8; 4]>> {
+    use crate::model::Action;
+    let mut v: Vec<(u32, u8, u8)> = Vec::new();
+    for s in &m.steps {
+        let press = match s.action {
+            Action::Delay => {
+                if let Some(e) = v.last_mut() {
+                    e.0 = (e.0 + s.ms).min(0xffff);
+                }
+                continue;
+            }
+            Action::Down => true,
+            Action::Up => false,
+        };
+        let (flags, code) = match MG_MOUSE.iter().find(|b| b.0 == s.key) {
+            Some(&(_, n)) => (if press { 0xc2 } else { 0x82 }, n),
+            None => match crate::device::key_usage(&s.key)? {
+                u @ 0xe0..=0xe7 => (1 | (press as u8) << 6, 1 << (u - 0xe0)),
+                u @ (0x04..=0x31 | 0x33..=0x65 | 0x68..=0x73) => (2 | (press as u8) << 6, u),
+                _ => return None,
+            },
+        };
+        v.push((0, flags, code));
+    }
+    if let Some(e) = v.last_mut().filter(|e| e.1 & 0xc0 == 0) {
+        e.1 |= 0x80;
+    }
+    (!v.is_empty()).then(|| v.iter().map(|&(d, f, c)| [d.max(1) as u8, (d.max(1) >> 8) as u8, f, c]).collect())
+}
+
+/// The macro image: 32 offsets of 16 bits, then each macro's events from 0x40 (FUN_0042c3f0).
+fn mg_image(macros: &[Vec<[u8; 4]>]) -> Option<Vec<u8>> {
+    let mut v = vec![0u8; 0x40];
+    for (i, m) in macros.iter().enumerate() {
+        let off = (v.len() as u16).to_le_bytes();
+        v.get_mut(2 * i..2 * i + 2)?.copy_from_slice(&off);
+        v.extend(m.iter().flatten());
+    }
+    (v.len() <= MG_MACROS).then_some(v)
+}
+
+/// The keys' macros: numbered by first appearance over the keys, each key holding `70 n v`, v
+/// being the driver's repeat field (FUN_0043a9d0): a count of 1..254 (above that 99), 0 while
+/// held, ff until pressed again; and the image they are written as.
+pub fn mg_macros(new: &KbConfig) -> std::io::Result<(Vec<(usize, [u8; 3])>, Option<Vec<u8>>)> {
+    use crate::model::PlayMode;
+    let (mut entries, mut order, mut images) = (Vec::new(), Vec::<u8>::new(), Vec::new());
+    for (k, &c) in new.matrix.iter().enumerate() {
+        let Some(i) = macro_index(c) else { continue };
+        let m = new.macros.get(i as usize).ok_or_else(|| std::io::Error::other("a key plays a macro the profile does not hold"))?;
+        let n = match order.iter().position(|&x| x == i) {
+            Some(n) => n,
+            None => {
+                let ev = mg_events(m).ok_or_else(|| std::io::Error::other(format!(
+                    "macro \"{}\" cannot be written: keys and the left, middle and right mouse buttons only", m.name)))?;
+                order.push(i);
+                images.push(ev);
+                order.len() - 1
+            }
+        } as u8;
+        entries.push((k, [0x70, n, match m.mode {
+            PlayMode::Loop if m.loops > 254 => 99,
+            PlayMode::Loop => m.loops.max(1) as u8,
+            PlayMode::WhileHeld => 0,
+            PlayMode::Toggle => 0xff,
+        }]));
+    }
+    let img = match images.is_empty() {
+        true => None,
+        false => Some(mg_image(&images).ok_or_else(|| std::io::Error::other("the macros do not fit the keyboard's 2 KB"))?),
+    };
+    Ok((entries, img))
+}
+
+/// The writes of an Apply, each list inside its own 1 / 2 as the driver does: the macro image
+/// (0d, every profile's copy, 0x38 at a time and the rest, an empty write when nothing is left),
+/// then the profile's key table (09, ten writes) when it changed. The lighting follows (`mg_write`).
+pub fn mg_packets(kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io::Result<Vec<Vec<(u8, u16, Vec<u8>)>>> {
+    let (macros, img) = mg_macros(new)?;
+    let mut out = Vec::new();
+    if let Some(img) = img {
+        let n = img.len() / 0x38 + 1;
+        out.push((0..4).flat_map(|p| {
+            let img = &img;
+            (0..n).map(move |i| (0xd, (p * MG_MACROS + i * 0x38) as u16, img[i * 0x38..(i * 0x38 + 0x38).min(img.len())].to_vec()))
+        }).collect());
+    }
+    let t = mg_table(kb, new, current, &macros);
+    if t != mg_table(kb, current, current, &[]) {
+        let off = (current.general[mg_base(kb) + MG] as usize * 4) << 9;
+        out.push((0..10).map(|i| (9, (off + i * 0x38) as u16, t[i * 0x38..(i * 0x38 + 0x38).min(MG_TABLE)].to_vec())).collect());
+    }
+    Ok(out)
+}
+
+/// One layer of keys (7), ten reads of 0x38 and the last 8 (FUN_0042a060).
+fn mg_table_read(d: &Device, layer: u16) -> std::io::Result<Vec<u8>> {
+    let mut t = Vec::with_capacity(MG_TABLE);
+    for i in 0..10u16 {
+        t.extend(mg_cmd(d, 7, (layer << 9) + i * 0x38, &[], if i == 9 { 8 } else { 0x38 }, true)?);
+    }
+    Ok(t)
+}
+
 fn mg_read(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
     mg_cmd(d, 1, 0, &[], 0, false)?;
     let r = (|| {
         let p = mg_cmd(d, 4, 0, &[], 0x10, true)?[0].min(3);
         let a = mg_cmd(d, 5, (p as u16) << 6, &[], MG as u8, true)?;
-        Ok(KbConfig::new(mg_general(kb, &a, p), vec![0; MATRIX]))
+        let t0 = mg_table_read(d, 0)?;
+        let tp = if p == 0 { t0.clone() } else { mg_table_read(d, p as u16 * 4)? };
+        Ok(mg_config(kb, &a, p, &t0, &tp))
     })();
     mg_cmd(d, 2, 0, &[], 0, false)?;
     r
 }
 
-/// FUN_0042cd50: 1, read the block (5), write it (6), 400 ms, 2.
+/// The macros and keys (`mg_packets`), then FUN_0042cd50: 1, read the block (5), write it (6),
+/// 400 ms, 2.
 fn mg_write(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io::Result<()> {
+    for s in mg_packets(kb, new, current)? {
+        mg_cmd(d, 1, 0, &[], 0, false)?;
+        let r = s.iter().try_for_each(|(c, off, data)| mg_cmd(d, *c, *off, data, data.len() as u8, false).map(|_| ()));
+        mg_cmd(d, 2, 0, &[], 0, false)?;
+        r?;
+    }
     let b = mg_base(kb);
     let a = mg_block(kb, new);
     if a == current.general[b..b + MG] {
@@ -3562,6 +3806,75 @@ mod tests {
         assert_eq!((n[8], n[9], n[10], n[12]), (3, MG_BRIGHT[0], kb.speed[0], 0));
         assert_eq!(&n[14..17], &[(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]);
         assert_eq!(n[4], 1);
+    }
+
+    /// K729RGB-M keys and macros: the slots come off layer 0, a remap lands at its slot over the
+    /// table as read (profile 0) or over zeros (the others, at profile * 0x800), and a macro is
+    /// written into every profile's image before the keys.
+    #[test]
+    fn mg_keys_and_macros_follow_the_driver() {
+        use crate::model::{Action, Macro, MacroStep, PlayMode};
+        let kb = crate::models::MODELS.iter().filter_map(|m| m.kb).find(|k| k.mg).unwrap();
+        let at = |name: u32| kb.keys.iter().position(|k| k.default == name).unwrap();
+        let (esc, a_key, ctrl, fnk) = (at(0x290010), at(0x040010), at(0x0110), at(0x01fff0));
+        // layer 0 with every key three slots on from its place, and an entry it cannot be filed under
+        let mut t0 = vec![0u8; MG_TABLE];
+        for (i, k) in kb.keys.iter().enumerate() {
+            t0[3 * (i + 3)..3 * (i + 3) + 3].copy_from_slice(&k.default.to_le_bytes()[..3]);
+        }
+        t0[0..3].copy_from_slice(&[0x30, 0xe9, 0]);
+        let slots = mg_slots(kb, &t0);
+        assert_eq!((slots[esc], slots[ctrl], slots[fnk]), (esc as u8 + 3, ctrl as u8 + 3, fnk as u8 + 3));
+        let a = vec![0u8; MG];
+        let cur = mg_config(kb, &a, 0, &t0, &t0);
+        assert_eq!(kb.func(cur.matrix[esc]), KFunc::Key { usage: 0x29, mods: 0 });
+        assert_eq!(kb.func(cur.matrix[ctrl]), KFunc::Key { usage: 0xe0, mods: 0 });
+        assert_eq!(kb.func(cur.matrix[fnk]), KFunc::Fn);
+        assert!(mg_packets(kb, &cur, &cur).unwrap().is_empty(), "nothing changed, nothing written");
+
+        let st = |action, key: &str, ms| MacroStep { action, key: key.into(), ms };
+        let mut m = Macro::new("copy");
+        m.steps = vec![st(Action::Down, "LCtrl", 0), st(Action::Down, "C", 0), st(Action::Delay, "", 30),
+                       st(Action::Up, "C", 0), st(Action::Up, "LCtrl", 0)];
+        m.mode = PlayMode::Toggle;
+        let mut new = cur.clone();
+        new.macros = vec![m];
+        new.matrix[esc] = kb.code(&KFunc::Key { usage: 0x06, mods: 1 });
+        new.matrix[a_key] = kb.code(&KFunc::Macro(0));
+        new.matrix[fnk] = kb.code(&KFunc::Mouse(2));
+        let s = mg_packets(kb, &new, &cur).unwrap();
+        assert_eq!(s.len(), 2);
+        // FUN_0042c3f0: one offset, then [delay, flags, code] with the delay after the event
+        let mut img = vec![0u8; 0x40];
+        img[0] = 0x40;
+        img.extend([1, 0, 0x41, 1, 30, 0, 0x42, 6, 1, 0, 2, 6, 1, 0, 0x81, 1]);
+        let w: Vec<(u8, u16, usize)> = s[0].iter().map(|(c, o, d)| (*c, *o, d.len())).collect();
+        assert_eq!(w, [(0xd, 0, 0x38), (0xd, 0x38, 0x18), (0xd, 0x800, 0x38), (0xd, 0x838, 0x18),
+                       (0xd, 0x1000, 0x38), (0xd, 0x1038, 0x18), (0xd, 0x1800, 0x38), (0xd, 0x1838, 0x18)]);
+        assert_eq!([s[0][0].2.clone(), s[0][1].2.clone()].concat(), img);
+        assert_eq!(s[1].len(), 10);
+        assert!(s[1].iter().enumerate().all(|(i, w)| w.0 == 9 && w.1 == i as u16 * 0x38 && w.2.len() == if i == 9 { 8 } else { 0x38 }));
+        let t: Vec<u8> = s[1].iter().flat_map(|w| w.2.clone()).collect();
+        let e = |k: usize| &t[3 * (k + 3)..3 * (k + 3) + 3];
+        assert_eq!((e(esc), e(a_key), e(fnk)), (&[0x10, 1, 6][..], &[0x70, 0, 0xff][..], &[0x20, 4, 0][..]));
+        assert_eq!(&t[0..3], &[0x30, 0xe9, 0], "profile 0 keeps what is not a key of the layout");
+        assert_eq!(e(ctrl), &[0x10, 1, 0]);
+
+        // profile 2: its own layer at 0x1000, laid over zeros
+        let mut tp = t0.clone();
+        tp[3 * (esc + 3)..3 * (esc + 3) + 3].copy_from_slice(&[0x30, 0xe2, 0]);
+        let cur = mg_config(kb, &a, 2, &t0, &tp);
+        assert_eq!(kb.func(cur.matrix[esc]), KFunc::Media(0xe2));
+        let mut new = cur.clone();
+        new.matrix[esc] = kb.code(&KFunc::Disabled);
+        let s = mg_packets(kb, &new, &cur).unwrap();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0][0].1, 0x1000);
+        let t: Vec<u8> = s[0].iter().flat_map(|w| w.2.clone()).collect();
+        assert_eq!((&t[0..3], e2(&t, esc)), (&[0u8; 3][..], &[0x10, 0, 0][..]));
+        fn e2(t: &[u8], k: usize) -> &[u8] {
+            &t[3 * (k + 3)..3 * (k + 3) + 3]
+        }
     }
 
     /// A macro in the VIA buffer as the VIA app writes it (send_string: 01 02 / 01 03 keycode,

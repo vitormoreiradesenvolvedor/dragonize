@@ -336,7 +336,7 @@ if KBD:
     out_kb = os.path.join(os.path.dirname(OUT_IMG.rstrip('/')), 'kbd')
     os.makedirs(out_kb, exist_ok=True)
     for n, e in enumerate(e for f in KBD.split(',') for e in json.load(open(f))):
-        if e.get('proto') in ('jl', 'mk', 'mg'):
+        if e.get('proto') in ('jl', 'mk'):
             e['keys'] = []  # lighting only: the photo, no remappable key
         elif not e['keys'] or not e['photo'] or not e['psd']:
             print('skip (incomplete):', e['name'], file=sys.stderr)

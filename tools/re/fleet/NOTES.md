@@ -1015,16 +1015,39 @@ sino.rs s8832_*: reads 4 + 8, writes 4, 8, 6. Not on hardware.
   settings block (0x20 at profile << 6), 7 / 8 key map (0x200), 9, 0xa / 0xb per-key RGB (0x180 at
   profile * 0x200), 0xa0 (0x400 at profile * 0x400: switch performance table), 0xa1 / 0xa3 / 0xa5 / 0xa7,
   0xd macros, 0xdd / 0xde, 0xee. SQLite tables (t_light_data, t_key_perf_data ...) name the fields.
-- Generator `fleet/gen_mg.py`: 22 effects (music and per-key left out). Lighting only. Not hardware-verified.
-- Key map (decompile redone 2026-12-15, "Redragon Driver.exe" of 811-OTIIM_MAGNETIC_K729RGB-M): FUN_0042bab0
-  sends 1, reads the map with 7 (10 x 0x38 = 0x200 from 0), patches each key, writes it with 9 at profile *
-  0x200 (10 reports, the last 8 bytes), then 2. 3 bytes a key (FUN_0042e290): type 1 `10 00 00`, 2 key `10
-  modbit usage` (a modifier alone `10 bit 00`; bits by FUN_0046bb00: e0 1 .. e7 0x80), 3 macro `70 n mode`, 5
-  mouse `20 bit 00` (UI 1 L, 2 M -> 4, 3 R -> 2, 7 fwd 0x10, 8 back 8, 4 `20 01 01`), wheel `21 00 01 / ff`,
-  6 consumer `30 lo hi`, 0xc `f0 lo hi`, 0xe..0x13 `90..95 id ..`. Not ported: the slot of each key is
-  `map[+0x9d4][item+0xc] -> +0x14`, filled outside the layout parser; the layouts' key_index / light_index are
-  parsed with _wtoi and the result dropped (0x432a3f, 0x432a85), and in K729RGB-M.xml / ET-7452-UK.xml they
-  repeat (Esc, PtSc, ScLk, Pause all 16), so they cannot stand in for it.
+- Generator `fleet/gen_mg.py`: 22 effects (music and per-key left out), 87 keys of layouts/K729RGB-M.xml. Not hardware-verified.
+- Keys and macros (decompile redone 2026-12-15, "Redragon Driver.exe" of 811-OTIIM_MAGNETIC_K729RGB-M),
+  written by kbd.rs `mg_packets`. Not hardware-verified.
+  - Layers: a key table is 0x200 (0x90 entries of 3 bytes), layer n at n << 9, read with 7 and
+    written with 9, ten reports of 0x38 and the last 8. The profile (0x9b8, cmd 4 answer, 0..3) has
+    its keys on layer profile * 4 (0x9b4, FUN_00435000); the Fn layers between are not ported.
+  - Entries (FUN_0042e290): 1 disabled `10 00 00`; 2 key `10 modbits usage`, a modifier alone `10
+    bit 00` (FUN_0046bb00: e0 1 .. e7 0x80); 3 macro `70 n v`; 5 mouse `20 bit 00` (UI 1 left 1, 2
+    middle 4, 3 right 2, 7 forward 0x10, 8 back 8; 4 `20 01 01`, 5 / 6 wheel `21 00 01 / ff`); 6
+    consumer `30 lo hi`; 0xc `f0 lo hi` (Fn: `f0 ff 01`, the layouts' 0x1ff); 0xe..0x13 `90..95`.
+  - Slots: the driver has no table of them. The layouts' key_index / light_index are parsed with
+    _wtoi and the result dropped (0x432a3f, 0x432a85), and they repeat (Esc, PtSc, ScLk, Pause all
+    16). FUN_0042a060 reads layer 0 and files each entry under the key it stands for (map +0x9d4:
+    `10 bit ..` the modifier, `10 .. u` usage u unless 0 / ff, `f0 ff n` n << 8 | 0xff); a key of
+    the layout (`code`) is then written at the slot filed under its code. kbd.rs `mg_slots` does the
+    same with the table it reads.
+  - Write (FUN_0042bab0): 1, the base is layer 0 as read when the profile is 0 and zeros otherwise,
+    every key of the profile encoded over it, ten 9s at layer << 9, 2.
+  - Per-key colours (FUN_0042d540): 0b at profile * 0x200, 3 bytes a slot, seven reports (the last
+    0x30). Not ported.
+  - Macros (FUN_0042c3f0), written with 0d inside 1 / 2: 32 offsets of 16 bits, then from 0x40
+    each macro's events `delay_lo delay_hi flags code`, delay at least 1. Key pressed `40|2 usage`,
+    released `2 usage` (usage by the VK table FUN_0046b3b0), modifier `40|1 bit` / `1 bit`, mouse
+    `c2 n` / `82 n`; the last event, a key's release, also gets 0x80. The recorder (FUN_0043aeb0)
+    puts the interval on the event before it, so the delay is the time after an event. Its mouse
+    codes are 1 left, 2 middle, 3 right, and 7 / 8 for a side button going down / up whichever
+    it is (FUN_00467a20 from the raw input flags), so the side buttons are not offered. The image
+    goes out 0x38 at a time and the rest (an empty write when nothing is left) at 0, 0x800, 0x1000
+    and 0x1800, one copy a profile. A key's `70 n v`: n the macro's place in the list, v the repeat
+    field (FUN_0043a9d0): 1..255 times (over 255 becomes 99), 0 "press cycle" (while held), ff
+    "switch cycle" (until pressed again).
+  - Photo: keybord_bg.png is the case alone, the driver draws the keys; gen_mg.py draws them on it
+    (rectangle + (70, 70)).
 
 ## Still unsupported (2026-11-06)
 - M601-3 / S101-3 (Config.exe + hid.exe + REDRAGON_MOUSE.sys, PixArt 093a:2530): a kernel filter driver
