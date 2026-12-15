@@ -2343,7 +2343,7 @@ impl State {
         let light = pr.cfg.light(kb, mode);
         let mut nl = light;
         let mut pal = pr.palettes.get(mode).copied().unwrap_or(kb.default_palette());
-        if l.hw == 0 {
+        if l.hw == kb.off_hw() {
             p.text(110, y0 + 10, &s.s("General", 88), &T_LLABEL);
         } else if Some(l.hw) == kb.custom_hw() {
             // one line ran into the brightness column on its right. Only the keyboards whose
@@ -3603,9 +3603,9 @@ fn media_label(s: &Strings, u: u16) -> String {
 
 /// Lighting mode name; the off and custom modes are translated.
 fn kled_name(s: &Strings, kb: &crate::kbd::Kbd, l: &crate::kbd::LedOpt) -> String {
-    if l.hw == 0 {
+    if l.hw == kb.off_hw() {
         s.s("KBD", 6)
-    } else if Some(l.hw) == kb.custom_hw() && (l.name.starts_with("Mode") || l.name == "Self-define") {
+    } else if Some(l.hw) == kb.custom_hw() && (l.name.starts_with("Mode") || l.name == "Self-define" || l.name == "Custom Light") {
         s.s("KBD", 7)
     } else {
         l.name.to_string()
