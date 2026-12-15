@@ -729,7 +729,14 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
 - Light struct per mode at +0x47c + 5 * mode (FUN_0041fcc0): [0] colour radio 1-7 (mode 8 custom:
   RGB nibbles), [1] direction 1/2, [2] speed 0-3, [3] brightness 0-3. Sent as `07 f7 MODE [0..4]`,
   [0] remapped in mode 0 (1->7, 3->4) and mode 4 (1->7 2->4 3->2 4->1 6->3 7->6). Mode = combo
-  index (dlg_main.xml cmb_led_mode data - 1). Colour order of the radios assumed = XY_PALETTE.
+  index (dlg_main.xml cmb_led_mode data - 1). Colour radio (checked 2026-12-15): FUN_0041fcc0
+  stores 1 + the place of the checked control in the vector at +0x52c (+0x53c in mode 3), which
+  FUN_0041d250 fills with ids 0x1003d..0x10043 (+0x53c: 0x10046..0x1004c; both calls pass 8 but
+  push 7 ids, the 8th read is the parent pointer, not found, skipped). The R.id table (names
+  0x707660 after `_name_start`, values 0x69b55c) gives bar_color1..7 / bar_color11..77, which
+  ledmode.xml paints red green blue yellow magenta cyan white = XY_PALETTE. bar_color0 (auto)
+  and the hidden black bar_color00 are not in the vectors. Direction: radio_direction_left
+  0x10039 = 1, right 0x1003a = 2 (`(place == 1) + 1`).
 - Media keys: the driver's funkey codes are consumer usages (config.xml 0c00xx); their slot value
   was not traced, so Dragonize does not offer them on these keyboards.
 - Macros (checked 2026-12-15, K513RGB.exe of 524-_K513-RGB): the only code sending `07 fa` (key
