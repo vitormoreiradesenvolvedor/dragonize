@@ -267,14 +267,21 @@ def entry(opt, keysec, photo, app, exe, build, params, family):
     g = next((l['hw'] for l in leds if l['n'] == int(opt.get('GaoshouIndex', '13'), 0) + 1), 21) if glen == 0x88 else 21
     # the custom mode's per-key colours (FUN_004110e0, defaults FUN_004429xx): GaoshouGroupNum groups
     # (5, at most 10), each lighting the keys of GaoshouKey<n> (VK codes, hex) in clrGaoshou (r,g,b)
-    gk, gc = [], 0xff0000
-    if exe.name.lower() == 'keyboarddrv.exe':
+    # OemDrv's 0x88 builds have it too: e4a9ef3d (K530RGB Pro) and 6993c8ef (K618-RGB) put the
+    # colours by RGBIndex, de31fe08 (K607P-KBS) and 1c1026da (K598P) in fixed planes 2, 1, 0
+    # (FUN_004110xx, byte 2 of the COLORREF first); all but 6993c8ef send it only in the custom mode
+    gk, gc, planes = [], 0xff0000, rgbi[:3]
+    oem = exe.name.lower() == 'oemdrv.exe' and glen == 0x88
+    if oem and build in ('de31fe08', '1c1026da'):
+        planes = [2, 1, 0]
+    if exe.name.lower() == 'keyboarddrv.exe' or oem:
         n = min(int(opt.get('GaoshouGroupNum', '5'), 0), 10)
         gk = [[u for u in (MODS.get(c) or VK.get(c) for c in nums(opt.get(f'GaoshouKey{i}'), 16)) if u] for i in range(1, n + 1)]
         rgb = nums(opt.get('clrGaoshou'), 10)
         if len(rgb) == 3:
             gc = rgb[0] << 16 | rgb[1] << 8 | rgb[2]
-    return dict(gaoshou=0 if g == 21 else g, gaoshou_keys=gk, gaoshou_colour=gc if gk else 0, name=title, psd=psd if len(psd) == 6 else None, family=family, build=build, vid=vid, pid=pid, glen=glen, pro=addr['ProAddr'],
+    return dict(gaoshou=0 if g == 21 else g, gaoshou_keys=gk, gaoshou_colour=gc if gk else 0,
+                gaoshou_planes=planes if gk else [0, 1, 2], gaoshou_custom_only=oem and build != '6993c8ef', name=title, psd=psd if len(psd) == 6 else None, family=family, build=build, vid=vid, pid=pid, glen=glen, pro=addr['ProAddr'],
                 key=addr['KeyAddr'], rgb=addr.get('RgbTabAddr', 0xb8), rgb_read=rgb_read,
                 mbuf=int(opt.get('MacroBufferNum', '32'), 0) if glen == 0x88 else 0, mbuf_left=build in LEFT_MODS,
                 led_off=int(opt.get('LedModeSelectOffset', '4'), 0), keys=keys, leds=leds, light=light,

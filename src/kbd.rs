@@ -182,6 +182,12 @@ pub struct Kbd {
     /// Empty: the keyboard has no such matrix this app writes.
     pub gaoshou_keys: &'static [&'static [u8]],
     pub gaoshou_colour: u32,
+    /// the plane of each group the red, green and blue go to: RGBIndex in KeyboardDrv and the
+    /// OemDrv builds e4a9ef3d / 6993c8ef, fixed 2, 1, 0 in the OemDrv builds de31fe08 / 1c1026da
+    pub gaoshou_planes: [u8; 3],
+    /// the matrix goes out only while the custom mode is on (OemDrv e4a9ef3d, de31fe08,
+    /// 1c1026da: `flags & 0xc` and the mode at GaoshouIndex); KeyboardDrv sends it on every Apply
+    pub gaoshou_custom_only: bool,
     /// password the keyboard answers to 05 81 (Cfg.ini PSD)
     pub psd: [u8; 6],
     pub keys: &'static [Key],
@@ -2027,7 +2033,7 @@ pub fn kd_default_colours(kb: &Kbd) -> Vec<u32> {
 }
 
 /// The LED matrix FUN_004110e0 sends (SetLedMatrix): for each Gaoshou group three planes of 0x7e
-/// bytes, the colours' components in RGBIndex order, at (rgbi[k] + 3 * group) * 0x7e + the key's
+/// bytes, the colours' components at (gaoshou_planes[k] + 3 * group) * 0x7e + the key's
 /// matrix index; 0x800 bytes, written as the halves `06 09 bc` and `06 09 c0`. A key whose
 /// colour the window does not hold is black, as in a group of the driver's that lists no key.
 pub fn kd_led_matrix(kb: &Kbd, c: &KbConfig) -> Vec<u8> {
@@ -2038,7 +2044,7 @@ pub fn kd_led_matrix(kb: &Kbd, c: &KbConfig) -> Vec<u8> {
             let v = c.colours.get(g * MATRIX + m).copied().filter(|&v| v != u32::MAX).unwrap_or(0);
             if m < 0x7e {
                 for (j, x) in [(v >> 16) as u8, (v >> 8) as u8, v as u8].into_iter().enumerate() {
-                    b[(kb.rgbi[j] as usize % 3 + 3 * g) * 0x7e + m] = x;
+                    b[(kb.gaoshou_planes[j] as usize % 3 + 3 * g) * 0x7e + m] = x;
                 }
             }
         }
@@ -2332,7 +2338,8 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
         }
         return Ok(());
     }
-    if !kb.gaoshou_keys.is_empty() && new.colours != current.colours {
+    let custom = new.p(kb.led_off as usize) != 0;
+    if !kb.gaoshou_keys.is_empty() && new.colours != current.colours && (custom || !kb.gaoshou_custom_only) {
         // ApplySetting sends the LED matrix first
         let b = kd_led_matrix(kb, new);
         write(d, 0x09, 0xbc, 0x40, &b[..0x400])?;
@@ -2346,7 +2353,6 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
         let m: Vec<u8> = matrix.iter().flat_map(|c| c.to_le_bytes()).collect();
         write(d, 0x04, kb.key, 0x40, &m)?;
     }
-    let custom = new.p(kb.led_off as usize) != 0;
     if !custom {
         write(d, 0x08, kb.rgb, 0x40, &rgb_table(kb, palettes))?;
     }
@@ -3517,7 +3523,7 @@ mod tests {
             LedOpt { hw: 2, name: "b", speed: true, light: true, color: true, random: true, rgb: false },
         ];
         let kb = Kbd { glen: 0x88, pro: 0xb6, key: 0xd4, rgb: 0xb8, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
-            light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [2, 1, 0], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0 };
+            light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [2, 1, 0], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
         let t = rgb_table(&kb, &[DEFAULT_PALETTE; 2]);
         assert_eq!(t.len(), 63);
         assert!(t[..21].iter().all(|&b| b == 0));
@@ -3540,7 +3546,7 @@ mod tests {
         ];
         static KEYS: [Key; 2] = [Key { x: 0, y: 0, w: 1, h: 1, matrix: 4, default: 4 }, Key { x: 0, y: 0, w: 1, h: 1, matrix: 5, default: 5 }];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &KEYS, leds: &LEDS,
-            light: &[0, 1, 2, 3], speed: &[0, 1, 2, 3], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: true, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0 };
+            light: &[0, 1, 2, 3], speed: &[0, 1, 2, 3], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: true, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
         let mut c = KbConfig::blank(&kb);
         assert_eq!(c.mode(&kb), 0);
         c.set_light(&kb, 0, Light { color: COLORS as u8, speed: 2, bright: 3 });
@@ -3564,7 +3570,7 @@ mod tests {
             LedOpt { hw: 5, name: "Breathing", speed: true, light: true, color: true, random: false, rgb: false },
         ];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
-            light: &[0, 1, 2, 3], speed: &[0, 1, 2, 3], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: true, via: None, hs: None, jl: None, du: false, st: true, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0 };
+            light: &[0, 1, 2, 3], speed: &[0, 1, 2, 3], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: true, via: None, hs: None, jl: None, du: false, st: true, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
         let mut c = KbConfig::blank(&kb);
         // FUN_00420520: mode 0 sends colour radio 1 as 7; mode 4 sends 3 as 2
         c.set_light(&kb, 0, Light { color: 0, speed: 3, bright: 2 });
@@ -3579,7 +3585,7 @@ mod tests {
     fn via_keycodes_and_colour() {
         let kb = Kbd { glen: 8 + 0x16 + 2, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &[], leds: &[],
             light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [0, 1, 2], random: 15, photo_w: 0, photo_h: 0, byk: false, xy: false,
-            via: Some(Via { cols: 16, ch: 3, bright: 1, effect: 2, speed: 3, color: 4 }), hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0 };
+            via: Some(Via { cols: 16, ch: 3, bright: 1, effect: 2, speed: 3, color: 4 }), hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
         // QMK: LCTL(KC_C) = 0x0106, RSFT(KC_A) = 0x1204, KC_MUTE = 0xa8, KC_NO = 0
         assert_eq!(kb.code(&KFunc::Key { usage: 6, mods: 1 }), 0x0106);
         assert_eq!(kb.code(&KFunc::Key { usage: 4, mods: 0x20 }), 0x1204);
@@ -3606,7 +3612,7 @@ mod tests {
         let kb = Kbd { glen: 8 + 0x16 + 2 * LEDS.len() as u16, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6],
             keys: &NOKEYS, leds: &LEDS, light: &[0, 1, 2, 3, 4, 5], speed: &[5, 4, 3, 2, 1, 0], rgbi: [0, 1, 2],
             random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }),
-            jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0 };
+            jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
         // what the keyboard answers: mode 1, brightness 5, speed 3 (raw), which is the K552's
         let mut c = KbConfig::new(vec![0; kb.glen as usize], vec![u32::MAX; MATRIX]);
         let find = |t: &[u8], v: u8| t.iter().position(|&x| x == v).unwrap_or(0) as u8;
@@ -3630,7 +3636,7 @@ mod tests {
         static KEYS: [Key; 1] = [Key { x: 0, y: 0, w: 1, h: 1, matrix: 8, default: 0x290202 }];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &KEYS, leds: &LEDS,
             light: &[0, 1, 2, 3, 4, 5], speed: &[5, 4, 3, 2, 1, 0], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0,
-            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0 };
+            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
         // entries: Esc, LShift, middle button, Play/Pause (K580's default table bytes)
         for (f, c) in [(KFunc::Key { usage: 0x29, mods: 0 }, 0x290202u32), (KFunc::Key { usage: 0xe1, mods: 0 }, 0x020102),
             (KFunc::Mouse(2), 0x040101), (KFunc::Media(0xcd), 0x00cd03)] {
@@ -3679,7 +3685,7 @@ mod tests {
         ];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
             light: &[0, 1, 2, 3, 4, 5], speed: &[5, 4, 3, 2, 1, 0], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0,
-            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0 };
+            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
         // what hs_read builds: the mode's RGB at general[1..4], "colourful" at general[4]
         let read = |rgb: u32, colourful: u8| {
             let mut c = KbConfig::new(vec![0; kb.glen as usize], vec![u32::MAX; MATRIX]);
@@ -3738,7 +3744,7 @@ mod tests {
         static KEYS: [Key; 1] = [Key { x: 0, y: 0, w: 1, h: 1, matrix: 18, default: 0x140202 }];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &KEYS, leds: &LEDS,
             light: &[0, 1, 2, 3, 4, 5], speed: &[5, 4, 3, 2, 1, 0], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0,
-            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0 };
+            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
         assert_eq!((kb.custom_hw(), hs_slot(18), hs_colour(8)), (Some(20), Some(8), 43));
         let current = KbConfig::new(vec![0; kb.glen as usize], vec![0x140202; MATRIX]);
         let mut want = KbConfig::blank(&kb);
@@ -3767,7 +3773,7 @@ mod tests {
         ];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
             light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0,
-            byk: false, xy: false, via: None, hs: None, jl: Some(&["7153USHEXYXCPARGB"]), du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0 };
+            byk: false, xy: false, via: None, hs: None, jl: Some(&["7153USHEXYXCPARGB"]), du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
         assert!(kb.write_only());
         let mut c = KbConfig::blank(&kb);
         // the driver's default: Wave, brightness 3, speed 3 (sent 2, 2), red
@@ -3783,7 +3789,7 @@ mod tests {
     #[test]
     fn byk_codes_match_the_driver_encoder() {
         let kb = Kbd { glen: 0, pro: 0, key: 0, rgb: 0, led_off: 0, psd: [0; 6], keys: &[], leds: &[], light: &[], speed: &[],
-            rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: true, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0 };
+            rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: true, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
         // FUN_00402b30: mouse 0x11 -> f010, 0x14 -> f410; media 0x21 -> 0x83010001; Fn
         assert_eq!(kb.code(&KFunc::Mouse(0)), 0xf010);
         assert_eq!(kb.code(&KFunc::Mouse(3)), 0xf410);
@@ -3802,7 +3808,7 @@ mod tests {
             LedOpt { hw: 21, name: "custom", speed: false, light: false, color: false, random: false, rgb: false },
         ];
         let kb = Kbd { glen: 0x88, pro: 0xb6, key: 0xd4, rgb: 0xb8, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
-            light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0 };
+            light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
         let current = KbConfig::new((0..0x88).map(|i| i as u8).collect(), vec![7; MATRIX]);
         let mut want = KbConfig::blank(&kb);
         want.matrix[3] = 0x1d010000;
@@ -4032,12 +4038,28 @@ mod tests {
         c.colours[2 * MATRIX + q.matrix as usize] = 0x123456;
         let b = kd_led_matrix(kb, &c);
         assert_eq!(b.len(), 0x800);
-        let at = |k: usize, g: usize| b[(kb.rgbi[k] as usize + 3 * g) * 0x7e + q.matrix as usize];
+        let at = |k: usize, g: usize| b[(kb.gaoshou_planes[k] as usize + 3 * g) * 0x7e + q.matrix as usize];
         assert_eq!((at(0, 2), at(1, 2), at(2, 2)), (0x12, 0x34, 0x56));
         let (r, g, bl) = ((kb.gaoshou_colour >> 16) as u8, (kb.gaoshou_colour >> 8) as u8, kb.gaoshou_colour as u8);
         assert_eq!((at(0, 1), at(1, 1), at(2, 1)), (r, g, bl));
         assert_eq!((at(0, 0), at(1, 0), at(2, 0)), (0, 0, 0));
         assert!(b[15 * 0x7e..].iter().all(|&x| x == 0));
+    }
+
+    /// OemDrv de31fe08 (K607P-KBS) puts the COLORREF's byte 2 in a group's first plane and sends
+    /// the matrix only in the custom mode; 6993c8ef (K618-RGB) follows RGBIndex every Apply.
+    #[test]
+    fn oem_led_matrix_planes_follow_each_build() {
+        let find = |k: &str| crate::models::MODELS.iter().find(|m| m.key == k).unwrap().kb.unwrap();
+        let (k607, k618) = (find("k607p-kbs"), find("k618-rgb"));
+        assert_eq!((k607.gaoshou_planes, k607.gaoshou_custom_only), ([2, 1, 0], true));
+        assert_eq!((k618.gaoshou_planes, k618.gaoshou_custom_only), ([0, 1, 2], false));
+        let key = k607.keys[0].matrix as usize;
+        let mut c = KbConfig::new(vec![0; k607.glen as usize], vec![0; MATRIX]);
+        c.colours = vec![u32::MAX; 5 * MATRIX];
+        c.colours[key] = 0x112233;
+        let b = kd_led_matrix(k607, &c);
+        assert_eq!((b[key], b[0x7e + key], b[0xfc + key]), (0x33, 0x22, 0x11));
     }
 
     /// KeyboardDrv sets the general block's [o] for the LedOpt at Cfg GaoshouIndex: the

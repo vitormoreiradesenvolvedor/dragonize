@@ -586,6 +586,12 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   [o+2] = nCurGameGroup (from Cfg DefGameGpIndex, 0 everywhere; at most 9) + StartGp
   (GetPrivateProfileIntW default 0x20, no package sets it). FUN_00410f70 also writes 0xff at
   block bytes 0x14 and 0x15 (kept as read by the app).
+  OemDrv's 0x88 builds carry the same matrix (same Cfg keys and defaults, GaoshouGroupNum 5,
+  StartGp 0x20, GaoshouIndex 13): e4a9ef3d (K530RGB Pro) and 6993c8ef (K618-RGB) place the
+  components by RGBIndex, de31fe08 (K607P-KBS, decompiled FUN_004110xx) and 1c1026da (K598P, not
+  registered: no PSD) put COLORREF byte 2 / 1 / 0 in planes 0 / 1 / 2. All but 6993c8ef send it
+  only when `flags & 0xc` and the current LedOpt is GaoshouIndex (Kbd.gaoshou_planes,
+  gaoshou_custom_only). The 0xfe OemDrv class (CDev916KB) does not use it.
 - Mode names: Text/en/text.xml tc_led_mode<n> (KeyboardDrv) or tc_kb_led<n> (OemDrv), n = LedOpt number.
   21 builds have no Text/ (names drawn in skins): name voted from the hardware code, which maps to the
   same name in 78 of 79 named builds (hw 0 OFF, 1 Fixed on, 2 Respire, ... 21 Self-define).
@@ -593,7 +599,7 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   red), Lighting tab (modes, 7-colour palette per mode + colourful, brightness, speed), Info. Profile in
   models/<key>/Keyboard.ini (blocks + palettes). Apply merges only the edited fields into what the
   keyboard holds, writes matrix / colour table / general block, reads back and compares. Not written:
-  per-key LED matrix (09). Unverified on hardware.
+  per-key LED matrix (09) until 2026-12-15 (see Gaoshou above). Unverified on hardware.
 - Macros (2026-12-12, K652RGB-PRO KeyboardDrv build, kbd.rs `kd_record`, `kd_macros`): Apply
   (FUN_0040d3b0) -> FillMatrix (FUN_0040ce80) walks the keys in layout order; each macro a key
   plays gets the next buffer id from 1 (FUN_00442620, up to Cfg [OPT] MacroBufferNum: 32 when
