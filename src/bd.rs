@@ -227,16 +227,20 @@ pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> s
     let new = &number_macros(new)?;
     if let Some((_, image)) = new.blocks.first().filter(|b| !current.blocks.contains(b)) {
         let pid = std::fs::read_to_string(d.found.usb.join("idProduct")).ok().and_then(|s| u16::from_str_radix(s.trim(), 16).ok());
-        if pid != Some(model.pid) {
-            return Err(std::io::Error::other("macros are written over the cable only; plug the mouse in"));
-        }
+        let dongle = pid != Some(model.pid);
+        // DriverComm's m_delay_time / m_delay_time2: the wait around each answer and between
+        // the image's reports, on the cable and on the dongle
+        let ms = std::time::Duration::from_millis(if dongle { 50 } else { 30 });
         std::thread::sleep(std::time::Duration::from_millis(200));
-        for (wait, p) in macro_packets(image) {
+        if dongle {
+            start_fast(d, image.len() as u16)?;
+        }
+        for (wait, p) in macro_packets(image, dongle) {
             if wait {
-                exchange(d, &p)?;
+                ask(d, &p, ms)?;
             } else {
                 d.set_feature(&p, LEN)?;
-                std::thread::sleep(std::time::Duration::from_millis(30));
+                std::thread::sleep(ms);
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -326,11 +330,11 @@ pub fn macro_image(macros: &[Vec<[u8; 4]>]) -> Vec<u8> {
     v
 }
 
-/// The `65 3a` report: TAG, DEV (0, the cable), CMD, TAG again (or the driver's other byte),
-/// then LEN and the data.
-fn fast(tag: u8, cmd: u8, tag2: u8, data: &[u8]) -> [u8; LEN] {
+/// The `65 3a` report: TAG, DEV (m_dev_cmd: 0 the cable, 1 the dongle), CMD, TAG again (or the
+/// driver's other byte), then LEN and the data.
+fn fast(tag: u8, dev: u8, cmd: u8, tag2: u8, data: &[u8]) -> [u8; LEN] {
     let mut p = [0u8; LEN];
-    p[..9].copy_from_slice(&[ID, 0, 0x65, 0x3a, tag, 0, cmd, tag2, data.len() as u8]);
+    p[..9].copy_from_slice(&[ID, 0, 0x65, 0x3a, tag, dev, cmd, tag2, data.len() as u8]);
     p[9..9 + data.len()].copy_from_slice(data);
     p[1] = p[2..].iter().fold(0u8, |s, &b| s.wrapping_add(b));
     p
@@ -340,20 +344,80 @@ fn sum(block: &[u8]) -> [u8; 2] {
     (block.iter().map(|&b| b as u32).sum::<u32>() as u16).to_le_bytes()
 }
 
-/// The reports that write `image` over the cable (SetMacroConfigData, then SetMouseMacroData's
-/// loop), each with whether the driver waits for its answer: 25 bytes a report, a sum of every
-/// 40 reports' 1000 bytes, the sum of the rest, then the end.
-pub fn macro_packets(image: &[u8]) -> Vec<(bool, [u8; LEN])> {
-    let len = image.len() as u16;
-    let mut out = vec![
-        (true, fast(1, 0x57, 1, &[0x57, 3, len as u8, (len >> 8) as u8, 0, 0])),
-        (true, fast(3, 0x55, 3, &[0x55, 0, 0, 0, 0, 0, 0x10, 0, 0])),
-    ];
+/// `57 03 LEN(LE16)`: the image's size, which the cable is told in SetMacroConfigData and the
+/// dongle in Start24GRFFastData.
+fn size_report(dev: u8, len: u16) -> [u8; LEN] {
+    fast(1, dev, 0x57, 1, &[0x57, 3, len as u8, (len >> 8) as u8, 0, 0])
+}
+
+/// Start24GRFFastData's two reports: `44` (TAG 0), then the image's size.
+pub fn fast_start(len: u16) -> [[u8; LEN]; 2] {
+    [fast(0, 1, 0x44, 0, &[0x44, 0, 0, 0, 0, 0, 0, 0, 0]), size_report(1, len)]
+}
+
+/// DriverComm::Start24GRFFastData (0x452210), which puts the dongle in its fast mode before a
+/// macro image: 50 ms, `44` unanswered, 50 ms, the size (sent again 100 ms later when the write
+/// fails, three times in all), then thirty reads of the report 50 ms apart, 50 ms, and thirty
+/// more. The reads only feed the driver's log.
+fn start_fast(d: &Device, len: u16) -> std::io::Result<()> {
+    let ms = std::time::Duration::from_millis(50);
+    let [hello, size] = fast_start(len);
+    std::thread::sleep(ms);
+    d.set_feature(&hello, LEN)?;
+    std::thread::sleep(ms);
+    let mut sent = d.set_feature(&size, LEN);
+    for _ in 0..2 {
+        if sent.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        sent = d.set_feature(&size, LEN);
+    }
+    sent?;
+    for round in 0..2 {
+        if round == 1 {
+            std::thread::sleep(ms);
+        }
+        for _ in 0..30 {
+            let _ = d.get_feature(ID, LEN);
+            std::thread::sleep(ms);
+        }
+    }
+    Ok(())
+}
+
+/// DriverComm::SendFeatureReport (0x453710) waiting for the answer: the report once, then up to
+/// five reads, each between two waits, until one repeats its TAG with status 0. The driver goes
+/// on whatever the answer, and so does this.
+fn ask(d: &Device, p: &[u8; LEN], ms: std::time::Duration) -> std::io::Result<()> {
+    d.set_feature(p, LEN)?;
+    for _ in 0..5 {
+        std::thread::sleep(ms);
+        let r = d.get_feature(ID, LEN)?;
+        if r.len() > 4 && r[2] == 0 && r[4] == p[4] {
+            break;
+        }
+        std::thread::sleep(ms);
+    }
+    Ok(())
+}
+
+/// The reports that write `image` (SetMacroConfigData, then SetMouseMacroData's loop), each with
+/// whether the driver waits for its answer: 25 bytes a report, a sum of every 40 reports' 1000
+/// bytes, the sum of the rest, then the end. On the dongle the size went in Start24GRFFastData,
+/// and SetMacroConfigData opens with `52 02` (TAG 2) instead.
+pub fn macro_packets(image: &[u8], dongle: bool) -> Vec<(bool, [u8; LEN])> {
+    let dev = dongle as u8;
+    let open = match dongle {
+        true => fast(2, 1, 0x52, 2, &[0x52, 0]),
+        false => size_report(0, image.len() as u16),
+    };
+    let mut out = vec![(true, open), (true, fast(3, dev, 0x55, 3, &[0x55, 0, 0, 0, 0, 0, 0x10, 0, 0]))];
     let mut block: Vec<u8> = Vec::new();
     for (i, c) in image.chunks(25).enumerate() {
         let mut data = [0u8; 25];
         data[..c.len()].copy_from_slice(c);
-        let mut p = fast(0, 0x50, 4, &data);
+        let mut p = fast(0, dev, 0x50, 4, &data);
         p[8] = c.len() as u8;
         p[1] = p[2..].iter().fold(0u8, |s, &b| s.wrapping_add(b));
         out.push((false, p));
@@ -361,13 +425,13 @@ pub fn macro_packets(image: &[u8]) -> Vec<(bool, [u8; LEN])> {
         if block.len() == 1000 {
             let t = 0x50u8.wrapping_add(i as u8);
             let s = sum(&block);
-            out.push((true, fast(t, 0x51, t, &[0x51, s[0], s[1]])));
+            out.push((true, fast(t, dev, 0x51, t, &[0x51, s[0], s[1]])));
             block.clear();
         }
     }
     let s = sum(&block);
-    out.push((true, fast(0x60, 0x51, 0x60, &[0x51, s[0], s[1]])));
-    out.push((true, fast(0x70, 0x5e, 0x70, &[0x5e])));
+    out.push((true, fast(0x60, dev, 0x51, 0x60, &[0x51, s[0], s[1]])));
+    out.push((true, fast(0x70, dev, 0x5e, 0x70, &[0x5e])));
     out
 }
 
@@ -519,7 +583,7 @@ mod tests {
         assert_eq!(&img[15..19], &ev[0]);
         // a 1200-byte image: 48 reports, the sum of the first 40 after the 40th
         let big: Vec<u8> = (0..1200u32).map(|i| (i * 7) as u8).collect();
-        let ps = macro_packets(&big);
+        let ps = macro_packets(&big, false);
         assert_eq!(ps.len(), 2 + 48 + 1 + 2);
         assert_eq!(&ps[0].1[..13], &[3, ps[0].1[1], 0x65, 0x3a, 1, 0, 0x57, 1, 6, 0x57, 3, 0xb0, 4]);
         assert_eq!(&ps[1].1[..16], &[3, ps[1].1[1], 0x65, 0x3a, 3, 0, 0x55, 3, 9, 0x55, 0, 0, 0, 0, 0, 0x10]);
@@ -533,6 +597,16 @@ mod tests {
         assert_eq!(&ps[52].1[..10], &[3, ps[52].1[1], 0x65, 0x3a, 0x70, 0, 0x5e, 0x70, 1, 0x5e]);
         for (_, p) in &ps {
             assert_eq!(p[1], p[2..].iter().fold(0u8, |s, &b| s.wrapping_add(b)));
+        }
+        // the dongle (m_dev_cmd 1): Start24GRFFastData's 44 and size, then 52 02 for the size
+        let [hello, size] = fast_start(1200);
+        assert_eq!(&hello[..18], &[3, hello[1], 0x65, 0x3a, 0, 1, 0x44, 0, 9, 0x44, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(&size[..13], &[3, size[1], 0x65, 0x3a, 1, 1, 0x57, 1, 6, 0x57, 3, 0xb0, 4]);
+        let pd = macro_packets(&big, true);
+        assert_eq!(pd.len(), ps.len());
+        assert_eq!(&pd[0].1[..11], &[3, pd[0].1[1], 0x65, 0x3a, 2, 1, 0x52, 2, 2, 0x52, 0]);
+        for ((w, a), (v, b)) in pd.iter().zip(&ps).skip(1) {
+            assert_eq!((w, a[5], &a[2..5], &a[6..]), (v, 1, &b[2..5], &b[6..]));
         }
     }
 
