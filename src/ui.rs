@@ -2543,7 +2543,28 @@ impl State {
                 y += 18;
             }
         }
-        if l.color {
+        if let Some(row) = kb.xy_row(mode) {
+            // the driver's row of colour buttons; the colour is the button's place in it
+            p.text(110, y0 + 8, &s.s("General", 23), &T_LLABEL);
+            for (j, &c) in row.iter().enumerate() {
+                let r = Rect::new(110 + 26 * j as i32, y0 + 30, 24, 24);
+                if c == crate::kbd::XY_COLOURFUL {
+                    for (k, c) in [0xff0000, 0xffa000, 0xfff000, 0x00e000, 0x0080ff, 0x8000ff].iter().enumerate() {
+                        p.fill(Rect::new(r.x + 4 * k as i32, r.y, 4, r.h), rgb(*c));
+                    }
+                } else {
+                    p.tint("swatch_mask", r.x, r.y, rgb(c));
+                }
+                if nl.color as usize == j {
+                    let c = if c == crate::kbd::XY_COLOURFUL { 0 } else { c };
+                    let luma = ((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255);
+                    p.tint("check_mask", r.x + 4, r.y + 4, if luma > 1500 { rgb(0x000000) } else { WHITE });
+                }
+                if self.pressed(0, r) {
+                    nl.color = j as u8;
+                }
+            }
+        } else if l.color {
             p.text(110, y0 + 8, &s.s("General", 23), &T_LLABEL);
             let n = if l.random { COLORS + 1 } else { COLORS };
             for j in 0..n {

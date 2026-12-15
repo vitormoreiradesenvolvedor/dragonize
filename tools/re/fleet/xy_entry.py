@@ -39,6 +39,11 @@ def entries(path=None):
         return json.load(open(out))
 
 
+def xy_light(g):
+    rows = ', '.join('[' + ', '.join(f'{c:#08x}' for c in r) + ']' for r in g['xy_rows'])
+    return f'Some(XyLight {{ rows: [{rows}], leds: &[{", ".join(map(str, g["xy_leds"]))}], plain: {str(g["xy_plain"]).lower()} }})'
+
+
 def rust(key, name, num, g, photo_out):
     im = Image.open(g['photo']).convert('RGB')
     s = min(1.0, WIDTH / im.width)
@@ -61,6 +66,8 @@ def rust(key, name, num, g, photo_out):
     kbd = (f'static KB{num}: Kbd = Kbd {{ glen: {g["glen"]:#x}, pro: {g["pro"]:#x}, key: {g["key"]:#x}, '
            f'rgb: {g["rgb"]:#x}, led_off: {g["led_off"]}, byk: false, xy: true, via: None, hs: None, '
            f'jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, '
+           f'gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], '
+           f'gaoshou_custom_only: false, paint_groups: 0, xy_light: {xy_light(g)}, '
            f'psd: [{", ".join(f"{b:#04x}" for b in g["psd"])}], '
            f'light: &{g["light"]}, speed: &{g["speed"]}, rgbi: {g["rgbi"]}, random: {g["random"]}, '
            f'photo_w: {w}, photo_h: {h},\n'

@@ -667,10 +667,26 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
     Function lists (type, value) per menu item: XYUI.dll KeyFuncControl::InitItemInfo.
   * Integrated (kbd.rs `xy_packets`, gen_xyui.py): matrix indexed by HID usage, value = usage,
     1 = disabled, e8-f9 = consumer functions (XY_MEDIA); speed/brightness hw = level index (0-based
-    on the wire). Colour index assumed = order of the colour buttons (red green blue yellow magenta
-    cyan white, 7 colourful): unverified. Mode 4 sends the RGB only when its attribute has 0x10/0x80
-    (KUMARA ELITE's mode 4 is "Neon stream", attr 3: its build not decompiled). Combo byte (attr
-    0x100) sent 0, direction 0. 2.4G ids not registered (wired pid only).
+    on the wire). Combo byte (attr 0x100) sent 0, direction 0. 2.4G ids not registered (wired pid
+    only).
+  * Light page (2026-12-15, S155 build FUN_0041d920, all 33 keyboard builds checked; kbd.rs
+    `XyLight`, gen_xyui.py ROWS). Attribute bits: 1 brightness slider, 2 speed slider, 4 / 8 a pair
+    of direction radios each (direction 1 / else, 2 / else), 0x10 the RGB sliders (color_value),
+    0x20 one colour button + colourful box, 0x40 / 0x80 / 0x1000 a row of 8 CColorButton controls
+    (ids 0x54.., 0x5d.., 0x66..; the dispatch at 0x424bd0 tests `lea eax,[edx-FIRST]; cmp eax,7`),
+    0x100 the combo. A row click (FUN_0041efa0 / f110 / f280) stores colorindex = id - FIRST and
+    nothing else. Rows (made at 0x429d00..): colourful image, R G B Y M C W / black, R G B Y M C W /
+    colourful, R G B Y M C W. Others: K526-WL's second row and K517-RGB's third swap Y and M;
+    K521-RGB / S107-2 (ffc95f89): btn_colorful, 1, 2, B Y M C W / R Y B C G M W R / colourful, Y B
+    C G M W R. Builds without the 0x66 dispatch have no third row and no 0x1000 branch. The
+    K521-PRO / K527-PRO / K525RGB-MAX family (FUN_0041ff00, FUN_0040f4f0): rows at 0x59 (R G B Y M
+    C W colourful) and 0x62 (btn_colorful1..8), no `07 f7 00` before mode 8 and mode 9's speed sent
+    - 1 like the others. New record (FUN_0041d6f0): direction 0, colourful 1, colorindex 0,
+    color_value 0xff (red), brightness / speed the layout defaults. FUN_0040ecc0 puts color_value in
+    [4] [5] [7] for every mode 4, whatever its attribute. The S156-PRO, S174WBB-WL, K528WCO-WL and
+    S101M-KS -DE installers are Inno 6.4.3 (innoextract reads to 6.4.0): their one LZMA1 chunk
+    after `zlb\x1a` decompresses as it is, DeviceDriver.exe first. K525-RGB (1a2c:474d): no package
+    left to read, sent as before (buttons in XY_PALETTE order, colourful 7).
   * Macros (2026-12-12, kbd.rs `xy_macro_block`, `xy_macros`): FUN_0040dfb0 (Apply) reads the
     slots (`07 fb 01`, 4 x GET feature 7, bytes 1..7 of each = 28 bytes; [1..=12] the key in each
     of the 12 macro slots), empties every slot in use, then gives each key bound to a macro
