@@ -268,10 +268,10 @@ fn main() {
         .arg(clap::Arg::new("kbd-dump").long("kbd-dump").action(clap::ArgAction::SetTrue).help("Print the blocks a CDevG5KB keyboard answers with on the cable, with the lighting decoded"))
         .arg(clap::Arg::new("kbd-undo").long("kbd-undo").action(clap::ArgAction::SetTrue).help("Put back the block --kbd-light last replaced, byte for byte, including the parts that are not decoded"))
         .arg(clap::Arg::new("kbd-light").long("kbd-light").value_name("MODE[,BRIGHTNESS[,SPEED[,COLOUR]]]").help("Set the lighting of a CDevG5KB keyboard: the mode, and that mode's own brightness, speed and colour (--kbd-dump lists them)"))
-        .arg(clap::Arg::new("screen-image").long("screen-image").value_name("FILE").help("M998-ULT: write an image or GIF (up to 150 frames, 240 x 135) as the screen's animation and exit"))
-        .arg(clap::Arg::new("screen-delay").long("screen-delay").value_name("1-255").value_parser(clap::value_parser!(u8).range(1..)).help("With --screen-image: the delay between frames, as the driver's \"All Frames Delay\" (default 100)"))
+        .arg(clap::Arg::new("screen-image").long("screen-image").value_name("FILE").help("M998-ULT or a keyboard with a screen (K720/K725/K746/K761/K762/K768-PRO, K759): write an image or GIF as the screen's animation and exit"))
+        .arg(clap::Arg::new("screen-delay").long("screen-delay").value_name("N").value_parser(clap::value_parser!(u16).range(1..)).help("With --screen-image: the delay between frames, the M998-ULT's \"All Frames Delay\" (1-255) or a keyboard's playback interval in ms (default 100 for both)"))
         .arg(clap::Arg::new("screen-mode").long("screen-mode").value_name("animation|system").value_parser(["animation", "system"]).help("M998-ULT: show the animation or the system information on the screen and exit"))
-        .arg(clap::Arg::new("screen-clock").long("screen-clock").action(clap::ArgAction::SetTrue).help("M998-ULT: set the screen's clock to this computer's time and exit"))
+        .arg(clap::Arg::new("screen-clock").long("screen-clock").action(clap::ArgAction::SetTrue).help("M998-ULT or a keyboard with a screen: set the screen's clock (and a keyboard's volume) to this computer's and exit"))
         .arg(clap::Arg::new("watch-devices").long("watch-devices").action(clap::ArgAction::SetTrue).help("Print what the window would do each time a device is plugged or unplugged, and exit on Ctrl-C"))
         .arg(clap::Arg::new("report").long("report").action(clap::ArgAction::SetTrue).help("Everything a device report needs, in one output: the machine, every supported device, its blocks with what is decoded of them, and each block read twice"))
         .arg(clap::Arg::new("diagnose").long("diagnose").action(clap::ArgAction::SetTrue).help("Report why the mouse can or cannot be used on this machine"))
@@ -504,8 +504,32 @@ fn main() {
     let mode = args.get_one::<String>("screen-mode");
     if image.is_some() || mode.is_some() || args.get_flag("screen-clock") {
         let run = || -> Result<(), String> {
+            let d = open_kind(|f| tft::find(f).is_some() || f.g5().is_some()).map_err(|e| e.to_string())?;
+            if let Some(id) = d.found.g5().filter(|_| tft::find(&d.found).is_none()) {
+                if mode.is_some() {
+                    return Err("--screen-mode is the M998-ULT's; a keyboard's screen is switched from the keyboard".into());
+                }
+                let (w, h, max) = tft::g5_screen_at(&d).ok_or_else(|| format!("{} has no screen", d.found.model.name))?;
+                if args.get_flag("screen-clock") {
+                    tft::g5_clock(&d, id).map_err(|e| e.to_string())?;
+                }
+                if let Some(p) = image {
+                    let frames = tft::g5_load(std::path::Path::new(p), w, h)?;
+                    if frames.len() > max {
+                        eprintln!("{} frames, the first {max} are written", frames.len());
+                    }
+                    let delay = args.get_one::<u16>("screen-delay").copied().unwrap_or(tft::G5_DELAY);
+                    tft::g5_animation(&d, id, &frames, max, delay, |n, all| if n % 50 == 0 || n == all { eprint!("\r{}%", n * 100 / all) })
+                        .map_err(|e| e.to_string())?;
+                    eprintln!();
+                }
+                return Ok(());
+            }
             let frames = image.map(|p| tft::load(std::path::Path::new(p))).transpose()?;
-            let d = open_kind(|f| tft::find(f).is_some()).map_err(|e| e.to_string())?;
+            let delay = match args.get_one::<u16>("screen-delay").copied() {
+                Some(v) => u8::try_from(v).map_err(|_| "the M998-ULT's delay is 1-255".to_string())?,
+                None => tft::DEFAULT_DELAY,
+            };
             let f = tft::find(&d.found).ok_or_else(|| format!("{} has no screen (no 0xff06 interface)", d.found.model.name))?;
             let s = device::Device::open(&f).map_err(|e| format!("{}: {e}", f.hidraw.display()))?;
             let send = |r: &[[u8; 65]]| tft::send(&s, r, |_| ()).map_err(|e| format!("{}: {e}", f.hidraw.display()));
@@ -516,7 +540,7 @@ fn main() {
                 if frames.len() > tft::MAX_FRAMES {
                     eprintln!("{} frames, the first {} are written", frames.len(), tft::MAX_FRAMES);
                 }
-                let r = tft::animation(&frames, args.get_one::<u8>("screen-delay").copied().unwrap_or(tft::DEFAULT_DELAY));
+                let r = tft::animation(&frames, delay);
                 tft::send(&s, &r, |n| if n % 500 == 0 || n == r.len() { eprint!("\r{}%", n * 100 / r.len()) })
                     .map_err(|e| format!("{}: {e}", f.hidraw.display()))?;
                 eprintln!();

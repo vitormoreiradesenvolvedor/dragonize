@@ -1318,8 +1318,17 @@ The dump is the way to have a reporter confirm the formats without risking their
 
 Not a parameter block in the sense I had assumed. The declarations around it are `ScreenCX`,
 `ScreenCY`, `MaxScreenFrame` and `RGBScreen`, and the driver writes `%sscreen_img%d.png`, so
-these are the keyboards with a small RGB display and this is its geometry and frame count.
-Dragonize dumps the 0x20 bytes; it does not yet know which field is which.
+these are the keyboards with a small RGB display. Dragonize dumps the 0x20 bytes.
+
+Written (2026-12-15, OemDrv.exe of K762-RGB-PRO v2.0 20251111): only by InitScreenParamThread
+(FUN_0045a130, 2 s after the keyboard opens and when KB.ini has SendTimeOnOpenKB), through
+FUN_00472530 into CDevG5KB vtable +0x54 = SetScreenParam (FUN_0049a480): command 0x0b,
+argument 0, 14 bytes, no answer waited for:
+
+    VOL 00 00 YEAR(LE16) MONTH DAY HOUR MINUTE SECOND DAYOFWEEK 00 00 00
+
+VOL is the default endpoint's master volume in percent (FUN_0047db50, IAudioEndpointVolume);
+the last three bytes are whatever the stack held. See the screen section below.
 
 ### Every remaining family read, and the fit rule corrected (2026-12-11)
 
@@ -1604,6 +1613,46 @@ on a 240 x 135 top-down 32-bit DIB filled black, in the rectangle of LCDViewList
 unscaled and centred when it fits; when wider than the screen and either short enough or wider
 than 1.69 : 1, scaled to the width; otherwise to the height. Each pixel becomes
 `R & f8 | G >> 5`, `(G & fc) << 3 | B >> 3`, i.e. RGB565 big endian.
+
+### G5 keyboards: the screen (src/tft.rs, 2026-12-15)
+
+The packages with `RGBScreen=1` in KB.ini [OPT] (all Fw=26, 258a:019d, the password decides):
+
+| package | password | siScreen | MaxScreenFrame |
+|---|---|---|---|
+| K720-RGB-PRO | 06 .. 25 | 240,135 | 100 |
+| K725-RGB-PRO | 06 .. 3c | 240,135 | 80 |
+| K746-RGB-PRO | 06 .. 58 | 240,135 | 40 |
+| K761-RGB-PRO | 06 .. 75 | 240,135 | 40 |
+| K762-RGB-PRO | 06 .. 7c | 240,135 | 40 |
+| K768-PRO | 06 .. ab | 240,135 | 40 |
+| KS98 Ultra (K759 entries) | 06 .. 57 | 240,240 | 80 |
+
+`DrawFrameTime` is in none of them, so the frame thinning below never runs. Text tc_screen19:
+images go over USB only.
+
+The burn thread (FUN_004a27a0, OemDrv.exe of K762-RGB-PRO, class `CDevG5KB`, vtable 0x624824):
+
+1. vtable +0x50 SetGIFParam(gif 0, frames, delay, 1) (FUN_0049cfc0): AccessData (FUN_00499460)
+   command 0x0d, argument 0, 5 bytes `FLAG << 6 | GIF, FRAMES lo, hi, DELAY lo, hi`, sleep 20 ms
+   first; then waits for an answer (below) whose byte 3 must be non-zero.
+2. for each frame: FUN_004a24f0 turns the image (GDI+ bitmap of siScreen) into RGB565 big endian,
+   rows from the top, `R >> 3 << 11 | G >> 2 << 5 | B >> 3`; vtable +0x4c (FUN_0049cfa0) =
+   AccessData_Page (FUN_0049cc20): 512-byte pages, each `ID 0c 00 FRAME SEQ 00 LEN(LE16) DATA`
+   (SEQ counts the frame's pages from 0) by HidD_SetFeature (3 tries, 100 ms apart), then an
+   answer whose byte 3 is non-zero and byte 4 = SEQ; otherwise the same page again after 25 ms.
+   A 240 x 135 frame is 127 pages, the last 0x1b0 bytes.
+3. Sleep(50), SetGIFParam(0, frames, delay, 0) (2 when cancelled).
+
+If more than 6 frames and the delay is under DrawFrameTime, FUN_004a2660 keeps an evenly spaced
+subset; the delay sent is `delay - DrawFrameTime`. The delay is the "Playback interval (ms)"
+box.
+
+Answers: the reader thread (FUN_00498c30) ReadFiles 8-byte input reports from the same handle
+and queues those with byte 1 = 0x0a and byte 2 = 6; FUN_00498df0 takes the next within 8 s.
+
+Not reproduced: the driver's dialog lets the user drag and zoom the image inside the screen
+(tc_screen1/2); Dragonize scales it to fit, centred on black.
 
 ### BYDUI mice: written (src/bd.rs, 2026-12-11)
 `DeviceMainDlg::SetMouseKeyMacroData` numbers the profile's macro keys (m_mapMacroIndex: macro id

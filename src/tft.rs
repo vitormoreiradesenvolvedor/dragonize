@@ -79,17 +79,24 @@ pub fn fit(w: u32, h: u32) -> (u32, u32, u32, u32) {
 
 /// One frame as the screen takes it: `img` fitted on black, RGB565 big endian.
 pub fn frame(img: &image::RgbaImage) -> Vec<u8> {
-    let (x, y, w, h) = fit(img.width(), img.height());
+    rgb565(img, WIDTH, HEIGHT, fit(img.width(), img.height()))
+}
+
+/// `img` drawn at `at` (x, y, width, height) on a black `sw` x `sh` screen, RGB565 big endian,
+/// rows from the top: the format of both the M998-ULT's screen and the G5 keyboards' (OemDrv
+/// FUN_004a24f0, `R >> 3 << 11 | G >> 2 << 5 | B >> 3` stored high byte first).
+fn rgb565(img: &image::RgbaImage, sw: u32, sh: u32, at: (u32, u32, u32, u32)) -> Vec<u8> {
+    let (x, y, w, h) = at;
     let img = match (w, h) == img.dimensions() {
         true => img.clone(),
         false => image::imageops::resize(img, w, h, image::imageops::FilterType::Triangle),
     };
-    let mut out = vec![0u8; (WIDTH * HEIGHT * 2) as usize];
+    let mut out = vec![0u8; (sw * sh * 2) as usize];
     for (px, py, p) in img.enumerate_pixels() {
         let a = p[3] as u32;
         let [r, g, b] = [0, 1, 2].map(|i| (p[i] as u32 * a / 255) as u16);
         let v = (r & 0xf8) << 8 | (g & 0xfc) << 3 | b >> 3;
-        let at = (((py + y) * WIDTH + px + x) * 2) as usize;
+        let at = (((py + y) * sw + px + x) * 2) as usize;
         out[at..at + 2].copy_from_slice(&v.to_be_bytes());
     }
     out
@@ -121,6 +128,10 @@ pub fn animation(frames: &[Vec<u8>], delay: u8) -> Vec<[u8; LEN]> {
 
 /// The frames of an image file: every frame of a GIF, otherwise the one image.
 pub fn load(path: &Path) -> Result<Vec<Vec<u8>>, String> {
+    load_with(path, frame)
+}
+
+fn load_with(path: &Path, frame: impl Fn(&image::RgbaImage) -> Vec<u8>) -> Result<Vec<Vec<u8>>, String> {
     use image::AnimationDecoder;
     let err = |e: image::ImageError| format!("{}: {e}", path.display());
     let gif = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?.starts_with(b"GIF8");
@@ -162,6 +173,158 @@ pub fn send(d: &Device, reports: &[[u8; LEN]], mut progress: impl FnMut(usize)) 
         progress(i + 1);
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- G5 keyboards
+
+/// The G5 keyboards with a screen (KB.ini [OPT] RGBScreen=1): siScreen and MaxScreenFrame of
+/// their packages. All are wired-only for images (text tc_screen19).
+pub fn g5_screen(m: &crate::models::Model) -> Option<(u32, u32, usize)> {
+    Some(match m.key {
+        "k720-rgb-pro" => (240, 135, 100),
+        "k725-rgb-pro" => (240, 135, 80),
+        "k746-rgb-pro" | "k761-rgb-pro" | "k762-rgb-pro" | "k762-rgb-pro-b" | "k768-pro" => (240, 135, 40),
+        // the KS98 Ultra package, same password
+        "k759w-wl" | "k759gke-wl" => (240, 240, 80),
+        _ => return None,
+    })
+}
+
+/// The screen of the plugged G5 keyboard, which the password names (several share a product id).
+pub fn g5_screen_at(d: &Device) -> Option<(u32, u32, usize)> {
+    let psd = crate::g5::psd(d)?;
+    crate::models::identify_kbds(d.found.model.vid, d.found.model.pid, psd).into_iter().find_map(g5_screen)
+}
+
+/// The frames of an image file for a G5 screen of `w` x `h`: each scaled to fit, centred.
+pub fn g5_load(path: &Path, w: u32, h: u32) -> Result<Vec<Vec<u8>>, String> {
+    load_with(path, |img| {
+        let (iw, ih) = (img.width().max(1), img.height().max(1));
+        let (nw, nh) = if iw as u64 * h as u64 > ih as u64 * w as u64 { (w, (w * ih / iw).max(1)) } else { ((h * iw / ih).max(1), h) };
+        rgb565(img, w, h, ((w - nw) / 2, (h - nh) / 2, nw, nh))
+    })
+}
+
+/// `SetGIFParam` (CDevG5KB vtable 0x50, FUN_0049cfc0): command 0x0d through AccessData, five
+/// bytes `FLAG << 6 | GIF, frames (LE16), delay in ms (LE16)`; FLAG 1 opens a transfer, 0 closes
+/// it (2 when cancelled).
+pub fn g5_gif_param(flag: u8, frames: u16, delay: u16) -> [u8; 5] {
+    let [f0, f1] = frames.to_le_bytes();
+    let [d0, d1] = delay.to_le_bytes();
+    [flag << 6, f0, f1, d0, d1]
+}
+
+/// A page of frame `f` (`AccessData_Page` FUN_0049cc20): `ID 0c 00 F SEQ 00 LEN(LE16) DATA`,
+/// SEQ counting the frame's pages from 0.
+pub fn g5_page(id: u8, f: u8, seq: u8, data: &[u8]) -> Vec<u8> {
+    let mut p = crate::g5::packet(id, 0x0c, 0, 0, 0, data);
+    (p[3], p[4], p[5]) = (f, seq, 0);
+    p
+}
+
+/// `SetScreenParam` (command 0x0b), sent by InitScreenParamThread (FUN_0045a130 -> FUN_00472530):
+/// 14 bytes, the system volume in percent, 0, 0, then the local time as year (LE16), month,
+/// day, hour, minute, second, day of week.
+pub fn g5_screen_param(volume: u8, t: [u16; 7]) -> [u8; 14] {
+    let [y, mo, d, h, mi, s, w] = t;
+    let [y0, y1] = y.to_le_bytes();
+    [volume, 0, 0, y0, y1, mo as u8, d as u8, h as u8, mi as u8, s as u8, w as u8, 0, 0, 0]
+}
+
+/// The default sink's volume in percent, as the driver reads Windows' (0 when unknown).
+pub fn system_volume() -> u8 {
+    let run = |c: &str, a: &[&str]| std::process::Command::new(c).args(a).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    if let Some(v) = run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).and_then(|o| o.split_whitespace().nth(1)?.parse::<f32>().ok()) {
+        return (v * 100.0).round().clamp(0.0, 100.0) as u8;
+    }
+    run("pactl", &["get-sink-volume", "@DEFAULT_SINK@"])
+        .and_then(|o| o.split('%').next()?.rsplit(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
+        .map_or(0, |v: u32| v.min(100) as u8)
+}
+
+/// The answer the driver waits for after a G5 screen command (FUN_00498df0).
+///
+/// The driver's reader thread (FUN_00498c30) reads 8-byte input reports from the same handle and
+/// keeps only those with byte 1 = 0x0a and byte 2 = 6; the waiter takes the next one within 8
+/// seconds. Byte 3 non-zero is success and, for a page, byte 4 is the SEQ it answers.
+fn g5_ack(d: &Device, seq: Option<u8>) -> std::io::Result<bool> {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        let left = end.saturating_duration_since(std::time::Instant::now()).as_millis() as i32;
+        match d.read_report(left.max(1))? {
+            Some(r) if r.len() > 4 && r[1] == 0x0a && r[2] == 6 => return Ok(r[3] != 0 && seq.is_none_or(|s| r[4] == s)),
+            Some(_) if left > 0 => continue,
+            _ => return Ok(false),
+        }
+    }
+}
+
+fn g5_drain(d: &Device) -> std::io::Result<()> {
+    while d.read_report(0)?.is_some() {}
+    Ok(())
+}
+
+fn g5_param(d: &Device, id: u8, cmd: u8, data: &[u8]) -> std::io::Result<bool> {
+    g5_drain(d)?;
+    crate::g5::settle();
+    d.set_feature(&crate::g5::packet(id, cmd, 0, 1, 0, data), crate::g5::PACKET)?;
+    g5_ack(d, None)
+}
+
+/// The default playback interval of a G5 screen, in ms (the driver's is whatever its dialog
+/// holds; `DrawFrameTime` is in no package, so the interval goes out unchanged).
+pub const G5_DELAY: u16 = 100;
+
+/// The burn thread (FUN_004a27a0): open the transfer, each frame page by page with every page
+/// answered (a page that is not is sent again 25 ms later), close it. `progress` gets the pages
+/// sent and the pages in all.
+pub fn g5_animation(d: &Device, id: u8, frames: &[Vec<u8>], max: usize, delay: u16, mut progress: impl FnMut(usize, usize)) -> std::io::Result<()> {
+    let frames = &frames[..frames.len().min(max)];
+    let n = frames.len() as u16;
+    let pages: usize = frames.iter().map(|f| f.len().div_ceil(crate::g5::CHUNK)).sum();
+    if !g5_param(d, id, 0x0d, &g5_gif_param(1, n, delay))? {
+        return Err(std::io::Error::other("the keyboard did not accept the transfer (SetGIFParam)"));
+    }
+    let mut sent = 0;
+    for (f, img) in frames.iter().enumerate() {
+        g5_drain(d)?;
+        for (seq, data) in img.chunks(crate::g5::CHUNK).enumerate() {
+            let p = g5_page(id, f as u8, seq as u8, data);
+            let mut tries = 0;
+            loop {
+                // HidD_SetFeature, three times 100 ms apart
+                let mut set = d.set_feature(&p, crate::g5::PACKET);
+                for _ in 0..2 {
+                    if set.is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    set = d.set_feature(&p, crate::g5::PACKET);
+                }
+                set?;
+                if g5_ack(d, Some(seq as u8))? {
+                    break;
+                }
+                // the driver tries again for ever; a keyboard that never answers stops here
+                tries += 1;
+                if tries == 5 {
+                    return Err(std::io::Error::other(format!("frame {f}: page {seq} was not answered")));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            sent += 1;
+            progress(sent, pages);
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    g5_param(d, id, 0x0d, &g5_gif_param(0, n, delay))?;
+    Ok(())
+}
+
+/// The clock and volume the screen shows (`g5_screen_param`), written without an answer.
+pub fn g5_clock(d: &Device, id: u8) -> std::io::Result<()> {
+    crate::g5::settle();
+    d.set_feature(&crate::g5::packet(id, 0x0b, 0, 1, 0, &g5_screen_param(system_volume(), now())), crate::g5::PACKET)
 }
 
 #[cfg(test)]
@@ -222,6 +385,33 @@ mod tests {
         assert_eq!(&p[5..8], &[0, 4, 0x85]);
         assert!(p[16..].iter().all(|&b| b == 0));
         assert_eq!(animation(&vec![vec![]; 200], 1)[0][6], 150);
+    }
+
+    #[test]
+    fn g5_reports_are_the_drivers() {
+        assert_eq!(g5_gif_param(1, 40, 100), [0x40, 40, 0, 100, 0]);
+        assert_eq!(g5_gif_param(0, 0x123, 0x1f4), [0, 0x23, 1, 0xf4, 1]);
+        let p = g5_page(9, 3, 7, &[0xaa; 0x200]);
+        assert_eq!(p.len(), 0x208);
+        assert_eq!(&p[..9], &[9, 0x0c, 0, 3, 7, 0, 0, 2, 0xaa]);
+        assert_eq!(g5_screen_param(42, [2026, 12, 15, 9, 30, 5, 2]), [42, 0, 0, 0xea, 0x07, 12, 15, 9, 30, 5, 2, 0, 0, 0]);
+        let k762 = crate::models::by_key("k762-rgb-pro").unwrap();
+        assert_eq!(g5_screen(k762), Some((240, 135, 40)));
+    }
+
+    #[test]
+    fn g5_frames_fit_the_screen() {
+        let dir = std::env::temp_dir().join(format!("dragonize-g5-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.png");
+        image::RgbaImage::from_pixel(480, 120, image::Rgba([0xff, 0, 0, 0xff])).save(&path).unwrap();
+        let f = g5_load(&path, 240, 135).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(f[0].len(), 240 * 135 * 2);
+        // 480 x 120 scaled to 240 x 60, centred: rows 37..97
+        assert_eq!(&f[0][..2], &[0, 0]);
+        assert_eq!(&f[0][(38 * 240) * 2..(38 * 240) * 2 + 2], &[0xf8, 0]);
+        assert_eq!(f[0].len().div_ceil(crate::g5::CHUNK), 127);
     }
 
     #[test]

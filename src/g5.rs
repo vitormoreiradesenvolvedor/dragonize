@@ -83,11 +83,11 @@ pub fn of(f: &Found) -> Option<u8> {
 /// matters: without it a request lands while the keyboard is still finishing the exchange
 /// before it, and the answer that comes back belongs to neither.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(20);
-fn settle() {
+pub(crate) fn settle() {
     std::thread::sleep(SETTLE);
 }
 
-fn packet(id: u8, cmd: u8, arg: u8, packets: u8, index: u8, data: &[u8]) -> Vec<u8> {
+pub(crate) fn packet(id: u8, cmd: u8, arg: u8, packets: u8, index: u8, data: &[u8]) -> Vec<u8> {
     let mut p = vec![0u8; PACKET];
     p[0] = id;
     p[1] = cmd;
