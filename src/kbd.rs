@@ -183,7 +183,7 @@ pub struct Kbd {
 impl Kbd {
     /// Firmware code of `f` for this keyboard.
     pub fn code(&self, f: &KFunc) -> u32 {
-        if matches!(f, KFunc::Macro(_)) && (self.st || self.du) {
+        if matches!(f, KFunc::Macro(_)) && self.st {
             return u32::MAX;
         }
         if let KFunc::Media(u) = *f {
@@ -229,7 +229,7 @@ impl Kbd {
     /// Macros reach the keyboard by a write of its own (VIA, xyui, HidServ, KeyboardDrv): the G5 blocks hold theirs
     /// in `g5_write`, every other family is refused one in `code`.
     fn takes_macros(&self) -> bool {
-        self.via.is_some() || self.xy && !self.st || self.hs.is_some() || self.mbuf > 0
+        self.via.is_some() || self.xy && !self.st || self.hs.is_some() || self.du || self.mbuf > 0
     }
 
     /// Key combinations can be assigned.
@@ -508,6 +508,7 @@ fn hs_func(c: u32) -> KFunc {
 /// duilib key entry [type, p1, p2] as type | p1 << 8 | p2 << 16 (du.rs, Keyboard.json
 /// KeyList): key [20 modifier mask, usage] (a modifier alone: [20 mask 00]), mouse button
 /// [10 mask], consumer [30 usage lo, usage hi], Fn [a0 01], macro keys [d0 a2 n], disabled 0.
+/// A macro is kept as `macro_code` and becomes [70 n mode] / [71 n times] on Apply (`du_macros`).
 fn du_code(f: &KFunc) -> u32 {
     match *f {
         KFunc::Key { usage, mods: 0 } if (0xe0..=0xe7).contains(&usage) => 0x20 | 1 << (8 + usage - 0xe0),
@@ -516,13 +517,16 @@ fn du_code(f: &KFunc) -> u32 {
         KFunc::Media(u) => 0x30 | (u as u32 & 0xffff) << 8,
         KFunc::Fn => 0x01a0,
         KFunc::Disabled => 0,
-        KFunc::Macro(_) => u32::MAX,
+        KFunc::Macro(i) => macro_code(i),
         KFunc::Raw(c) => c,
         KFunc::Mouse(_) => u32::MAX,
     }
 }
 
 fn du_func(c: u32) -> KFunc {
+    if let Some(i) = macro_index(c) {
+        return KFunc::Macro(i);
+    }
     let [a, b, v, _] = c.to_le_bytes();
     match a {
         _ if c == 0 => KFunc::Disabled,
@@ -1711,14 +1715,57 @@ fn du_read(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
     Ok(c)
 }
 
+/// The keys' macros as CEevisionKeyboardDevice writes them (K719-RGB-PRO.exe): FUN_004a0060
+/// numbers them over the key table by first appearance, each key then holding `70 n mode` (0
+/// once, 1 while held, 2 until pressed again) or `71 n times`, and FUN_004a0670 (vtable slot
+/// 166) lays out the image as the mouse's (`du::macro_image`), written with command 0x15 from 0
+/// before the key table. Keys with a macro that does not fit (`du::macro_events`) are an error.
+pub fn du_macros(new: &KbConfig, keys: usize) -> std::io::Result<(Vec<(usize, [u8; 3])>, Option<Vec<u8>>)> {
+    use crate::model::PlayMode;
+    let (mut entries, mut order, mut images) = (Vec::new(), Vec::<u8>::new(), Vec::new());
+    for (k, &c) in new.matrix.iter().enumerate().take(keys) {
+        let Some(i) = macro_index(c) else { continue };
+        let m = new.macros.get(i as usize).ok_or_else(|| std::io::Error::other("a key plays a macro the profile does not hold"))?;
+        let n = match order.iter().position(|&x| x == i) {
+            Some(n) => n,
+            None => {
+                let ev = crate::du::macro_events(m).ok_or_else(|| {
+                    std::io::Error::other(format!("macro \"{}\" does not fit: up to {} events of keys and mouse buttons", m.name, crate::du::MACRO_EVENTS))
+                })?;
+                order.push(i);
+                images.push(ev);
+                order.len() - 1
+            }
+        } as u8;
+        entries.push((k, match m.mode {
+            PlayMode::Loop if m.loops > 1 => [0x71, n, m.loops.min(255) as u8],
+            PlayMode::Loop => [0x70, n, 0],
+            PlayMode::WhileHeld => [0x70, n, 1],
+            PlayMode::Toggle => [0x70, n, 2],
+        }));
+    }
+    let img = (!images.is_empty()).then(|| crate::du::macro_image(&images));
+    Ok((entries, img))
+}
+
 /// The writes of an Apply as (command, offset, data), each inside 01 / 02 like the driver:
-/// the key table (09) when it changed, then the light block (06) with the active mode.
-pub fn du_packets(kb: &Kbd, new: &KbConfig, current: &KbConfig, palettes: &[[u32; COLORS]], keys: usize) -> Vec<(u8, u16, Vec<u8>)> {
+/// the macro image (15) when a key plays one, the key table (09) when it changed, then the
+/// light block (06) with the active mode.
+pub fn du_packets(kb: &Kbd, new: &KbConfig, current: &KbConfig, palettes: &[[u32; COLORS]], keys: usize) -> std::io::Result<Vec<(u8, u16, Vec<u8>)>> {
+    let (macros, img) = du_macros(new, keys)?;
     let entry = |c: &KbConfig, i: usize| -> [u8; 3] {
-        let v = if c.matrix[i] == u32::MAX { current.matrix[i] } else { c.matrix[i] };
+        if std::ptr::eq(c, new) {
+            if let Some(e) = macros.iter().find(|m| m.0 == i) {
+                return e.1;
+            }
+        }
+        let v = if c.matrix[i] == u32::MAX || macro_index(c.matrix[i]).is_some() { current.matrix[i] } else { c.matrix[i] };
         [v as u8, (v >> 8) as u8, (v >> 16) as u8]
     };
     let mut out = Vec::new();
+    if let Some(img) = img {
+        out.push((0x15, 0, img));
+    }
     let t: Vec<u8> = (0..keys).flat_map(|i| entry(new, i)).collect();
     if t != (0..keys).flat_map(|i| entry(current, i)).collect::<Vec<u8>>() {
         out.push((9, 0, t));
@@ -1747,7 +1794,7 @@ pub fn du_packets(kb: &Kbd, new: &KbConfig, current: &KbConfig, palettes: &[[u32
         let profile = current.general[0] as u16;
         out.push((6, profile * 0x19, l));
     }
-    out
+    Ok(out)
 }
 
 /// The key table of a CDevG5KB keyboard, which is the one block of that protocol whose layout
@@ -2115,8 +2162,12 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
         return Ok(());
     }
     if kb.du {
-        let (_, keys) = crate::du::info(d)?;
-        for (c, off, data) in du_packets(kb, new, current, palettes, keys.min(MATRIX)) {
+        let (info, keys) = crate::du::info(d)?;
+        for (c, off, data) in du_packets(kb, new, current, palettes, keys.min(MATRIX))? {
+            let room = info.macro_room as usize * 0x80;
+            if c == 0x15 && data.len() > room {
+                return Err(std::io::Error::other(format!("the macros take {} bytes, the keyboard holds {room}", data.len())));
+            }
             crate::du::cmd(d, 1, 0, 0, &[])?;
             crate::du::write(d, c, off, &data)?;
             crate::du::cmd(d, 2, 0, 0, &[])?;
@@ -3006,18 +3057,18 @@ mod tests {
         assert_eq!(crate::g5::unentry(macro_code(1)), Some([3, 0, 0, 1]), "never sent as it is: g5_write_keys replaces it");
     }
 
-    /// Only the default family path (CDev916KB / CDevG5KB) can be given a macro; every other
-    /// family turns it away, and the macro names survive the profile file.
+    /// The families whose driver writes macros take them; the Shinetek keyboards (whose driver
+    /// never does) turn them away, and the macro names survive the profile file.
     #[test]
     fn a_macro_binding_is_kept_by_name_and_refused_where_it_cannot_go() {
         let kb = crate::models::identify_kbds(0x258a, 0x010c, [3, 0, 0, 0, 1, 0x20])[0].kb.unwrap();
         assert_eq!(kb.code(&KFunc::Macro(2)), macro_code(2));
         for m in crate::models::MODELS {
             let Some(k) = m.kb else { continue };
-            if k.st || k.du {
+            if k.st {
                 assert_eq!(k.code(&KFunc::Macro(0)), u32::MAX, "{}", m.name);
             }
-            if k.via.is_some() || k.xy && !k.st || k.hs.is_some() || k.byk {
+            if k.via.is_some() || k.xy && !k.st || k.hs.is_some() || k.byk || k.du {
                 assert_eq!(k.func(k.code(&KFunc::Macro(3))), KFunc::Macro(3), "{}", m.name);
                 assert!(k.takes_macros(), "{}: the write would refuse what the menu offers", m.name);
             }
@@ -3408,16 +3459,57 @@ mod tests {
         let raw = kb.glen as usize - DU_LIGHT;
         cur.general[raw + 1] = kb.leds[0].hw;
         let mut new = cur.clone();
-        assert!(du_packets(kb, &new, &cur, &[], 4).is_empty());
+        assert!(du_packets(kb, &new, &cur, &[], 4).unwrap().is_empty());
         new.matrix[1] = 0x290020;
         let i = kb.leds.iter().position(|l| l.random).unwrap();
         new.set_mode(kb, i, None);
         new.set_light(kb, i, Light { color: COLORS as u8, speed: 1, bright: 5 });
-        let p = du_packets(kb, &new, &cur, &[], 4);
+        let p = du_packets(kb, &new, &cur, &[], 4).unwrap();
         assert_eq!(p[0].0, 9);
         assert_eq!(&p[0].2[3..6], &[0x20, 0, 0x29]);
         assert_eq!((p[1].0, p[1].1, p[1].2.len()), (6, 0, DU_LIGHT));
         assert_eq!(&p[1].2[1..6], &[kb.leds[i].hw, 5, 3, 0, 1]);
+    }
+
+    /// K719-RGB-PRO: keys numbered by first appearance over the table (FUN_004a0060), image as
+    /// the mouse's (FUN_004a0670), before the key table.
+    #[test]
+    fn du_keyboard_macros_follow_the_driver() {
+        use crate::model::{Action, MacroStep, PlayMode};
+        let kb = crate::models::MODELS.iter().filter_map(|m| m.kb).find(|k| k.du).unwrap();
+        assert_eq!(du_func(kb.code(&KFunc::Macro(1))), KFunc::Macro(1));
+        let cur = KbConfig::blank(kb);
+        let mut new = cur.clone();
+        let mac = |name: &str, key: &str, mode: PlayMode, loops: u32| {
+            let mut m = crate::model::Macro::new(name);
+            m.steps = vec![
+                MacroStep { action: Action::Down, key: key.into(), ms: 0 },
+                MacroStep { action: Action::Delay, key: String::new(), ms: 30 },
+                MacroStep { action: Action::Up, key: key.into(), ms: 0 },
+            ];
+            m.mode = mode;
+            m.loops = loops;
+            m
+        };
+        new.macros = vec![mac("a", "A", PlayMode::Loop, 1), mac("b", "B", PlayMode::Loop, 3), mac("c", "C", PlayMode::Toggle, 1)];
+        // key 2 plays macro 1 first, key 3 macro 0, key 0 macro 1 again
+        new.matrix[2] = macro_code(1);
+        new.matrix[3] = macro_code(0);
+        new.matrix[0] = macro_code(1);
+        let p = du_packets(kb, &new, &cur, &[], 4).unwrap();
+        assert_eq!(p[0].0, 0x15);
+        let ev = |u: u8| vec![
+            crate::du::DuEvent { kind: 0x0a, value: u, press: true, delay: 0 },
+            crate::du::DuEvent { kind: 0x0a, value: u, press: false, delay: 30 },
+        ];
+        // key 0 comes first in the table: macro "b" is number 0
+        assert_eq!(p[0].2, crate::du::macro_image(&[ev(0x05), ev(0x04)]));
+        assert_eq!(p[1].0, 9);
+        assert_eq!(&p[1].2[..3], &[0x71, 0, 3]);
+        assert_eq!(&p[1].2[6..12], &[0x71, 0, 3, 0x70, 1, 0]);
+        new.matrix[1] = macro_code(2);
+        let p = du_packets(kb, &new, &cur, &[], 4).unwrap();
+        assert_eq!(&p[1].2[3..6], &[0x70, 1, 2], "toggle after the first");
     }
 
     #[test]

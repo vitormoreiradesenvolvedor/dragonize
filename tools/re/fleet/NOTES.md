@@ -1403,6 +1403,13 @@ settings, 07 / 09 key table, 0a / 0b key table of keyboards per profile (offset 
 
 Not emulated (the image is built from the JSON objects); du.rs follows the disassembly.
 
+Keyboards (K719-RGB-PRO.exe of 83-GALATIN_PRO_K719WG-RGB-PRO, checked 2026-12-15): the same
+keyset UI builds `70 n mode` / `71 n times` (case 9 of the CONCAT12 switch). CEevisionKeyboardDevice
+numbers the macros over the key table by first appearance (FUN_004a0060) and its vtable slot 166,
+FUN_004a0670, lays out the very image above (`aa 55`, length, N, offsets from 0x10, count + 2 unset
++ 4 bytes an event through FUN_0044e210) and sends it with FUN_00483110 = command 0x15 from 0 in
+chunks of the device's size, between 01 and 02; refused past info [6] * 0x80. kbd.rs `du_macros`.
+
 ## xyui mouse lighting (DeviceDriver.exe b7c5782d, M821-AIR; XYUI.dll; 2026-12-12)
 - FUN_0042c060 sends the current mode's t_light_data row: `fc MODE-1 brightness speed colorful
   direction R G B` (wired `08 fc ..`, dongle `bb aa 99 88 09 fc ..`), colour = color_value as a
