@@ -795,7 +795,7 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   lighting block, key table of the active profile; write changed table chunks + mode / brightness /
   speed (+ colour flag / RGB); read back. 311 models, 35 tests, M801 identical. Not on hardware.
 
-## Jieli / Witmod keyboards (Qt app + witmodSdk.dll; 22 packages -> 16 entries)
+## Jieli / Witmod keyboards (Qt app + witmodSdk.dll; 23 packages -> 17 entries)
 - Decompiles: ghidra/out/jieli-k617.c (Redragon K617RGB-MP.exe, lossy: loop bodies dropped, use
   objdump on ghidra/bin/jieli-k617.exe, .text delta 0x400c00), ghidra/out/witmod-k617.c (SDK).
 - Ids (SDK "supportHidList"): 4a4c:e987 JL Keyboard, e988 JL Dongle, e989 JL USB Keyboard (+ other
@@ -806,8 +806,43 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   comma-separated token = firmware name (CWitmodHid_GetHidAndFirmwareInfoStu). Each package ships
   app/images/hidImages/Keyboard_<name>.png for the keyboards it serves (photo); the qrc holds the
   generic Witmod catalogue (~250 KeyInfo_<name>.config layouts, PosX/PosY/Width/Height/Dec = HID
-  usage, coordinates in a 728x250 box, not aligned to the photo). qrc extraction:
-  fleet/qrcnames.py + qrctree.py (rcc v1, tree located through a KeyInfo_ name).
+  usage). qrc extraction: fleet/qrcnames.py + qrctree.py (rcc v1, tree located through a
+  KeyInfo_ name).
+- Where the keys sit on the photo: hidDeviceJoinFrame (FUN_00571340) stretches the photo over a
+  frame (border-image) of SizeWidth x SizeHeight of the firmware's entry in witmodSdk.dll's
+  hidInfoList (a JSON string in the DLL, per package: 728x250 for the K617RGB-MP, 618x260 for the
+  K714/K721), or, when that is 0 x 0, of the size FUN_005732d0 gives by firmware name (7153_AUS*
+  697x250, 7186_AUS / 7186_BUSXYXN 708x240); the keys go at PosX/PosY of the frame (both 10 px in
+  from the widget, FUN_00579f90). Checked by overlay on all 17 photos. Row00 of some layouts is
+  the side lights (no Dec); Row07 the ISO / JIS extras, not in the key table.
+- Key table (FUN_004a0120, the Apply): 6 rows x 22 (EveryKeyInfo_Row01..06, position = row * 22
+  + column), 4 bytes an entry, app command 0x17 (wire 0x18) `01 18 LAYER 00 N LEN` + 14 entries a
+  packet (LEN 0x38, last 0x18), no answer waited for. Sent twice: LAYER 0 from the profile, 2 from
+  the Fn profile (each key its own Dec when nothing is bound there). Entry with nothing bound, from
+  the key's Dec (over 0xfe sent as 0xff): `00 Dec`, but 0x80 / 0x81 / 0x7f / 0xd7 -> `07 10` /
+  `07 11` / `07 12` / `07 32`, Fn (Dec -10) `01`; Dec 0 positions zeros, except on 7272USXYXNCY /
+  7272USXYXNHJ / 7272USZAXNHJ / 7502USHEXYXREHJ, whose 0x10-0x15 hold the knob: `07 12`, `07 11`,
+  `07 10`, `02 02`, `03 01`, `03 00`. Bindings (XML operateType): 0 key `00 value` (value -10 =
+  Fn `01`, -20 = `14`), 1 macro `10 Dec slot` (slot counted from 0 across both layers, its macro
+  written right then), 2 combination `13 mod1 key 00` / `13 mod1 mod2 key` (FUN_004b1580: the
+  first two bits of the mask as e0+bit, lowest first), 3 multimedia `07 n` (FUN_004b1390, by the
+  list's index: Vol+ 0x10, Vol- 0x11, Mute 0x12, Play 0x13, Next 0x14, Prev 0x15, Stop 0x16,
+  Player 0x17, Calculator 0x30, Computer 0x32, Email 0x34, Browser 0x23, Search 0x20, Brightness+
+  0x38, Brightness- 0x39, then 0x21), 4 mouse `12 kind value` (FUN_004b14a0 / 14e0: buttons
+  `12 00 mask`, left 1 right 2 middle 4 back 8 forward 0x10; wheel `12 01 01/ff`), 5 disable
+  zeros, 6-8 `16 00 00 x`, 9 shortcut `13 mod key` (FUN_004b17d0: Ctrl+C, Win+D and the like),
+  0x13-0x32 lighting and system functions (`02`..`0d`, `11`, `17`, `18`, `19`, `1a`).
+- Macros (FUN_004b19d0, app command 0x18, wire 0x19): `01 19 SLOT 00 N LEN`, N 0-4, LEN 0x3a x4
+  then 0x18, over a 0x100 block: header `00 mode-1 00 events*4 00 repeat 00 00` (mode 1 once, 2
+  repeat times, 3 until pressed again, 4 while held), 62 events of `code type wait_hi wait_lo`:
+  code = HID usage (the recorder maps VK -> Dec through AllKeysInfo.config qtDec) or mouse 1 L 2 R
+  4 M (WM_ 513/516/519), type = down << 4 | mouse; the wait is the one stored on the next event
+  (the time after this one, the last 0); under 0x100 as is, otherwise the decimal digits read as
+  hex (300 -> 03 00, 1234 -> 12 34). Every macro packet waits for the answer (FUN_004b26f0: 100 ms,
+  up to four sends). After both layers: Sleep(400), slots used..9 emptied (same five packets,
+  zeros). Then, on magnetic boards, the advanced keys (app 0x2a, wire 0x22) emptied up to 0x28
+  and SnapTap (app 0x90, wire 0x24, 0x28 bytes, enabled by a status byte the keyboard reports):
+  not sent by this app.
 - Lighting (FUN_004e3af0, app command 6 = wire 7): `01 07 00 00 00 0e TYPE BRIGHT-1 SPEED-1 R G B
   DIR MODETYPE ON UPDATE COLOURFUL X ..`, bytes 62-63 = msecs & 0xffff (big endian as stored).
   Struct (XML ledKeyboardOrSide, ledType, ledBrightness, ledSpeed, ledModeR/G/B, ledDirection,
@@ -816,13 +851,14 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   Static 0, Neon 3, Breath 1, Wave 2, Twinkle 9, Snake 5, Radar 4, Auto Ripple 0xe, Striation 0xf,
   Aurora 7, Ripple 8, Reactive 6, Cross 0xb, Fireworks 0x10, Speed Respond 0xc. Brightness/speed
   ranges guessed 1-5; ON sent 1, UPDATE 0 (meaning not found).
-- Not decoded: key remap ("Write Six Key"/"Full Key" = app commands 3/4 are key-press reports,
-  remap goes through the onboard/profile path 0x17), trigger / rapid-trigger / SnapTap / DKS (0x29,
-  0x91, 0x92, 0x2a), side LEDs (7), custom per-key LEDs (8), macros.
-- Integrated: kbd.rs `jl_name`, `jl_light`, Kbd.jl (firmware names), gen_jieli.py -> emu/jl_kbd.json
-  (LedOpt.hw = ledType + 1). Write-only like xyui; scan asks the name and lists the models that
-  serve it (all Jieli models when it does not answer). Keys tab: photo + notice (KBD 18). 327 models,
-  36 tests, M801 identical. Not on hardware.
+- Not decoded: trigger / rapid-trigger / DKS (0x29, 0x91, 0x92, 0x2a), side LEDs (7), custom
+  per-key LEDs (8).
+- Integrated: kbd.rs `jl_name`, `jl_light`, `jl_code` / `jl_func`, `jl_tables` (key table and
+  macros, both layers, slot clearing), Kbd.jl (firmware names), gen_jieli.py -> emu/jl_kbd.json
+  (LedOpt.hw = ledType + 1; keys placed through the frame above, `Key::matrix` = position, default
+  = the entry with nothing bound). Write-only like xyui: every Apply sends lighting, the table and
+  the macros. Scan asks the name and lists the models that serve it (all Jieli models when it does
+  not answer). Not on hardware.
 
 ## duilib mice and keyboards (DuiLib drivers, Evision firmware 320f:xxxx; 22 + 17 packages -> 15 + 8 entries)
 - Decompile ghidra/out/duilib-m916plus.c (Redragon M916-PLUS.exe; Format() args are lost, use

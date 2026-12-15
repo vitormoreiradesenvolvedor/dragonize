@@ -2138,10 +2138,13 @@ impl State {
     }
 
     /// Whether the keyboard being edited takes macros from this app: a CDevG5KB keyboard on its
-    /// cable (`kbd::g5_macro_block`), the only kind whose macro block has been read out of its
-    /// driver and proved against it.
+    /// cable (`kbd::g5_macro_block`), or one of the families whose write sends them
+    /// (`Kbd::takes_macros`).
     fn kbd_macros(&self) -> bool {
-        self.kdev.as_ref().is_some_and(|(d, _)| d.found.g5().is_some() && d.found.dongle().is_none())
+        match self.kdev.as_ref() {
+            Some((d, _)) if d.found.g5().is_some() => d.found.dongle().is_none(),
+            _ => crate::models::current().kb.is_some_and(|kb| kb.takes_macros()),
+        }
     }
 
     fn kset(&mut self, k: usize, code: u32) {
