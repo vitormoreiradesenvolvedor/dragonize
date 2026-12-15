@@ -644,8 +644,11 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   (func_type 1: 1 left, 2 middle, 3 right, 5 forward, 6 back per the layout defaults).
   * Integrated (xy.rs, Proto::Xyui, gen_xyui_mice.py; 14 packages -> 5 entries). Interface usage
     page 0xff00 usage 1 (FUN_00440e20). f8 radios 0x20d..0x210 = 125 / 250 / 500 / 1000 Hz -> 0..3.
-    f9 = `index, dpi_color<i>_value, table index`, one group per packet (sent for all 5, current last;
-    colour sent = index, assumed). f6 profile = the driver's DB row id (1 for its first profile,
+    f9 = `index, dpi_color<i>_value, table index`, one group per packet (sent for all 5, current last).
+    dpi_color<i>_value = the place of the button picked in MousePaletteDlg (FUN_004243f0), whose
+    COLORREF DAT_005671a4[place] goes to dpi_group<i>_rgb: red green blue yellow magenta cyan white.
+    A new database (0x402c7f..) has 0 2 1 5 4 (red blue green cyan magenta) at 400 800 1600 2400
+    3200; Dragonize has no DPI colour control, so it sends those. f6 profile = the driver's DB row id (1 for its first profile,
     assumed). Function values (FUN_00426730): d0 left d1 right d2 middle d3 forward d4 back d5 DPI+
     d6 DPI- d8 DPI cycle, e8..f9 media (kbd.rs XY_MEDIA), else HID usage; the layouts' defaults are
     type 1: 1 left 2 middle 3 right 5 forward 6 back (DPI keys carry 5: default taken from the label).

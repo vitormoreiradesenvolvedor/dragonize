@@ -5,7 +5,8 @@
 //!   wired (config.xml type 601..700)  08 CMD ..
 //!   2.4 GHz (type 701..)              bb aa 99 88 09 CMD ..
 //! Commands: f9 DPI group `index, colour, cpi / 100 - 1` (FUN_004251a0, table DAT_005671c0 =
-//! 100..12800), f8 report rate 0..3 = 125 / 250 / 500 / 1000 Hz (FUN_0042f9e0, radios
+//! 100..12800; the colour is dpi_color<i>_value, the place of the button picked in MousePaletteDlg
+//! in DAT_005671a4 = red green blue yellow magenta cyan white, `DPI_COLOURS` by default), f8 report rate 0..3 = 125 / 250 / 500 / 1000 Hz (FUN_0042f9e0, radios
 //! 0x20d..0x210), f6 key `profile, key_value, func_value` (FUN_00426fa0; the function type is
 //! not sent), f7 profile, fc lighting, fb reset, f0 macro blocks.
 //! Function values (FUN_00426730): d0 left, d1 right, d2 middle, d3 forward, d4 back, d5 DPI+,
@@ -27,6 +28,8 @@ use crate::model::Func;
 /// The 2.4 GHz dongle every xyui mouse of the fleet pairs with.
 pub const DONGLE: u16 = 0x8fff;
 const PROFILE: u8 = 1;
+/// dpi_color0..4_value of a new database (0x402c7f..): red, blue, green, cyan, magenta.
+const DPI_COLOURS: [u8; 5] = [0, 2, 1, 5, 4];
 
 /// Consumer usage of the app's media functions (du.rs order) -> xyui function value.
 const MEDIA: [(u16, u8); 7] = [(0xcd, 0xee), (0xb7, 0xec), (0xb6, 0xed), (0xb5, 0xef), (0xe9, 0xea), (0xea, 0xe9), (0xe2, 0xeb)];
@@ -153,7 +156,7 @@ pub fn packets(model: &crate::models::Model, n: &DeviceProfile, c: &DeviceProfil
         // each f9 also selects its group: the current stage goes last
         let cur = (n.stage as usize).min(4);
         for i in (0..5).filter(|&i| i != cur).chain([cur]) {
-            out.push(vec![0xf9, i as u8, i as u8, n.stages[i][1]]);
+            out.push(vec![0xf9, i as u8, DPI_COLOURS[i], n.stages[i][1]]);
         }
     }
     if !n.image.is_empty() && n.image != c.image {
@@ -391,5 +394,18 @@ mod tests {
         assert_eq!(encode_func(&m), Some([0xeb, 0, 0, 0]));
         assert_eq!(decode_func([0xeb, 0, 0, 0]), Some(m));
         assert_eq!(decode_func([0x04, 0, 0, 0]), Some(Func::Key(crate::device::usage_key(4))));
+    }
+
+    #[test]
+    fn dpi_groups_keep_the_drivers_colours() {
+        let model = crate::models::by_key("m821-air").unwrap();
+        let c = blank(model).profiles[0].clone();
+        let mut n = c.clone();
+        n.stage = 1;
+        for (i, s) in n.stages.iter_mut().enumerate() {
+            s[1] = [3, 7, 15, 23, 31][i];
+        }
+        let p = packets(model, &n, &c);
+        assert_eq!(p, [vec![0xf9, 0, 0, 3], vec![0xf9, 2, 1, 15], vec![0xf9, 3, 5, 23], vec![0xf9, 4, 4, 31], vec![0xf9, 1, 2, 7]]);
     }
 }
