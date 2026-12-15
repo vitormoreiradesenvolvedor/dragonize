@@ -287,6 +287,12 @@ impl Kbd {
             && self.jl_reported().is_none_or(|(_, side)| side.is_none_or(|z| !z.types.is_empty()))
     }
 
+    /// A Jieli magnetic keyboard: the driver asks the switch settings of a firmware it lists or
+    /// whose name has "HE" (FUN_004898a0), which every Jieli firmware here has.
+    pub fn jl_he(&self) -> bool {
+        self.jl.is_some_and(|n| n.iter().any(|n| n.contains("HE")))
+    }
+
     /// The zones (keys, side strip) a Jieli keyboard of these firmwares reported (`jl_identify`).
     fn jl_reported(&self) -> Option<(Option<JlZone>, Option<JlZone>)> {
         let names = self.jl?;
@@ -798,6 +804,10 @@ impl KbConfig {
             matrix.resize(MG_LAYERS * MATRIX, u32::MAX);
         }
         let mut c = KbConfig::new(vec![0; kb.glen as usize], matrix);
+        if kb.jl_he() {
+            // no key set yet: the driver sends only the keys it was given settings for
+            c.perf = vec![0; JL_PERF];
+        }
         if kb.mg {
             // until a keyboard answers, each key in a slot of its own (a read files them by
             // the table, `mg_slots`)
@@ -1187,7 +1197,7 @@ impl KbProfile {
             .map_while(|i| sec.get(&format!("Macro{i}")))
             .map(|n| crate::model::Macro::new(n))
             .collect();
-        let perf = sec.get("Perf").and_then(|v| unhex(v)).filter(|p| p.len() == MG_PERF).unwrap_or_default();
+        let perf = sec.get("Perf").and_then(|v| unhex(v)).filter(|p| p.len() == MG_PERF || p.len() == JL_PERF).unwrap_or_default();
         Some(KbProfile { cfg: KbConfig { general, matrix, colours, light_read: false, macros, perf }, palettes })
     }
 }
@@ -2522,6 +2532,10 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
         if !kb.keys.is_empty() {
             jl_write_tables(d, kb, new)?;
         }
+        for p in jl_perf_packets(kb, new) {
+            d.write_report(&p)?;
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         return Ok(());
     }
     if kb.xy {
@@ -3572,7 +3586,150 @@ pub fn jl_identify(d: &Device) -> Option<String> {
     if keys.is_some() {
         JL_ZONES.lock().ok()?.push((name.clone(), keys, side));
     }
+    if let Some(t) = jl_ask_travel(d) {
+        JL_TRAVEL.lock().ok()?.push((name.clone(), t));
+    }
     Some(name)
+}
+
+// ------------------------------------------------------------------ Jieli switch settings
+//
+// The magnetic switches' settings (app command 0x29 = wire 0x21, `01 21 00 00 00 18 SUB`).
+// SUB 4 asks the travel (FUN_00486b00); the answer (FUN_00487cc0) has the travel in steps at
+// [7] (low) and [10] (high), the size of a step in 0.01 mm at [8] (0 = 10) and the least
+// trigger travel at [11]. The Apply of the trigger page (FUN_00515d30 -> FUN_0049b3c0) sends
+// SUB = the key mode, the picked keys as 22 bytes from [7] (one a column, bit = row), then the
+// trigger travel twice, the rapid-trigger press and release distances, low bytes at [29..33]
+// and high at [33..37]. The mode is 0, | 1 for distinct press and release distances
+// ("Secondary sensitivity"), | 0x0c for rapid trigger ("Quick trigger"). The driver keeps
+// what it sent per key and sends it again key by key when a keyboard is opened (FUN_004a5b90).
+
+/// Per key of the 6 x 22 table (`Key::matrix`): [set][mode][travel][press][release], the
+/// distances little-endian in the keyboard's steps; `set` 0 = never given, not sent.
+pub const JL_PERF: usize = JL_ROWS * JL_COLS * 8;
+
+/// A Jieli magnetic keyboard's travel (`jl_ask_travel`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JlTravel {
+    /// The full travel, in steps.
+    pub steps: u16,
+    /// A step in 0.01 mm.
+    pub unit: u8,
+    /// The least trigger travel, in steps.
+    pub min: u8,
+}
+
+/// The travel each Jieli firmware reported (`jl_identify`).
+static JL_TRAVEL: std::sync::Mutex<Vec<(String, JlTravel)>> = std::sync::Mutex::new(Vec::new());
+
+fn jl_ask_travel(d: &Device) -> Option<JlTravel> {
+    let mut pkt = [0u8; 64];
+    pkt[..7].copy_from_slice(&[1, 0x21, 0, 0, 0, 0x18, 4]);
+    while d.read_report(0).ok()?.is_some() {}
+    d.write_report(&pkt).ok()?;
+    for _ in 0..4 {
+        match d.read_report(300).ok()? {
+            Some(r) if r.len() > 11 && r[1] == 0x21 && r[6] == 4 => return Some(jl_travel_answer(&r)),
+            Some(_) => continue,
+            None => break,
+        }
+    }
+    None
+}
+
+pub fn jl_travel_answer(r: &[u8]) -> JlTravel {
+    JlTravel { steps: u16::from_le_bytes([r[7], r[10]]), unit: if r[8] == 0 { 10 } else { r[8] }, min: r[11] }
+}
+
+/// The travel the keyboard reported; before one has, 4.0 mm in steps of 0.1 mm (only shown,
+/// the settings are kept in steps).
+pub fn jl_travel(kb: &Kbd) -> JlTravel {
+    let reported = JL_TRAVEL.lock().ok().and_then(|t| {
+        kb.jl.and_then(|names| t.iter().find(|(n, _)| names.contains(&n.as_str())).map(|e| e.1))
+    });
+    reported.filter(|t| t.steps > 0).unwrap_or(JlTravel { steps: 40, unit: 10, min: 1 })
+}
+
+fn jl_perf_at(kb: &Kbd, k: usize) -> Option<usize> {
+    let m = kb.keys.get(k)?.matrix as usize;
+    (m < JL_ROWS * JL_COLS).then_some(8 * m)
+}
+
+/// Key `k`'s settings in steps; a key never given any shows the driver's slider defaults
+/// (trigger at half the travel, FUN_00512260; rapid trigger at its least).
+pub fn jl_perf(kb: &Kbd, c: &KbConfig, k: usize) -> Option<Perf> {
+    let o = jl_perf_at(kb, k)?;
+    let e = c.perf.get(o..o + 8)?;
+    if e[0] == 0 {
+        return Some(Perf { mode: 0, actuation: (jl_travel(kb).steps / 2).max(1), press: 1, release: 1 });
+    }
+    let v = |i: usize| u16::from_le_bytes([e[i], e[i + 1]]);
+    Some(Perf { mode: (e[1] & 0x0c != 0) as u8, actuation: v(2), press: v(4), release: v(6) })
+}
+
+pub fn jl_set_perf(kb: &Kbd, c: &mut KbConfig, k: usize, p: Perf) {
+    let Some(o) = jl_perf_at(kb, k) else { return };
+    let Some(e) = c.perf.get_mut(o..o + 8) else { return };
+    let mode = if p.mode == 1 { 0x0c } else { 0 } | (p.press != p.release) as u8;
+    e[0] = 1;
+    e[1] = mode;
+    e[2..4].copy_from_slice(&p.actuation.to_le_bytes());
+    e[4..6].copy_from_slice(&p.press.to_le_bytes());
+    e[6..8].copy_from_slice(&p.release.to_le_bytes());
+}
+
+/// The trigger page's packets for every key given settings, one for the keys that share them.
+pub fn jl_perf_packets(kb: &Kbd, c: &KbConfig) -> Vec<[u8; 64]> {
+    if c.perf.len() != JL_PERF {
+        return Vec::new();
+    }
+    let mut groups: Vec<([u8; 7], [u8; JL_COLS])> = Vec::new();
+    for k in 0..kb.keys.len() {
+        let Some(o) = jl_perf_at(kb, k) else { continue };
+        let e = &c.perf[o..o + 8];
+        if e[0] == 0 {
+            continue;
+        }
+        let m = o / 8;
+        let id: [u8; 7] = e[1..8].try_into().unwrap();
+        let i = groups.iter().position(|g| g.0 == id).unwrap_or_else(|| {
+            groups.push((id, [0; JL_COLS]));
+            groups.len() - 1
+        });
+        groups[i].1[m % JL_COLS] |= 1 << (m / JL_COLS);
+    }
+    groups
+        .into_iter()
+        .map(|(id, mask)| {
+            let mut p = [0u8; 64];
+            p[..7].copy_from_slice(&[1, 0x21, 0, 0, 0, 0x18, id[0]]);
+            p[7..7 + JL_COLS].copy_from_slice(&mask);
+            let (t, a, r) = ([id[1], id[2]], [id[3], id[4]], [id[5], id[6]]);
+            p[29..37].copy_from_slice(&[t[0], t[0], a[0], r[0], t[1], t[1], a[1], r[1]]);
+            p
+        })
+        .collect()
+}
+
+/// Key `k`'s switch settings, on a keyboard that has them (K729RGB-M, Jieli).
+pub fn key_perf(kb: &Kbd, c: &KbConfig, k: usize) -> Option<Perf> {
+    if c.perf.len() == JL_PERF && kb.jl_he() { jl_perf(kb, c, k) } else { mg_perf(kb, c, k) }
+}
+
+pub fn set_key_perf(kb: &Kbd, c: &mut KbConfig, k: usize, p: Perf) {
+    if c.perf.len() == JL_PERF && kb.jl_he() { jl_set_perf(kb, c, k, p) } else { mg_set_perf(kb, c, k, p) }
+}
+
+/// The range of a switch setting (0 trigger travel, 1 / 2 rapid-trigger press / release) and
+/// the size of one of its units in 0.01 mm: the K729RGB-M's 0.01 mm up to 3.40 mm, a Jieli
+/// keyboard's steps as its sliders take them (FUN_00512260: trigger from the least, rapid
+/// trigger up to half the travel).
+pub fn perf_range(kb: &Kbd, field: usize) -> (u16, u16, u16) {
+    if !kb.jl_he() {
+        return (1, 340, 1);
+    }
+    let t = jl_travel(kb);
+    if field == 0 { ((t.min as u16).max(1), t.steps.max(1), t.unit as u16) } else { (1, (t.steps / 2).max(1), t.unit as u16) }
 }
 
 /// The step a level is sent as: past the table, its last (a keyboard reporting fewer).
@@ -4232,6 +4389,45 @@ mod tests {
         assert_eq!(c.general[8 + 5], 2);
         assert_eq!(&c.general[8 + 0x18..8 + 0x1a], &[7, 0x24]);
         assert_eq!(c.light(&kb, 1), Light { color: COLORS as u8, speed: 2, bright: 4 });
+    }
+
+    /// A Jieli magnetic keyboard's switch settings go as the trigger page's Apply sends them
+    /// (FUN_0049b3c0): one packet for the keys that share them, unset keys not at all.
+    #[test]
+    fn jl_perf_follows_the_driver() {
+        let kb = crate::models::by_key("k701-rgb-m-k701w-rgb-m").unwrap().kb.unwrap();
+        assert!(kb.jl_he());
+        let mut c = KbConfig::blank(kb);
+        assert_eq!(c.perf.len(), JL_PERF);
+        assert!(jl_perf_packets(kb, &c).is_empty());
+        // never given: half the (fallback) travel
+        assert_eq!(jl_perf(kb, &c, 0), Some(Perf { mode: 0, actuation: 20, press: 1, release: 1 }));
+        let rt = Perf { mode: 1, actuation: 0x123, press: 5, release: 8 };
+        jl_set_perf(kb, &mut c, 0, rt);
+        jl_set_perf(kb, &mut c, 1, rt);
+        jl_set_perf(kb, &mut c, 2, Perf { mode: 0, actuation: 20, press: 3, release: 3 });
+        assert_eq!(jl_perf(kb, &c, 1), Some(rt));
+        let p = jl_perf_packets(kb, &c);
+        assert_eq!(p.len(), 2);
+        let mask = |ks: &[usize]| {
+            let mut m = [0u8; JL_COLS];
+            for &k in ks {
+                let i = kb.keys[k].matrix as usize;
+                m[i % JL_COLS] |= 1 << (i / JL_COLS);
+            }
+            m
+        };
+        assert_eq!(p[0][..7], [1, 0x21, 0, 0, 0, 0x18, 0x0d]);
+        assert_eq!(p[0][7..29], mask(&[0, 1]));
+        assert_eq!(p[0][29..37], [0x23, 0x23, 5, 8, 1, 1, 0, 0]);
+        assert_eq!(p[1][6], 0);
+        assert_eq!(p[1][7..29], mask(&[2]));
+        assert_eq!(p[1][29..37], [20, 20, 3, 3, 0, 0, 0, 0]);
+        assert!(p.iter().all(|p| p[37..].iter().all(|&b| b == 0)));
+        // the travel answer (FUN_00487cc0, SUB 4)
+        let mut r = [0u8; 64];
+        r[..12].copy_from_slice(&[1, 0x21, 0, 0, 0, 0x18, 4, 0x90, 0, 0, 1, 10]);
+        assert_eq!(jl_travel_answer(&r), JlTravel { steps: 400, unit: 10, min: 10 });
     }
 
     #[test]
