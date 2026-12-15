@@ -939,9 +939,12 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   `jl_identify`), and the debounce then the report rate once chosen (`jl_kbd_packets`; the
   driver's controls: debounce 8 positions sending the position, FUN_006238a0(7) /
   FUN_00514a50; rate 4 positions -> 1 2 4 8, FUN_00514ae0), and the dead-zone table once one
-  is set (`jl_dz_packets`): the keys FUN_00579f90 makes from the layout, 22 a row, are the 132
-  places in order; each starts at 0 (FUN_004421b0), sliders 0-10. Axial type, SnapTap, DKS not
-  yet.
+  is set (`jl_dz_packets`): read first (`01 26 00 00 00 01`, five answers [4] = 0..4 from [6];
+  FUN_004ab0a0 lays them over the keys row by row, 22 a row), the keys set here laid over,
+  sliders 0-10, 0 without an answer (FUN_004421b0's start). The axial types answer the same
+  way (`01 25 ..`, three packets 0x3a 0x3a 0x10, FUN_00487c30); their names, colours and
+  travels come from a table the app fills elsewhere (FUN_004184d0). Axial type, SnapTap, DKS
+  not yet.
 - Integrated: kbd.rs `jl_name`, `jl_light`, `jl_custom`, `jl_side_light`, `jl_code` / `jl_func`, `jl_tables` (key table and
   macros, both layers, slot clearing), Kbd.jl (firmware names), gen_jieli.py -> emu/jl_kbd.json
   (LedOpt.hw = ledType + 1; keys placed through the frame above, `Key::matrix` = position, default

@@ -2532,7 +2532,9 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
         if !kb.keys.is_empty() {
             jl_write_tables(d, kb, new)?;
         }
-        for p in jl_perf_packets(kb, new).into_iter().chain(jl_dz_packets(new)).chain(jl_kbd_packets(new)) {
+        let zones = jl_dz_packets(new, None);
+        let zones = if zones.is_empty() { zones } else { jl_dz_packets(new, jl_ask_dead_zones(d).as_deref()) };
+        for p in jl_perf_packets(kb, new).into_iter().chain(zones).chain(jl_kbd_packets(new)) {
             d.write_report(&p)?;
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -3607,11 +3609,12 @@ pub fn jl_identify(d: &Device) -> Option<String> {
 /// Per key of the 6 x 22 table (`Key::matrix`): [set][mode][travel][press][release], the
 /// distances little-endian in the keyboard's steps; `set` 0 = never given, not sent. Then the
 /// report rate and the debounce (`JL_KBD`), the dead zones (`JL_DZ`).
-pub const JL_PERF: usize = JL_DZ + 2 * JL_ROWS * JL_COLS + 1;
-/// The dead zones, top and bottom of each place of the table (0-10, the driver's sliders,
-/// FUN_00512260; 0 for a key never given any, FUN_004421b0), then 1 once any was set. The
-/// driver sends them for its key list (FUN_0049e780), its keys made in the layout's order, 22
-/// a row: the table's order. `01 92 01 00 n len` (wire 0x26), 4 x 0x3a bytes and 0x20.
+pub const JL_PERF: usize = JL_DZ + 2 * JL_ROWS * JL_COLS;
+/// The dead zones set here, top and bottom of each place of the table, each value + 1 (0 = not
+/// set; values 0-10, the driver's sliders, FUN_00512260). The driver reads the table when it
+/// opens a keyboard (`01 26 00 00 00 01`, app 0x92, answered in five packets, row by row 22 a
+/// row, FUN_004ab0a0 / FUN_00487cc0) and sends it whole for its keys (FUN_0049e780): `01 26 01
+/// 00 n len`, 4 x 0x3a bytes and 0x20.
 const JL_DZ: usize = JL_KBD + 2;
 /// Where the keyboard-wide settings start in `KbConfig::perf`: the report rate (0-3 = 1, 2, 4,
 /// 8 kHz, onBackCurrentPositionNum_RateOfReturn FUN_00514ae0) and the debounce (0-7, the
@@ -3760,27 +3763,56 @@ pub fn jl_kbd_packets(c: &KbConfig) -> Vec<[u8; 64]> {
         .collect()
 }
 
-/// Key `k`'s dead zones (top, bottom).
+/// Key `k`'s dead zones (top, bottom) as set here; 0 when never set (the keyboard's own stand).
 pub fn jl_dead_zone(kb: &Kbd, c: &KbConfig, k: usize) -> Option<(u8, u8)> {
     let m = kb.keys.get(k)?.matrix as usize;
     let e = c.perf.get(JL_DZ + 2 * m..JL_DZ + 2 * m + 2).filter(|_| c.perf.len() == JL_PERF && m < JL_ROWS * JL_COLS)?;
-    Some((e[0], e[1]))
+    Some((e[0].saturating_sub(1), e[1].saturating_sub(1)))
 }
 
 pub fn jl_set_dead_zone(kb: &Kbd, c: &mut KbConfig, k: usize, top: u8, bottom: u8) {
     let Some(m) = kb.keys.get(k).map(|k| k.matrix as usize).filter(|&m| m < JL_ROWS * JL_COLS && c.perf.len() == JL_PERF) else { return };
-    c.perf[JL_DZ + 2 * m] = top.min(10);
-    c.perf[JL_DZ + 2 * m + 1] = bottom.min(10);
-    c.perf[JL_PERF - 1] = 1;
+    c.perf[JL_DZ + 2 * m] = top.min(10) + 1;
+    c.perf[JL_DZ + 2 * m + 1] = bottom.min(10) + 1;
 }
 
-/// The dead-zone table's five packets, once any dead zone was set.
-pub fn jl_dz_packets(c: &KbConfig) -> Vec<[u8; 64]> {
-    if c.perf.len() != JL_PERF || c.perf[JL_PERF - 1] == 0 {
+/// The dead-zone table as the keyboard answers it (264 bytes), None without a whole answer.
+fn jl_ask_dead_zones(d: &Device) -> Option<Vec<u8>> {
+    let mut pkt = [0u8; 64];
+    pkt[..6].copy_from_slice(&[1, 0x26, 0, 0, 0, 1]);
+    while d.read_report(0).ok()?.is_some() {}
+    d.write_report(&pkt).ok()?;
+    let mut t = vec![0u8; 2 * JL_ROWS * JL_COLS];
+    let mut got = 0u8;
+    for _ in 0..12 {
+        let Some(r) = d.read_report(300).ok()? else { break };
+        if r.len() < 6 || r[1] != 0x26 || r[2] != 0 || r[4] > 4 {
+            continue;
+        }
+        let n = r[4] as usize;
+        let len = if n == 4 { 0x20 } else { 0x3a };
+        t[n * 0x3a..n * 0x3a + len].copy_from_slice(r.get(6..6 + len)?);
+        got |= 1 << n;
+        if got == 0x1f {
+            return Some(t);
+        }
+    }
+    None
+}
+
+/// The dead-zone table's five packets once a dead zone was set here: the table `current` (as the
+/// keyboard answered it; zeros, the driver's start, without one) with the keys set here laid over.
+pub fn jl_dz_packets(c: &KbConfig, current: Option<&[u8]>) -> Vec<[u8; 64]> {
+    if c.perf.len() != JL_PERF || c.perf[JL_DZ..].iter().all(|&b| b == 0) {
         return Vec::new();
     }
-    c.perf[JL_DZ..JL_PERF - 1]
-        .chunks(0x3a)
+    let mut t = current.filter(|t| t.len() == 2 * JL_ROWS * JL_COLS).map_or_else(|| vec![0u8; 2 * JL_ROWS * JL_COLS], |t| t.to_vec());
+    for (i, &v) in c.perf[JL_DZ..].iter().enumerate() {
+        if v > 0 {
+            t[i] = v - 1;
+        }
+    }
+    t.chunks(0x3a)
         .enumerate()
         .map(|(n, d)| {
             let mut p = [0u8; 64];
@@ -4518,10 +4550,16 @@ mod tests {
         assert_eq!(p[1][29..37], [20, 20, 3, 3, 0, 0, 0, 0]);
         assert!(p.iter().all(|p| p[37..].iter().all(|&b| b == 0)));
         // the dead zones: all 132 places, once one is set
-        assert!(jl_dz_packets(&c).is_empty());
+        assert!(jl_dz_packets(&c, None).is_empty());
         jl_set_dead_zone(kb, &mut c, 1, 3, 12);
         assert_eq!(jl_dead_zone(kb, &c, 1), Some((3, 10)));
-        let z = jl_dz_packets(&c);
+        // keys not set here keep what the keyboard answered
+        let mut answered = vec![0u8; 264];
+        answered[2 * kb.keys[2].matrix as usize] = 7;
+        let kept = jl_dz_packets(&c, Some(&answered));
+        let at2 = 2 * kb.keys[2].matrix as usize;
+        assert_eq!(kept[at2 / 0x3a][6 + at2 % 0x3a], 7);
+        let z = jl_dz_packets(&c, None);
         assert_eq!(z.iter().map(|p| p[..6].to_vec()).collect::<Vec<_>>(), (0..5u8).map(|n| vec![1, 0x26, 1, 0, n, if n == 4 { 0x20 } else { 0x3a }]).collect::<Vec<_>>());
         let at = 2 * kb.keys[1].matrix as usize;
         assert_eq!(z[at / 0x3a][6 + at % 0x3a..][..2], [3, 10]);
