@@ -2199,6 +2199,29 @@ impl State {
                 }
             }
         }
+        // the keyboards that keep several sets of key colours (Gaoshou / game groups): which one
+        // the keyboard shows, and so which one is painted
+        let groups = kb.gaoshou_keys.len();
+        if paint && groups > 1 {
+            let cur = self.kprof.as_ref().map_or(0, |pr| pr.cfg.group(kb));
+            let st = TextStyle::new(11.0, Weight::Regular, rgb(0xdcdcdc));
+            p.text_in(Rect::new(280, 204, 50, 18), &s.s("KBD", 32), &st);
+            for g in 0..groups {
+                let r = Rect::new(334 + 24 * g as i32, 204, 22, 18);
+                let on = g == cur;
+                let free = kb.paint_groups >> g & 1 != 0;
+                p.fill(r, rgb(if on { 0x8c0000 } else if self.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
+                p.cv.frame(r, 1, rgb(if on { 0xff4d5a } else if free { 0x6e6e6e } else { 0x3c3c3c }));
+                let dim = TextStyle::new(11.0, Weight::Regular, rgb(0x7a7a7a));
+                p.text_in(r, &(g + 1).to_string(), if free || on { &st } else { &dim });
+                if self.pressed(0, r) {
+                    if let Some(pr) = &mut self.kprof {
+                        pr.cfg.set_group(kb, g);
+                    }
+                }
+            }
+        }
+        let locked = paint && self.kprof.as_ref().is_some_and(|pr| !pr.cfg.paints_group(kb)) && groups > 0;
         // 193 keys across 40 products have no usable rectangle on their photo: 139 are 0x0,
         // and the K670-RGB's entry has 14 measured against a photo that is not the one
         // shipped, one of them at (1220, 480) on a 650x211 image. A zero-area rect is never
@@ -2245,7 +2268,7 @@ impl State {
                 p.cv.frame(r, 1, WHITE);
                 hot = Some(i);
             }
-            if paint && self.pressed(0, r) {
+            if paint && !locked && self.pressed(0, r) {
                 let c = self.kpalette(kb)[self.kbrush];
                 self.kset_colour(kb, i, c);
             }
@@ -2289,6 +2312,8 @@ impl State {
             }
         }
         let line = match hot {
+            // a game group the firmware holds: shown, not painted (the driver sends no report 11)
+            _ if locked => s.s("KBD", 33),
             _ if paint => s.s("KBD", 22),
             // a key the keyboard answers outside its packed table (`kbd::hs_slot`): say so rather than
             // offer a remap that would land on another key

@@ -558,8 +558,15 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   of the speed slider (1..5 -> 5..1), [3] = the brightness slider (LightVal 0..5, shown as
   LightPercentage 0/20/40/60/80/100), and SETs it back. LedOpt<n> = `number, has speed, has
   brightness` (FUN_00409f20 shows the sliders by fields 2 and 3), names tc_led_mode<n>. No colour
-  choice. Game mode's custom groups (report 11, 0x7e bytes of 0 / 7 per key, GameCustomMask /
-  ColorCustomIndex) are not written.
+  choice. Game mode (2026-12-15, 6fccdd79 decompiled; the other builds checked in the
+  disassembly): the LedOpt at Cfg GaoshouIndex (default 1) shows one of 15 key groups,
+  nCurGameGroup (+0x145c); report 10 [1] = ColorGroupHw[group] (Cfg, 1..15 by default, no package
+  sets it; 6fccdd79 writes group + 1 outright). In that mode, on a custom group (GameCustomMask
+  bit, or with no mask group >= ColorCustomIndex, default 8), ApplySetting (flag 4) sends report
+  11 after report 10: [0] = ColorGroupHw[group], [1 + m] = 7 when matrix index m is lit in the
+  group, else 0, m < 0x7d. Defaults (FUN_004295xx): group g lights GaoshouKey<g+1> in clrGaoshou
+  (white when absent). Never read back. Ported: kbd.rs byk_game, Kbd.paint_groups; the window
+  picks the group (Keys > Colour) and paints only the custom ones.
 - BYK901 macros (2026-12-12, kbd.rs `byk_record`, `byk_macros`): ApplySetting walks the 0x7e keys;
   each macro gets the next buffer id from 1 (FUN_0042a600, up to Cfg [OPT] MacroBufferNum: 10 when
   absent, 4 on the 258a:013b keyboards) and its record (FUN_00402e90) at the next MacroBufferSize

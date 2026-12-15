@@ -188,6 +188,11 @@ pub struct Kbd {
     /// the matrix goes out only while the custom mode is on (OemDrv e4a9ef3d, de31fe08,
     /// 1c1026da: `flags & 0xc` and the mode at GaoshouIndex); KeyboardDrv sends it on every Apply
     pub gaoshou_custom_only: bool,
+    /// the groups of `gaoshou_keys` the user may paint, a bit each: all of them on the
+    /// KeyboardDrv / OemDrv 0x88 keyboards; on the BYK901 ones only the "custom" game groups,
+    /// Cfg GameCustomMask or else those from ColorCustomIndex (8 when absent) on, the others
+    /// being key sets the firmware holds
+    pub paint_groups: u16,
     /// password the keyboard answers to 05 81 (Cfg.ini PSD)
     pub psd: [u8; 6],
     pub keys: &'static [Key],
@@ -699,12 +704,40 @@ impl KbConfig {
         kb.leds.iter().position(|l| l.hw == hw).unwrap_or(0)
     }
 
-    /// Where the per-key colours the window paints start in `colours`: the KeyboardDrv keyboards
-    /// keep one set a Gaoshou group (`kd_led_matrix`), and the window paints the group the
-    /// keyboard is on, [o+2] of the general block less Cfg StartGp (0x20, no package sets it).
+    /// Where the per-key colours the window paints start in `colours`: the keyboards with
+    /// groups (`gaoshou_keys`) keep one set a group, and the window paints the one the keyboard
+    /// is on (`group`).
     pub fn colour_base(&self, kb: &Kbd) -> usize {
-        let g = self.p(kb.led_off as usize + 2).wrapping_sub(KD_START_GP) as usize;
-        if g < kb.gaoshou_keys.len() { g * MATRIX } else { 0 }
+        self.group(kb) * MATRIX
+    }
+
+    /// The group the keyboard is on, 0 for one out of range or a keyboard without groups:
+    /// [o+2] of the general block less Cfg StartGp (0x20, no package sets it) on KeyboardDrv,
+    /// byte 1 of report 10 less one on BYK901 (ColorGroupHw, 1..15 in every package).
+    pub fn group(&self, kb: &Kbd) -> usize {
+        let g = match kb.byk {
+            true => (kb.glen as usize).checked_sub(BYK_LIGHT).and_then(|r| self.general.get(r + 1)).map_or(0, |&b| b.wrapping_sub(1)),
+            false => self.p(kb.led_off as usize + 2).wrapping_sub(KD_START_GP),
+        } as usize;
+        if g < kb.gaoshou_keys.len() { g } else { 0 }
+    }
+
+    pub fn set_group(&mut self, kb: &Kbd, g: usize) {
+        if g >= kb.gaoshou_keys.len() {
+            return;
+        }
+        if kb.byk {
+            if let Some(b) = (kb.glen as usize).checked_sub(BYK_LIGHT).and_then(|r| self.general.get_mut(r + 1)) {
+                *b = g as u8 + 1;
+            }
+        } else {
+            self.set_p(kb.led_off as usize + 2, KD_START_GP + g as u8);
+        }
+    }
+
+    /// Whether the user may paint the group the keyboard is on.
+    pub fn paints_group(&self, kb: &Kbd) -> bool {
+        kb.paint_groups >> self.group(kb) & 1 != 0
     }
 
     pub fn set_mode(&mut self, kb: &Kbd, i: usize, custom: Option<usize>) {
@@ -714,7 +747,7 @@ impl KbConfig {
         // FUN_00410f70 writes [o+2] = group + StartGp on every Apply, the group starting at Cfg
         // DefGameGpIndex (0 everywhere): a keyboard whose byte is off that range gets group 0
         let g = self.p(kb.led_off as usize + 2).wrapping_sub(KD_START_GP) as usize;
-        if !kb.gaoshou_keys.is_empty() && g >= kb.gaoshou_keys.len() {
+        if !kb.byk && !kb.gaoshou_keys.is_empty() && g >= kb.gaoshou_keys.len() {
             self.set_p(kb.led_off as usize + 2, KD_START_GP);
         }
     }
@@ -776,6 +809,9 @@ pub fn merged(kb: &Kbd, current: &KbConfig, want: &KbConfig) -> KbConfig {
     new.macros = want.macros.clone();
     order_macros(kb, &mut new);
     new.set_mode(kb, want.mode(kb), kb.custom_index());
+    if !kb.gaoshou_keys.is_empty() {
+        new.set_group(kb, want.group(kb));
+    }
     for i in 0..kb.leds.len() {
         // only a mode the window actually holds something for. Taking all of them wrote the
         // window's zeroes over every mode the keyboard had, and for a product whose brightness
@@ -2007,7 +2043,10 @@ pub fn read_config(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
         let mut matrix: Vec<u32> = r[1..].chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
         matrix.resize(MATRIX, 0);
         let l = d.get_feature(10, 1 + BYK_LIGHT)?;
-        return Ok(byk_config(kb, matrix, &l[1..]));
+        let mut c = byk_config(kb, matrix, &l[1..]);
+        // report 11 is never read: the game groups start from the driver's defaults
+        c.colours = kd_default_colours(kb);
+        return Ok(c);
     }
     let general = read(d, 0x83, kb.pro, kb.glen as usize)?;
     let m = read(d, 0x84, kb.key, MATRIX * 4)?;
@@ -2322,6 +2361,11 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
             d.set_feature(&pkt, pkt.len())?;
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        // ApplySetting: after the lighting, the game group's keys
+        if let Some(pkt) = byk_game(kb, new) {
+            d.set_feature(&pkt, pkt.len())?;
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
         let (area, matrix) = byk_macros(kb, new)?;
         if let Some(area) = area {
             // ApplySetting FUN_00403210: the macro buffers before the key matrix
@@ -2511,6 +2555,25 @@ fn byk_config(kb: &Kbd, matrix: Vec<u32>, l: &[u8]) -> KbConfig {
     c
 }
 
+/// Report 11 as ApplySetting sends it (flag 4) in the game mode (the LedOpt at Cfg
+/// GaoshouIndex) on a custom group: the group's ColorGroupHw, then for matrix index m at
+/// byte 1 + m 7 when the key is lit in that group, else 0 (0x7d keys; FUN_00403210).
+fn byk_game(kb: &Kbd, new: &KbConfig) -> Option<Vec<u8>> {
+    let hw = kb.leds.get(new.mode(kb))?.hw;
+    if Some(hw) != kb.custom_hw() || kb.gaoshou_keys.is_empty() || !new.paints_group(kb) {
+        return None;
+    }
+    let base = new.colour_base(kb);
+    let mut pkt = vec![0u8; 1 + BYK_MATRIX];
+    pkt[0] = 11;
+    pkt[1] = new.group(kb) as u8 + 1;
+    for m in 0..BYK_MATRIX - 1 {
+        let c = new.colours.get(base + m).copied().unwrap_or(0);
+        pkt[2 + m] = if c != 0 && c != u32::MAX { 7 } else { 0 };
+    }
+    Some(pkt)
+}
+
 /// Report 10 as ApplySetting sends it, if it differs from what the keyboard has.
 fn byk_light(kb: &Kbd, new: &KbConfig, current: &KbConfig) -> Option<Vec<u8>> {
     let raw = (kb.glen as usize).checked_sub(BYK_LIGHT)?;
@@ -2519,6 +2582,11 @@ fn byk_light(kb: &Kbd, new: &KbConfig, current: &KbConfig) -> Option<Vec<u8>> {
     let lt = new.light(kb, i);
     let mut l = current.general.get(raw..)?.to_vec();
     l[0] = m.hw;
+    if !kb.gaoshou_keys.is_empty() {
+        // nCurGameGroup + 1 (6fccdd79), ColorGroupHw[nCurGameGroup] in the other builds, the
+        // same 1..15 in every package
+        l[1] = new.group(kb) as u8 + 1;
+    }
     if let Some(&s) = kb.speed.get(lt.speed as usize) {
         l[2] = s;
     }
@@ -3523,7 +3591,7 @@ mod tests {
             LedOpt { hw: 2, name: "b", speed: true, light: true, color: true, random: true, rgb: false },
         ];
         let kb = Kbd { glen: 0x88, pro: 0xb6, key: 0xd4, rgb: 0xb8, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
-            light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [2, 1, 0], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
+            light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [2, 1, 0], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false, paint_groups: 0 };
         let t = rgb_table(&kb, &[DEFAULT_PALETTE; 2]);
         assert_eq!(t.len(), 63);
         assert!(t[..21].iter().all(|&b| b == 0));
@@ -3546,7 +3614,7 @@ mod tests {
         ];
         static KEYS: [Key; 2] = [Key { x: 0, y: 0, w: 1, h: 1, matrix: 4, default: 4 }, Key { x: 0, y: 0, w: 1, h: 1, matrix: 5, default: 5 }];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &KEYS, leds: &LEDS,
-            light: &[0, 1, 2, 3], speed: &[0, 1, 2, 3], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: true, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
+            light: &[0, 1, 2, 3], speed: &[0, 1, 2, 3], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: true, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false, paint_groups: 0 };
         let mut c = KbConfig::blank(&kb);
         assert_eq!(c.mode(&kb), 0);
         c.set_light(&kb, 0, Light { color: COLORS as u8, speed: 2, bright: 3 });
@@ -3570,7 +3638,7 @@ mod tests {
             LedOpt { hw: 5, name: "Breathing", speed: true, light: true, color: true, random: false, rgb: false },
         ];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
-            light: &[0, 1, 2, 3], speed: &[0, 1, 2, 3], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: true, via: None, hs: None, jl: None, du: false, st: true, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
+            light: &[0, 1, 2, 3], speed: &[0, 1, 2, 3], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: true, via: None, hs: None, jl: None, du: false, st: true, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false, paint_groups: 0 };
         let mut c = KbConfig::blank(&kb);
         // FUN_00420520: mode 0 sends colour radio 1 as 7; mode 4 sends 3 as 2
         c.set_light(&kb, 0, Light { color: 0, speed: 3, bright: 2 });
@@ -3585,7 +3653,7 @@ mod tests {
     fn via_keycodes_and_colour() {
         let kb = Kbd { glen: 8 + 0x16 + 2, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &[], leds: &[],
             light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [0, 1, 2], random: 15, photo_w: 0, photo_h: 0, byk: false, xy: false,
-            via: Some(Via { cols: 16, ch: 3, bright: 1, effect: 2, speed: 3, color: 4 }), hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
+            via: Some(Via { cols: 16, ch: 3, bright: 1, effect: 2, speed: 3, color: 4 }), hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false, paint_groups: 0 };
         // QMK: LCTL(KC_C) = 0x0106, RSFT(KC_A) = 0x1204, KC_MUTE = 0xa8, KC_NO = 0
         assert_eq!(kb.code(&KFunc::Key { usage: 6, mods: 1 }), 0x0106);
         assert_eq!(kb.code(&KFunc::Key { usage: 4, mods: 0x20 }), 0x1204);
@@ -3612,7 +3680,7 @@ mod tests {
         let kb = Kbd { glen: 8 + 0x16 + 2 * LEDS.len() as u16, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6],
             keys: &NOKEYS, leds: &LEDS, light: &[0, 1, 2, 3, 4, 5], speed: &[5, 4, 3, 2, 1, 0], rgbi: [0, 1, 2],
             random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }),
-            jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
+            jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false, paint_groups: 0 };
         // what the keyboard answers: mode 1, brightness 5, speed 3 (raw), which is the K552's
         let mut c = KbConfig::new(vec![0; kb.glen as usize], vec![u32::MAX; MATRIX]);
         let find = |t: &[u8], v: u8| t.iter().position(|&x| x == v).unwrap_or(0) as u8;
@@ -3636,7 +3704,7 @@ mod tests {
         static KEYS: [Key; 1] = [Key { x: 0, y: 0, w: 1, h: 1, matrix: 8, default: 0x290202 }];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &KEYS, leds: &LEDS,
             light: &[0, 1, 2, 3, 4, 5], speed: &[5, 4, 3, 2, 1, 0], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0,
-            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
+            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false, paint_groups: 0 };
         // entries: Esc, LShift, middle button, Play/Pause (K580's default table bytes)
         for (f, c) in [(KFunc::Key { usage: 0x29, mods: 0 }, 0x290202u32), (KFunc::Key { usage: 0xe1, mods: 0 }, 0x020102),
             (KFunc::Mouse(2), 0x040101), (KFunc::Media(0xcd), 0x00cd03)] {
@@ -3685,7 +3753,7 @@ mod tests {
         ];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
             light: &[0, 1, 2, 3, 4, 5], speed: &[5, 4, 3, 2, 1, 0], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0,
-            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
+            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false, paint_groups: 0 };
         // what hs_read builds: the mode's RGB at general[1..4], "colourful" at general[4]
         let read = |rgb: u32, colourful: u8| {
             let mut c = KbConfig::new(vec![0; kb.glen as usize], vec![u32::MAX; MATRIX]);
@@ -3744,7 +3812,7 @@ mod tests {
         static KEYS: [Key; 1] = [Key { x: 0, y: 0, w: 1, h: 1, matrix: 18, default: 0x140202 }];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &KEYS, leds: &LEDS,
             light: &[0, 1, 2, 3, 4, 5], speed: &[5, 4, 3, 2, 1, 0], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0,
-            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
+            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false, paint_groups: 0 };
         assert_eq!((kb.custom_hw(), hs_slot(18), hs_colour(8)), (Some(20), Some(8), 43));
         let current = KbConfig::new(vec![0; kb.glen as usize], vec![0x140202; MATRIX]);
         let mut want = KbConfig::blank(&kb);
@@ -3773,7 +3841,7 @@ mod tests {
         ];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
             light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0,
-            byk: false, xy: false, via: None, hs: None, jl: Some(&["7153USHEXYXCPARGB"]), du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
+            byk: false, xy: false, via: None, hs: None, jl: Some(&["7153USHEXYXCPARGB"]), du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false, paint_groups: 0 };
         assert!(kb.write_only());
         let mut c = KbConfig::blank(&kb);
         // the driver's default: Wave, brightness 3, speed 3 (sent 2, 2), red
@@ -3789,7 +3857,7 @@ mod tests {
     #[test]
     fn byk_codes_match_the_driver_encoder() {
         let kb = Kbd { glen: 0, pro: 0, key: 0, rgb: 0, led_off: 0, psd: [0; 6], keys: &[], leds: &[], light: &[], speed: &[],
-            rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: true, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
+            rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: true, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false, paint_groups: 0 };
         // FUN_00402b30: mouse 0x11 -> f010, 0x14 -> f410; media 0x21 -> 0x83010001; Fn
         assert_eq!(kb.code(&KFunc::Mouse(0)), 0xf010);
         assert_eq!(kb.code(&KFunc::Mouse(3)), 0xf410);
@@ -3808,7 +3876,7 @@ mod tests {
             LedOpt { hw: 21, name: "custom", speed: false, light: false, color: false, random: false, rgb: false },
         ];
         let kb = Kbd { glen: 0x88, pro: 0xb6, key: 0xd4, rgb: 0xb8, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
-            light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false };
+            light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false, paint_groups: 0 };
         let current = KbConfig::new((0..0x88).map(|i| i as u8).collect(), vec![7; MATRIX]);
         let mut want = KbConfig::blank(&kb);
         want.matrix[3] = 0x1d010000;
@@ -4261,6 +4329,35 @@ mod tests {
             for &u in USAGES.iter().filter(|&&u| !(0x68..=0x73).contains(&u)) {
                 assert!(byk_recordable(u), "{u:#04x}");
             }
+        }
+
+        /// Game mode on a custom group: report 11 is the group's number and 7 / 0 a key, and
+        /// report 10 carries the group; on one of the firmware's groups nothing is painted.
+        #[test]
+        fn byk_game_groups_follow_the_driver() {
+            let kb = crate::models::MODELS.iter().find(|m| m.name == "K718GB-R").and_then(|m| m.kb).unwrap();
+            assert_eq!((kb.custom_hw(), kb.gaoshou_keys.len(), kb.paint_groups), (Some(2), 15, 0x7f00));
+            let mut l = vec![0u8; BYK_LIGHT];
+            l[..4].copy_from_slice(&[2, 1, 3, 5]);
+            let mut c = byk_config(kb, vec![0; MATRIX], &l);
+            c.colours = kd_default_colours(kb);
+            assert_eq!(c.group(kb), 0);
+            assert!(byk_game(kb, &c).is_none(), "group 1 is the firmware's");
+            c.set_group(kb, 8);
+            assert!(c.paints_group(kb));
+            let k = kb.keys.iter().find(|k| k.matrix > 0).unwrap().matrix as usize;
+            c.colours[8 * MATRIX + k] = 0x00ff00;
+            let pkt = byk_game(kb, &c).unwrap();
+            assert_eq!(pkt.len(), 1 + BYK_MATRIX);
+            assert_eq!(&pkt[..2], &[11, 9]);
+            assert_eq!(pkt[2 + k], 7);
+            assert_eq!(pkt.iter().skip(2).filter(|&&b| b != 0).count(), 1);
+            let cur = byk_config(kb, vec![0; MATRIX], &l);
+            let pkt = byk_light(kb, &merged(kb, &cur, &c), &cur).unwrap();
+            assert_eq!(pkt[..3], [10, 2, 9]);
+            let other = kb.leds.iter().position(|m| m.hw == 1).unwrap();
+            c.set_mode(kb, other, kb.custom_index());
+            assert!(byk_game(kb, &c).is_none(), "not in game mode");
         }
 
         /// Report 10 read into the mode and its sliders, and written back with only the four
