@@ -674,7 +674,7 @@ mod tests {
         // the mouse that ships in the K654-RGB / K670-RGB / K771BGP / K774-WL combos,
         // whose 320f:221c and 221d were in no entry (du_mouse_entry.py), and the K598P, whose
         // Cfg has no PSD (its driver then skips the password: an all-zero `psd`)
-        assert_eq!(MODELS.len(), 399);
+        assert_eq!(MODELS.len(), 400);
         let k598p = by_key("k598p").and_then(|m| m.kb).unwrap();
         assert_eq!(k598p.psd, [0; 6]);
         assert!(k598p.mbuf_left && k598p.gaoshou_planes == [2, 1, 0] && k598p.gaoshou_custom_only);

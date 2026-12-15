@@ -233,6 +233,8 @@ impl Kbd {
             du_code(f)
         } else if self.mg {
             mg_code(f)
+        } else if self.jl.is_some() {
+            jl_code(f)
         } else {
             f.encode()
         }
@@ -251,15 +253,17 @@ impl Kbd {
             du_func(c)
         } else if self.mg {
             mg_func(c)
+        } else if self.jl.is_some() {
+            jl_func(c)
         } else {
             KFunc::decode(c)
         }
     }
 
-    /// Macros reach the keyboard by a write of its own (VIA, xyui, HidServ, KeyboardDrv): the G5 blocks hold theirs
-    /// in `g5_write`, every other family is refused one in `code`.
-    fn takes_macros(&self) -> bool {
-        self.via.is_some() || self.xy && !self.st || self.hs.is_some() || self.du || self.mg || self.mbuf > 0
+    /// Macros reach the keyboard by a write of its own (VIA, xyui, HidServ, duilib, K729RGB-M, Jieli,
+    /// KeyboardDrv): the G5 blocks hold theirs in `g5_write`, every other family is refused one in `code`.
+    pub fn takes_macros(&self) -> bool {
+        self.via.is_some() || self.xy && !self.st || self.hs.is_some() || self.du || self.mg || self.jl.is_some() || self.mbuf > 0
     }
 
     /// Key combinations can be assigned.
@@ -609,6 +613,56 @@ fn mg_func(c: u32) -> KFunc {
         0x20 if v == 0 && b.count_ones() == 1 && b < 0x20 => KFunc::Mouse(b.trailing_zeros() as u8),
         0x30 => KFunc::Media((c >> 8) as u16),
         0xf0 if c == 0x01fff0 => KFunc::Fn,
+        _ => KFunc::Raw(c),
+    }
+}
+
+/// Jieli key entry [type, b1, b2, b3] as little-endian u32 (FUN_004a0120, the app's Apply): key
+/// [00 usage], Fn [01] (what the app writes for the Fn key, Dec -10), disabled [00 00 00 00],
+/// combination [13 modifier usage, key] or [13 modifier, modifier, key] (FUN_004b1580: the first
+/// two modifiers of the mask, lowest bit first), consumer function [07 n] (FUN_004b1390,
+/// `JL_MEDIA`), mouse button [12 00 mask] (FUN_004b14e0: left 1, right 2, middle 4, back 8,
+/// forward 0x10). A macro is kept as `macro_code` and becomes [10 Dec slot] on Apply (`jl_tables`).
+const JL_MEDIA: [(u8, u16); 15] = [
+    (0x10, 0xe9), (0x11, 0xea), (0x12, 0xe2), (0x13, 0xcd), (0x14, 0xb5), (0x15, 0xb6), (0x16, 0xb7), (0x17, 0x183),
+    (0x30, 0x192), (0x32, 0x194), (0x34, 0x18a), (0x23, 0x223), (0x20, 0x221), (0x38, 0x6f), (0x39, 0x70),
+];
+
+fn jl_code(f: &KFunc) -> u32 {
+    match *f {
+        KFunc::Key { usage, mods: 0 } => (usage as u32) << 8,
+        KFunc::Key { usage, mods } => {
+            let m: Vec<u32> = (0..8).filter(|b| mods >> b & 1 != 0).map(|b| 0xe0 + b).collect();
+            match m[..] {
+                [a] => 0x13 | a << 8 | (usage as u32) << 16,
+                [a, b] => 0x13 | a << 8 | b << 16 | (usage as u32) << 24,
+                _ => u32::MAX,
+            }
+        }
+        KFunc::Media(u) => JL_MEDIA.iter().find(|m| m.1 == u).map_or(u32::MAX, |m| 7 | (m.0 as u32) << 8),
+        KFunc::Mouse(n) if n < 5 => 0x12 | 1 << (16 + n),
+        KFunc::Fn => 1,
+        KFunc::Disabled => 0,
+        KFunc::Macro(i) => macro_code(i),
+        KFunc::Raw(c) => c,
+        KFunc::Mouse(_) => u32::MAX,
+    }
+}
+
+fn jl_func(c: u32) -> KFunc {
+    if let Some(i) = macro_index(c) {
+        return KFunc::Macro(i);
+    }
+    let [t, a, b, k] = c.to_le_bytes();
+    let modifier = |u: u8| (0xe0..=0xe7).contains(&u);
+    match t {
+        _ if c == 0 => KFunc::Disabled,
+        1 if c == 1 => KFunc::Fn,
+        0 if b == 0 && k == 0 => KFunc::Key { usage: a, mods: 0 },
+        7 if b == 0 && k == 0 => JL_MEDIA.iter().find(|m| m.0 == a).map_or(KFunc::Raw(c), |m| KFunc::Media(m.1)),
+        0x12 if a == 0 && k == 0 && b.count_ones() == 1 && b < 0x20 => KFunc::Mouse(b.trailing_zeros() as u8),
+        0x13 if modifier(a) && modifier(b) && k != 0 => KFunc::Key { usage: k, mods: 1 << (a - 0xe0) | 1 << (b - 0xe0) },
+        0x13 if modifier(a) && k == 0 => KFunc::Key { usage: b, mods: 1 << (a - 0xe0) },
         _ => KFunc::Raw(c),
     }
 }
@@ -2369,6 +2423,9 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
             d.write_report(&p)?;
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
+        if !kb.keys.is_empty() {
+            jl_write_tables(d, kb, new)?;
+        }
         return Ok(());
     }
     if kb.xy {
@@ -3391,6 +3448,218 @@ fn st_colour(mode: u8, c: u8) -> u8 {
     map.iter().find(|m| m.0 == c).map_or(c, |m| m.1)
 }
 
+// ------------------------------------------------------------------ Jieli key table and macros
+//
+// FUN_004a0120, the app's Apply. The key table is 6 rows of 22 entries (`Key::matrix` = row * 22 +
+// column, from EveryKeyInfo_Row01..06 of the KeyInfo layout), four bytes each (`jl_code`), sent
+// twice: the base layer (byte 2 of the packets 0) and the Fn layer (2), which this app sends as the
+// driver does with nothing bound on it, every key its own Dec. App command 0x17, 0x18 on the wire
+// (witmodSdk adds one to every command): `01 18 LAYER 00 N LEN` and fourteen entries a packet (LEN
+// 0x38, the last packet the rest), with no answer waited for (FUN_004b1170).
+//
+// A key bound to a macro is [10 Dec slot 00], the slots numbered from 0 in the order of the table,
+// and its macro goes out (FUN_004b19d0) the moment its entry is made: app command 0x18, `01 19 SLOT
+// 00 N LEN` in five packets of a 0x100 block, an 8-byte header [00 mode-1 00 events*4 00 repeat 00 00]
+// (modes 1 once, 2 `repeat` times, 3 until pressed again, 4 while held) and 62 events of four bytes:
+// code (HID usage, or the mouse button 1 left 2 right 4 middle), type (pressed << 4 | mouse), the
+// wait after it (FUN_004b26f0 waits for the answer to each packet, 100 ms, up to four sends).
+// Then, 400 ms on, every slot left up to the tenth is emptied the same way. The driver goes on to
+// empty the advanced keys and write SnapTap (magnetic keyboards); this app does not touch them.
+
+const JL_ROWS: usize = 6;
+const JL_COLS: usize = 22;
+pub const JL_MACRO_SLOTS: usize = 10;
+const JL_MACRO_DATA: usize = 0xf8;
+/// Events a macro block holds.
+pub const JL_MACRO_EVENTS: usize = JL_MACRO_DATA / 4;
+
+/// One step of a Jieli Apply.
+#[derive(Clone, Debug, PartialEq)]
+pub enum JlStep {
+    /// a packet sent as it is
+    Send([u8; 64]),
+    /// a packet whose answer is waited for (FUN_004b26f0)
+    Ack([u8; 64]),
+    Sleep(u64),
+}
+
+/// A wait as the driver writes it (FUN_004b19d0): under 0x100 as it is, otherwise its decimal
+/// digits read as hex, the first one or two then the last two (300 ms is `03 00`).
+fn jl_delay(ms: u32) -> [u8; 2] {
+    let ms = ms.min(9999);
+    if ms < 0x100 {
+        return [0, ms as u8];
+    }
+    let t = ms.to_string();
+    let hex = |s: &str| u8::from_str_radix(s, 16).unwrap_or(0);
+    [hex(&t[..t.len() - 2]), hex(&t[t.len() - 2..])]
+}
+
+/// The window's macro as the driver's events: a delay goes with the event before it.
+pub fn jl_macro_events(m: &crate::model::Macro) -> Option<Vec<[u8; 4]>> {
+    use crate::model::Action;
+    const BUTTONS: [(&str, u8); 3] = [("Mouse Left", 1), ("Mouse Right", 2), ("Mouse Middle", 4)];
+    let mut v: Vec<(u8, u8, u32)> = Vec::new();
+    for s in &m.steps {
+        let down = match s.action {
+            Action::Delay => {
+                v.last_mut()?.2 += s.ms;
+                continue;
+            }
+            Action::Down => 0x10,
+            Action::Up => 0,
+        };
+        v.push(match BUTTONS.iter().find(|b| b.0 == s.key) {
+            Some(&(_, bit)) => (bit, down | 1, 0),
+            None => (crate::device::key_usage(&s.key)?, down, 0),
+        });
+    }
+    (!v.is_empty() && v.len() <= JL_MACRO_EVENTS).then(|| {
+        v.iter()
+            .map(|&(c, t, ms)| {
+                let [h, l] = jl_delay(ms);
+                [c, t, h, l]
+            })
+            .collect()
+    })
+}
+
+/// The five packets of macro slot `slot`: `m`, or emptied with none.
+pub fn jl_macro_packets(slot: u8, m: Option<&crate::model::Macro>) -> Option<Vec<[u8; 64]>> {
+    use crate::model::PlayMode;
+    let mut b = [0u8; 8 + JL_MACRO_DATA];
+    if let Some(m) = m {
+        let ev = jl_macro_events(m)?;
+        let (mode, repeat) = match m.mode {
+            PlayMode::Loop if m.loops > 1 => (2, m.loops.min(255) as u8),
+            PlayMode::Loop => (1, 1),
+            PlayMode::Toggle => (3, 1),
+            PlayMode::WhileHeld => (4, 1),
+        };
+        b[..8].copy_from_slice(&[0, mode - 1, 0, (ev.len() * 4) as u8, 0, repeat, 0, 0]);
+        for (i, e) in ev.iter().enumerate() {
+            b[8 + 4 * i..12 + 4 * i].copy_from_slice(e);
+        }
+    }
+    // packet 0 the header and the first 0x32 event bytes, 1-3 0x3a each, 4 the last 0x18; an
+    // emptied slot is all zeros, its lengths the same
+    let parts = [(0, 0x3a), (0x3a, 0x3a), (0x74, 0x3a), (0xae, 0x3a), (0xe8, 0x18)];
+    Some(
+        parts
+            .iter()
+            .enumerate()
+            .map(|(n, &(at, len))| {
+                let mut p = [0u8; 64];
+                p[..6].copy_from_slice(&[1, 0x19, slot, 0, n as u8, len as u8]);
+                if m.is_some() {
+                    p[6..6 + len].copy_from_slice(&b[at..at + len]);
+                }
+                p
+            })
+            .collect(),
+    )
+}
+
+/// The entry of table position `pos` with nothing bound on it (FUN_004a0120): the key's default,
+/// or, off the layout, zeros (but the knob of the K714 / K721 family, positions 0x10-0x15).
+fn jl_unbound(kb: &Kbd, pos: usize) -> u32 {
+    if let Some(k) = kb.keys.iter().find(|k| k.matrix as usize == pos) {
+        return k.default;
+    }
+    let knob = ["7272USXYXNCYHERGB", "7272USXYXNHJHERGB", "7272USZAXNHJHERGB", "7502USHEXYXREHJARGB"];
+    let fixed = [0x1207, 0x1107, 0x1007, 0x0202, 0x0103, 0x0003];
+    match kb.jl {
+        Some(names) if names.iter().any(|n| knob.contains(n)) && (0x10..0x16).contains(&pos) => fixed[pos - 0x10],
+        _ => 0,
+    }
+}
+
+/// The key's Dec (capped at 0xff) back from its default entry, as a macro entry carries it.
+fn jl_dec(unbound: u32) -> u8 {
+    match unbound.to_le_bytes() {
+        [7, 0x12, ..] => 0x7f,
+        [7, 0x11, ..] => 0x81,
+        [7, 0x10, ..] => 0x80,
+        [7, 0x32, ..] => 0xd7,
+        // the Fn key, Dec -10
+        [1, ..] => 0xf6,
+        [_, d, ..] => d,
+    }
+}
+
+/// Everything an Apply sends a Jieli keyboard after its lighting, in the driver's order.
+pub fn jl_tables(kb: &Kbd, c: &KbConfig) -> std::io::Result<Vec<JlStep>> {
+    let mut steps = Vec::new();
+    let mut slot = 0u8;
+    for (layer, base) in [(0u8, true), (2, false)] {
+        let mut data = Vec::new();
+        let mut n = 0u8;
+        for pos in 0..JL_ROWS * JL_COLS {
+            let unbound = jl_unbound(kb, pos);
+            let key = kb.keys.iter().find(|k| k.matrix as usize == pos);
+            let code = match key.map(|k| c.matrix[k.matrix as usize]) {
+                Some(v) if base && v != u32::MAX => v,
+                _ => unbound,
+            };
+            let e = match macro_index(code).filter(|_| key.is_some()) {
+                Some(i) => {
+                    let m = c.macros.get(i as usize).ok_or_else(|| std::io::Error::other("a key plays a macro the profile does not hold"))?;
+                    if slot as usize >= JL_MACRO_SLOTS {
+                        return Err(std::io::Error::other(format!("more keys play a macro than the keyboard's {JL_MACRO_SLOTS} macro slots")));
+                    }
+                    let p = jl_macro_packets(slot, Some(m)).ok_or_else(|| std::io::Error::other(format!("the macro \"{}\" can not be sent to this keyboard", m.name)))?;
+                    steps.extend(p.into_iter().map(JlStep::Ack));
+                    let dec = jl_dec(unbound);
+                    slot += 1;
+                    [0x10, dec, slot - 1, 0]
+                }
+                None => code.to_le_bytes(),
+            };
+            data.extend_from_slice(&e);
+            if data.len() == 0x38 || pos == JL_ROWS * JL_COLS - 1 {
+                let mut p = [0u8; 64];
+                p[..6].copy_from_slice(&[1, 0x18, layer, 0, n, data.len() as u8]);
+                p[6..6 + data.len()].copy_from_slice(&data);
+                steps.push(JlStep::Send(p));
+                data.clear();
+                n += 1;
+            }
+        }
+    }
+    steps.push(JlStep::Sleep(400));
+    for s in slot..JL_MACRO_SLOTS as u8 {
+        steps.extend(jl_macro_packets(s, None).into_iter().flatten().map(JlStep::Ack));
+    }
+    Ok(steps)
+}
+
+fn jl_write_tables(d: &Device, kb: &Kbd, c: &KbConfig) -> std::io::Result<()> {
+    for st in jl_tables(kb, c)? {
+        match st {
+            JlStep::Send(p) => {
+                d.write_report(&p)?;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            JlStep::Ack(p) => {
+                'send: for _ in 0..4 {
+                    while d.read_report(0)?.is_some() {}
+                    d.write_report(&p)?;
+                    let until = std::time::Instant::now() + std::time::Duration::from_millis(100);
+                    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+                        match d.read_report(left.as_millis().max(1) as i32)? {
+                            Some(r) if r.len() > 1 && r[1] == p[1] => break 'send,
+                            Some(_) => continue,
+                            None => break,
+                        }
+                    }
+                }
+            }
+            JlStep::Sleep(ms) => std::thread::sleep(std::time::Duration::from_millis(ms)),
+        }
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------ xyui keyboard macros
 //
 // Twelve macro slots beside the ten simple ones (FUN_0040dfb0, the driver's Apply): `07 fb 01`
@@ -3975,6 +4244,103 @@ mod tests {
         assert_eq!(p[62..], [0x12, 0x34]);
         c.set_light(&kb, 1, Light { color: COLORS as u8, speed: 4, bright: 4 });
         assert_eq!(jl_light(&kb, &c, &[DEFAULT_PALETTE; 2], 0).unwrap()[16], 1);
+    }
+
+    /// The entries FUN_004a0120 writes for each kind of binding.
+    #[test]
+    fn jl_codes_are_the_drivers_entries() {
+        let kb = crate::models::MODELS.iter().find(|m| m.key == "k617rgb-mp-k617ggb-rgb-mp").and_then(|m| m.kb).expect("K617RGB-MP");
+        let e = |f: KFunc| kb.code(&f).to_le_bytes();
+        assert_eq!(e(KFunc::Key { usage: 4, mods: 0 }), [0, 4, 0, 0]);
+        // Ctrl+C and Ctrl+Shift+Esc (FUN_004b1580: the modifiers lowest bit first)
+        assert_eq!(e(KFunc::Key { usage: 6, mods: 1 }), [0x13, 0xe0, 6, 0]);
+        assert_eq!(e(KFunc::Key { usage: 0x29, mods: 3 }), [0x13, 0xe0, 0xe1, 0x29]);
+        assert_eq!(kb.code(&KFunc::Key { usage: 4, mods: 7 }), u32::MAX, "three modifiers do not fit");
+        assert_eq!(e(KFunc::Media(0xe9)), [7, 0x10, 0, 0]);
+        assert_eq!(e(KFunc::Media(0x194)), [7, 0x32, 0, 0]);
+        assert_eq!(kb.code(&KFunc::Media(0x224)), u32::MAX, "no Web back in the driver's list");
+        assert_eq!(e(KFunc::Mouse(2)), [0x12, 0, 4, 0]);
+        assert_eq!(e(KFunc::Mouse(4)), [0x12, 0, 0x10, 0]);
+        assert_eq!(e(KFunc::Fn), [1, 0, 0, 0]);
+        assert_eq!(e(KFunc::Disabled), [0, 0, 0, 0]);
+        for f in [KFunc::Key { usage: 4, mods: 0 }, KFunc::Key { usage: 6, mods: 1 }, KFunc::Key { usage: 0x29, mods: 0x11 },
+            KFunc::Media(0x70), KFunc::Mouse(3), KFunc::Fn, KFunc::Disabled, KFunc::Macro(2)] {
+            assert_eq!(kb.func(kb.code(&f)), f);
+        }
+        // the layout's own defaults: Esc, the Fn key (Dec -10)
+        let key = |pos: u8| kb.keys.iter().find(|k| k.matrix == pos).unwrap().default;
+        assert_eq!(key(22), 0x29 << 8);
+        assert_eq!(kb.func(key(5 * 22 + 10)), KFunc::Fn);
+        assert!(kb.takes_macros());
+    }
+
+    #[test]
+    fn jl_tables_follow_the_driver() {
+        use crate::model::{Action, Macro, MacroStep, PlayMode};
+        let kb = crate::models::MODELS.iter().find(|m| m.key == "k617rgb-mp-k617ggb-rgb-mp").and_then(|m| m.kb).expect("K617RGB-MP");
+        let mut c = KbConfig::blank(kb);
+        let sends = |st: &[JlStep]| st.iter().filter_map(|s| if let JlStep::Send(p) = s { Some(*p) } else { None }).collect::<Vec<_>>();
+        let acks = |st: &[JlStep]| st.iter().filter_map(|s| if let JlStep::Ack(p) = s { Some(*p) } else { None }).collect::<Vec<_>>();
+        let st = jl_tables(kb, &c).unwrap();
+        let s = sends(&st);
+        // 132 entries a layer: nine packets of fourteen and one of six, base layer then Fn layer
+        assert_eq!(s.len(), 20);
+        assert_eq!(s[0][..6], [1, 0x18, 0, 0, 0, 0x38]);
+        assert_eq!(s[9][..6], [1, 0x18, 0, 0, 9, 0x18]);
+        assert_eq!(s[10][..6], [1, 0x18, 2, 0, 0, 0x38]);
+        assert!(s[0][6..].iter().all(|&b| b == 0), "row 1 of the 61-key layout is empty");
+        // Esc, position 22: packet 1, entry 8
+        assert_eq!(s[1][6 + 8 * 4..6 + 9 * 4], [0, 0x29, 0, 0]);
+        assert_eq!(s[1][6..], s[11][6..], "the Fn layer as the driver leaves it");
+        // nothing bound: 400 ms, then all ten macro slots emptied, five packets each
+        assert_eq!(st.iter().position(|s| *s == JlStep::Sleep(400)), Some(20));
+        let a = acks(&st);
+        assert_eq!(a.len(), 50);
+        assert_eq!(a[0][..6], [1, 0x19, 0, 0, 0, 0x3a]);
+        assert_eq!(a[49][..6], [1, 0x19, 9, 0, 4, 0x18]);
+        assert!(a.iter().all(|p| p[6..].iter().all(|&b| b == 0)));
+
+        // a macro on A (position 3 * 22 + 2) and Esc remapped to B
+        let st = |a: Action, k: &str, ms: u32| MacroStep { action: a, key: k.into(), ms };
+        let mut m = Macro::new("m");
+        m.steps = vec![st(Action::Down, "LCtrl", 0), st(Action::Delay, "", 300), st(Action::Down, "Mouse Right", 0),
+            st(Action::Delay, "", 1234), st(Action::Up, "Mouse Right", 0), st(Action::Up, "LCtrl", 0), st(Action::Delay, "", 20)];
+        m.mode = PlayMode::Loop;
+        m.loops = 3;
+        c.set_macro(3 * 22 + 2, &m);
+        c.matrix[22] = kb.code(&KFunc::Key { usage: 5, mods: 0 });
+        let steps = jl_tables(kb, &c).unwrap();
+        let (s, a) = (sends(&steps), acks(&steps));
+        // the macro goes out before the packet that carries its key
+        assert!(matches!(steps[..6], [JlStep::Send(_), JlStep::Send(_), JlStep::Send(_), JlStep::Send(_), JlStep::Ack(_), JlStep::Ack(_)]));
+        assert_eq!(s[1][6 + 8 * 4..6 + 9 * 4], [0, 5, 0, 0]);
+        assert_eq!(s[4][6 + 12 * 4..6 + 13 * 4], [0x10, 4, 0, 0]);
+        assert_eq!(s[14][6 + 12 * 4..6 + 13 * 4], [0, 4, 0, 0], "the Fn layer keeps A");
+        assert_eq!(a[0][..14], [1, 0x19, 0, 0, 0, 0x3a, 0, 1, 0, 16, 0, 3, 0, 0]);
+        assert_eq!(a[0][14..30], [0xe0, 0x10, 3, 0, 2, 0x11, 0x12, 0x34, 2, 1, 0, 0, 0xe0, 0, 0, 20]);
+        assert_eq!(a[1][..6], [1, 0x19, 0, 0, 1, 0x3a]);
+        // slots 1-9 emptied
+        assert_eq!(a.len(), 50);
+        assert_eq!(a[5][..6], [1, 0x19, 1, 0, 0, 0x3a]);
+        assert_eq!(jl_delay(255), [0, 0xff]);
+        assert_eq!(jl_delay(256), [2, 0x56]);
+        assert_eq!(jl_delay(9999), [0x99, 0x99]);
+
+        // eleven keys on a macro: one more than the slots
+        for k in kb.keys.iter().take(11) {
+            c.set_macro(k.matrix as usize, &m);
+        }
+        assert!(jl_tables(kb, &c).is_err());
+    }
+
+    /// The K714 / K721 knob, off the layout, holds fixed entries at 0x10-0x15.
+    #[test]
+    fn jl_knob_entries_are_the_drivers() {
+        let kb = crate::models::MODELS.iter().find(|m| m.key == "k714wob-rgb-m").and_then(|m| m.kb).expect("K714WOB-RGB-M");
+        let st = jl_tables(kb, &KbConfig::blank(kb)).unwrap();
+        let JlStep::Send(p) = st[1] else { panic!() };
+        // positions 14..27: 0x10 is entry 2
+        assert_eq!(p[6 + 2 * 4..6 + 8 * 4], [7, 0x12, 0, 0, 7, 0x11, 0, 0, 7, 0x10, 0, 0, 2, 2, 0, 0, 3, 1, 0, 0, 3, 0, 0, 0]);
     }
 
     #[test]
