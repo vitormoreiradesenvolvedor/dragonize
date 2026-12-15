@@ -704,6 +704,13 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   index (dlg_main.xml cmb_led_mode data - 1). Colour order of the radios assumed = XY_PALETTE.
 - Media keys: the driver's funkey codes are consumer usages (config.xml 0c00xx); their slot value
   was not traced, so Dragonize does not offer them on these keyboards.
+- Macros (checked 2026-12-15, K513RGB.exe of 524-_K513-RGB): the only code sending `07 fa` (key
+  slot) and `07 f1` (macro block: 0xa8 bytes `PROFILE+1 SLOT KEY COUNT ..`, 28 reports, 8 ms apart,
+  slots at +0x430 / +0x43c of the device object) is FUN_0041f770, and nothing reaches it: no call or
+  jmp in the disassembly, its address nowhere in the file. The driver remaps keys and plays macros
+  through the vhidflt filter instead, so it never writes a macro to the keyboard and Dragonize
+  offers none (Kbd.st). The `fa` slot writes Dragonize does send come from that same unreached
+  function: only the keyboard itself can confirm them.
 
 ## QMK/VIA keyboards (K717-PRO, K715-PRO, K742, K754, K751)
 - Only the VIA definition .json ships. `fleet/gen_via.py` -> emu/via_kbd.json (+ drawn photo):
@@ -873,6 +880,16 @@ the Borland register arguments: read call sites with gs/Disasm.java / Callers.ja
   (+0x8ba) / Breath Speed (+0x8b9), both 0..3 (0x40b22d / 0x40b32c). Breath Mode with speed > 0
   sends level 3 + its speed, else the level + speed 0. Same tables in the M688 exe; the M691's
   skin has no Light / Breath controls.
+- Key records (FUN_00408398, decompile redone 2026-12-15 from 288-MIRAGE_M690): each key's 0x58-byte
+  entry (0x654cbc + key * 0x58 + profile * 0x8ec) holds at +0x25 a 0x33-byte record `CAT MENU CODE k N
+  N^5a M0..M4 E0..E39`; CODE != 0 sends `53 k ff a5 T[CODE]`, N = 0 `53 k 0 0 0 0`, else `51` from
+  byte 3 (k N N^5a M0..M4 then the events through T = table 0x62ab09: IBM key numbers, b5..b9 mouse
+  buttons, 9e..a7 media) and `52 80`. Bit i of M = event i presses. The combo / fire / macro
+  manager / select macro dialogs (FUN_00408860 -> FUN_00416ee0, copy at 0x659870) append events
+  with FUN_00414880 (key, press), up to 0x28: no delays reach the mouse. Menu templates
+  0x62a18c (47 x 0x33): e.g. Copy = `05 24 00 00 04 5e 03 .. 7f 03 03 7f` (LCtrl, C, C, LCtrl),
+  double click = `00 10 .. 04 5e 05 .. 87 87 87 87`, Disable = `08 38 00 00 01 5b` + one 0.
+  Integrated: mo.rs keys / combos `[3, usage, mods]`, macros `[5, n]` + events in blocks.
 
 ## libdc mice (Qt + CEF qcef.exe, HTML UI view/, libdc.dll Delphi; M805 "FRC-ZYB", M906 "FRC-ZMA"; 04d9:b0d2)
 Decompile ghidra/out/libdc.c. Exports dcWrite / dcWriteProp / dcReadProp -> FUN_00500c0c / 00500df8 /
@@ -999,6 +1016,15 @@ sino.rs s8832_*: reads 4 + 8, writes 4, 8, 6. Not on hardware.
   profile * 0x200), 0xa0 (0x400 at profile * 0x400: switch performance table), 0xa1 / 0xa3 / 0xa5 / 0xa7,
   0xd macros, 0xdd / 0xde, 0xee. SQLite tables (t_light_data, t_key_perf_data ...) name the fields.
 - Generator `fleet/gen_mg.py`: 22 effects (music and per-key left out). Lighting only. Not hardware-verified.
+- Key map (decompile redone 2026-12-15, "Redragon Driver.exe" of 811-OTIIM_MAGNETIC_K729RGB-M): FUN_0042bab0
+  sends 1, reads the map with 7 (10 x 0x38 = 0x200 from 0), patches each key, writes it with 9 at profile *
+  0x200 (10 reports, the last 8 bytes), then 2. 3 bytes a key (FUN_0042e290): type 1 `10 00 00`, 2 key `10
+  modbit usage` (a modifier alone `10 bit 00`; bits by FUN_0046bb00: e0 1 .. e7 0x80), 3 macro `70 n mode`, 5
+  mouse `20 bit 00` (UI 1 L, 2 M -> 4, 3 R -> 2, 7 fwd 0x10, 8 back 8, 4 `20 01 01`), wheel `21 00 01 / ff`,
+  6 consumer `30 lo hi`, 0xc `f0 lo hi`, 0xe..0x13 `90..95 id ..`. Not ported: the slot of each key is
+  `map[+0x9d4][item+0xc] -> +0x14`, filled outside the layout parser; the layouts' key_index / light_index are
+  parsed with _wtoi and the result dropped (0x432a3f, 0x432a85), and in K729RGB-M.xml / ET-7452-UK.xml they
+  repeat (Esc, PtSc, ScLk, Pause all 16), so they cannot stand in for it.
 
 ## Still unsupported (2026-11-06)
 - M601-3 / S101-3 (Config.exe + hid.exe + REDRAGON_MOUSE.sys, PixArt 093a:2530): a kernel filter driver
@@ -1385,6 +1411,13 @@ settings, 07 / 09 key table, 0a / 0b key table of keyboards per profile (offset 
 - No command reads the image back.
 
 Not emulated (the image is built from the JSON objects); du.rs follows the disassembly.
+
+Keyboards (K719-RGB-PRO.exe of 83-GALATIN_PRO_K719WG-RGB-PRO, checked 2026-12-15): the same
+keyset UI builds `70 n mode` / `71 n times` (case 9 of the CONCAT12 switch). CEevisionKeyboardDevice
+numbers the macros over the key table by first appearance (FUN_004a0060) and its vtable slot 166,
+FUN_004a0670, lays out the very image above (`aa 55`, length, N, offsets from 0x10, count + 2 unset
++ 4 bytes an event through FUN_0044e210) and sends it with FUN_00483110 = command 0x15 from 0 in
+chunks of the device's size, between 01 and 02; refused past info [6] * 0x80. kbd.rs `du_macros`.
 
 ## xyui mouse lighting (DeviceDriver.exe b7c5782d, M821-AIR; XYUI.dll; 2026-12-12)
 - FUN_0042c060 sends the current mode's t_light_data row: `fc MODE-1 brightness speed colorful
