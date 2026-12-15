@@ -743,8 +743,9 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   ledmode.xml paints red green blue yellow magenta cyan white = XY_PALETTE. bar_color0 (auto)
   and the hidden black bar_color00 are not in the vectors. Direction: radio_direction_left
   0x10039 = 1, right 0x1003a = 2 (`(place == 1) + 1`).
-- Media keys: the driver's funkey codes are consumer usages (config.xml 0c00xx); their slot value
-  was not traced, so Dragonize does not offer them on these keyboards.
+- Media keys: the driver's funkey codes are consumer usages (config.xml 0c00xx). There is no slot
+  value to trace: the driver never sends a key's function to the keyboard (below, the filter
+  does the remapping), so Dragonize does not offer them on these keyboards.
 - Macros (checked 2026-12-15, K513RGB.exe of 524-_K513-RGB): the only code sending `07 fa` (key
   slot) and `07 f1` (macro block: 0xa8 bytes `PROFILE+1 SLOT KEY COUNT ..`, 28 reports, 8 ms apart,
   slots at +0x430 / +0x43c of the device object) is FUN_0041f770, and nothing reaches it: no call or
