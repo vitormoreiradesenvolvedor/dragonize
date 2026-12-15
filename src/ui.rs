@@ -1418,6 +1418,9 @@ impl State {
             p.len()
         };
         let mut switch = ports > 1;
+        // where a press switches devices; a window drag started there takes the pointer and
+        // the release never comes back, so the click did nothing (issue #106)
+        let mut switch_at = if switch { vec![name_r] } else { Vec::new() };
         if switch {
             // the empty strip left of the minimise and close buttons: under the product name,
             // where this label sat before, it covered the skin's own lettering and read as part
@@ -1430,6 +1433,7 @@ impl State {
             p.fill(chip, rgb(if hot { 0x8c0000 } else { 0x242424 }));
             p.cv.frame(chip, 1, rgb(if hot { 0xff4d5a } else { 0x6e6e6e }));
             p.text_in(chip, &label, &st);
+            switch_at.push(chip);
             switch = self.clicked(0, chip);
         }
         if self.top() == 0 && (switch || self.clicked(0, name_r)) {
@@ -1443,7 +1447,7 @@ impl State {
             let m = self.inp.mouse;
             let content = Rect::ltrb(62, 142, 737, 551);
             let interactive = content.contains(m) || bottom_rect(0).offset(0, 0).y <= m.1 && m.1 < 590 && m.0 > 50 && m.0 < 745;
-            let in_buttons = Rect::new(722, 34, 35, 14).contains(m);
+            let in_buttons = Rect::new(722, 34, 35, 14).contains(m) || switch_at.iter().any(|r| r.contains(m));
             if !interactive && !in_buttons && m.1 < 620 {
                 self.requests.push(Request::Drag);
             }
@@ -3905,6 +3909,27 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    /// Two devices plugged: pressing "change device" or the product name must not start a
+    /// window drag, which takes the pointer and loses the release (issue #106).
+    #[test]
+    fn change_device_is_not_a_window_drag() {
+        let mut h = H::new("switch");
+        let seen = vec![("1-4".to_string(), PathBuf::from("/dev/hidraw3")), ("3-2".to_string(), PathBuf::from("/dev/hidraw7"))];
+        h.st.hotplug = Some(Hotplug { last: Instant::now(), seen, none: false, offline: false, applied: None });
+        for (x, y) in [(705, 40), (650, 80)] {
+            h.frame(h.at(x, y));
+            h.st.requests.clear();
+            h.frame(Input { pressed: true, down: true, ..h.at(x, y) });
+            assert!(!h.st.requests.iter().any(|r| matches!(r, Request::Drag)), "drag at {x},{y}");
+            h.frame(Input { released: true, ..h.at(x, y) });
+        }
+        // the strip beside it still drags the window
+        h.frame(h.at(300, 40));
+        h.st.requests.clear();
+        h.frame(Input { pressed: true, down: true, ..h.at(300, 40) });
+        assert!(h.st.requests.iter().any(|r| matches!(r, Request::Drag)));
     }
 
     #[test]
