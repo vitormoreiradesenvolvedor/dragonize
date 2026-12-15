@@ -888,7 +888,7 @@ Interface usage page 0xff00 usage 1 (0xff06 = the TFT screen). Feature report 3,
   05 v DPI (1 +, 2 -, 4 cycle), 00 mods k2 k1 keyboard (HID usages; modifiers as mask), 02 00 hi lo
   consumer, 03 01 01 n macro, 00 00 00 00 off. Default table: L, R, M, back(slot 3), fwd(slot 4), DPI cycle.
 App: src/bd.rs reads both areas, writes only changed blocks in the driver's order, reads back.
-Macros: see "BYDUI mice: written" below. Not done: TFT images (SendDeviceTFTData), lighting (menu light=0).
+Macros: see "BYDUI mice: written" below. Screen: see "BYDUI mice: the screen" below. Not done: lighting (menu light=0).
 
 ## MosArt mice (C++Builder + JVCL TJvHidDevice; M690 "2645", M688 "2613", M691; 062a:415e)
 Decompiles ghidra/out/mosart-m690.c / -m688.c / -m691.c (same send code, tables per exe; Ghidra loses
@@ -1537,6 +1537,37 @@ xy.rs builds the block for a window macro; the codecs are held to the driver und
 (tools/re/emu/xy_macro_fixture.py).
 
 ## Macros: what is known beyond the families already written (2026-12-11)
+
+### BYDUI mice: the screen (src/tft.rs, 2026-12-15)
+
+Dock software 1.0.0.5 (`Redragon M998 ULT-1.0.0.5.exe`, same ids 372e:1060 / 105f). Its
+DeviceDriver.exe keeps a second interface of the same device: usage page 0xff06, usage 1,
+output report length 0x40 (DriverComm::EnumerateDevice). DriverComm::SendDeviceTFTData sends
+65 bytes through hid_write (SendTFTFeatureReport):
+
+    09 50 CHK 3a CMD DATA..      CHK = low byte of the sum of bytes 3..63
+
+then Sleep(m_tft_delaytime) (config.ini [DELAY] TIME=1); a failed write is retried after 100 ms,
+3 times at most. The callers (DeviceMainDlg):
+
+- `b2` Trd_SetTFTMode: byte 5 = m_cur_tft_mode = !LCDModeButton::GetCheck. The button's two
+  texts are SetInfoDesc(865 "Animation" = m_startup_desc, 866 "System" = m_sysinfo_desc), and
+  DrawControl lights the startup text when m_bDown: 0 = boot animation, 1 = system information.
+- `b1` Trd_SetTimeSyns (GetLocalTime): bytes 5, 6 = 0, 7 = wYear % 2000, 8 month, 9 day,
+  10 hour, 11 minute, 12 second, 13 wDayOfWeek.
+- SetLCDRGB565Data, the "Write to Screen" button: `a0` with byte 6 = frames (at most
+  m_gif_maxframes 150) and byte 8 = the "All Frames Delay" box (default 100, one byte); then
+  for each frame f, (240 * 135 * 2) / 0x38 + 1 = 1158 reports `a3` with byte 5 = f, bytes 6..7 =
+  the piece number big endian and 0x38 bytes of the frame from byte 8, read from a zeroed 0x1c300
+  buffer; the 16-dword copy puts the next piece's first byte in byte 64, after the checksum;
+  then `a1` with the bytes of `a0`. A cancelled write sends `a2` instead.
+- m_tft_width 0xf0, m_tft_height 0x87 (constructor).
+
+The frame (BYDUI.dll LCDViewList::GetImageRGB565Data, from its .pdb): the image is drawn by GDI+
+on a 240 x 135 top-down 32-bit DIB filled black, in the rectangle of LCDViewList::GetImageRect:
+unscaled and centred when it fits; when wider than the screen and either short enough or wider
+than 1.69 : 1, scaled to the width; otherwise to the height. Each pixel becomes
+`R & f8 | G >> 5`, `(G & fc) << 3 | B >> 3`, i.e. RGB565 big endian.
 
 ### BYDUI mice: written (src/bd.rs, 2026-12-11)
 `DeviceMainDlg::SetMouseKeyMacroData` numbers the profile's macro keys (m_mapMacroIndex: macro id
