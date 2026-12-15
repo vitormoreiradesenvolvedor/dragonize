@@ -270,7 +270,9 @@ def entry(opt, keysec, photo, app, exe, build, params, family):
     except (KeyError, ValueError):
         return None, 'no VID/PID'
     psd = next((opt[k] for k in opt if k.lower() == 'psd'), '')
-    psd = [int(x, 16) for x in re.findall(r'[0-9a-fA-F]+', psd)][:6]
+    # no PSD (K598P's Cfg has it commented out): the drivers hold zeros and then skip the check
+    # (KeyboardDrv 0x445101, OemDrv 1c1026da sends no 05 81 at all), any keyboard of the id goes
+    psd = [int(x, 16) for x in re.findall(r'[0-9a-fA-F]+', psd)][:6] if psd.strip() else [0] * 6
     title = opt.get('Name') or opt.get('Title') or ''
     title = re.sub(r'^Redragon\s+|\s+(Mechanical\s+)?(Gaming\s+)?Keyboard$', '', title, flags=re.I).strip()
     # KeyboardDrv flags [o] for the LedOpt whose 0-based place is GaoshouIndex (FUN_00410f70);
