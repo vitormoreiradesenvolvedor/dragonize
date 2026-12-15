@@ -826,7 +826,7 @@ pub fn scan() -> Vec<Found> {
         }
         if model.kb.is_some_and(|k| k.hs.is_some() || k.jl.is_some() || k.du) {
             let same = |m: &&models::Model| m.vid == vid as u16 && (m.pid == pid as u16 || m.alt_pids.contains(&(pid as u16)));
-            let name = if model.kb.is_some_and(|k| k.jl.is_some()) { Device::open(&found).ok().and_then(|d| crate::kbd::jl_name(&d)) } else { None };
+            let name = if model.kb.is_some_and(|k| k.jl.is_some()) { Device::open(&found).ok().and_then(|d| crate::kbd::jl_identify(&d)) } else { None };
             let named = |m: &&models::Model| name.as_ref().is_none_or(|n| m.kb.and_then(|k| k.jl).is_some_and(|l| l.contains(&n.as_str())));
             let mut cands: Vec<&models::Model> =
                 models::MODELS.iter().filter(|m| same(m) && m.kb.is_some_and(|k| k.hs.is_some() || k.jl.is_some() || k.du) && named(m)).collect();

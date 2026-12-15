@@ -2588,7 +2588,8 @@ impl State {
                 }
             }
         }
-        let cols = [(l.light, 485, 25, kb.light.len()), (l.speed, 595, 29, kb.speed.len())];
+        let (bright, speed) = kb.steps(false);
+        let cols = [(l.light, 485, 25, bright.len()), (l.speed, 595, 29, speed.len())];
         for (k, &(shown, x, title, levels)) in cols.iter().enumerate() {
             if !shown {
                 continue;
@@ -2734,7 +2735,8 @@ impl State {
         use crate::kbd::{Light, COLORS, DEFAULT_PALETTE, JL_SIDE_MODES};
         let s = &p.r.strs;
         let Some(cur) = self.kprof.as_ref().map(|pr| pr.cfg.jl_side(kb)) else { return };
-        let (mut mode, mut nl) = cur.unwrap_or((0, Light { color: 0, bright: kb.light.len() as u8 - 1, speed: 2 }));
+        let (bright, speed) = kb.steps(true);
+        let (mut mode, mut nl) = cur.unwrap_or((0, Light { color: 0, bright: bright.len() as u8 - 1, speed: 2 }));
         let mut touched = false;
         for (i, &(_, name)) in JL_SIDE_MODES.iter().enumerate() {
             let r = Rect::new(105 + 148 * (i % 4) as i32, top + 26 * (i / 4) as i32, 144, 23);
@@ -2770,7 +2772,7 @@ impl State {
                     (nl.color, touched) = (j as u8, true);
                 }
             }
-            let cols = [(true, 485, 25, kb.light.len()), (t != 0, 595, 29, kb.speed.len())];
+            let cols = [(true, 485, 25, bright.len()), (t != 0, 595, 29, speed.len())];
             for (k, &(shown, x, title, levels)) in cols.iter().enumerate() {
                 if !shown {
                     continue;
