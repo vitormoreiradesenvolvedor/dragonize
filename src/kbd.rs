@@ -75,8 +75,9 @@
 //! [4] & 0xf report rate, [8] light mode, [9] brightness 0..100, [10] 4 - speed, [11] direction,
 //! [12] colourful, [13] colour index, [14..17] R G B. Modes (FUN_00437c70, names 661..684 of 1033.lan): 0x80
 //! music, 0 per-key, 1..22 effects, 0xff off; config_func bits 1 brightness, 2 speed, 0x10 colourful, 0x20
-//! colour. The general block holds the lighting as for the other keyboards, then the 0x20 bytes as read and
-//! the profile number.
+//! colour. 7 / 9 read / write a key layer, 0a / 0b the per-key colours, 0d the macros (`mg_packets`). The
+//! general block holds the lighting as for the other keyboards, then the 0x20 bytes as read, the profile
+//! number, the key table the keys are written over and each key's slot (`mg_config`).
 use crate::device::{Device, Found};
 
 pub const MATRIX: usize = 0x100;
