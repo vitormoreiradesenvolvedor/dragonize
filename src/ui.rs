@@ -538,6 +538,8 @@ pub struct State {
     /// click on the keyboard sets
     kadv: bool,
     karm: Option<usize>,
+    /// a Jieli magnetic keyboard's all-keys calibration running
+    kcal: bool,
     kbrush: usize,
     /// Lighting tab of a mouse with two lights (`Model::mouse_lights`): 1 = the DPI light
     light_zone: usize,
@@ -627,6 +629,7 @@ impl State {
             ksnap: 0,
             kadv: false,
             karm: None,
+            kcal: false,
             kbrush: 0,
             saved: profiles.clone(),
             profiles,
@@ -2485,6 +2488,9 @@ impl State {
         let st = TextStyle::new(11.0, Weight::Regular, rgb(0xdcdcdc));
         if kb.jl_he() {
             self.draw_jl_rate(p, &st);
+            if self.ksel.is_empty() {
+                self.draw_jl_calibrate(p, &st);
+            }
         }
         let Some(first) = self.ksel.first().copied() else { return };
         let Some(cur) = self.kprof.as_ref().and_then(|pr| mg_perf(kb, &pr.cfg, first)) else { return };
@@ -2541,6 +2547,28 @@ impl State {
                     mg_set_perf(kb, &mut pr.cfg, k, f);
                 }
             }
+        }
+    }
+
+    /// A Jieli magnetic keyboard's all-keys calibration, with no key picked: started and stopped
+    /// at once on the keyboard, every key pressed to the bottom in between.
+    fn draw_jl_calibrate(&mut self, p: &mut P, st: &TextStyle) {
+        let s = &p.r.strs;
+        let r = Rect::new(62, 470, 150, 20);
+        p.fill(r, rgb(if self.kcal { 0x8c0000 } else if self.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
+        p.cv.frame(r, 1, rgb(if self.kcal { 0xff4d5a } else { 0x6e6e6e }));
+        p.text_in(r, &s.s("KBD", if self.kcal { 70 } else { 69 }), st);
+        if self.kcal {
+            p.text_in(Rect::new(220, 470, 517, 20), &s.s("KBD", 71), &T_INFO);
+        }
+        if !self.pressed(0, r) {
+            return;
+        }
+        let start = !self.kcal;
+        match self.kdev.as_ref().map(|(d, _)| crate::kbd::jl_calibrate(d, start)) {
+            Some(Ok(())) => self.kcal = start,
+            Some(Err(e)) => self.flash(format!("{}: {e}", crate::models::current().name)),
+            None => self.flash(format!("{}: not connected", crate::models::current().name)),
         }
     }
 
@@ -4130,7 +4158,7 @@ impl State {
                     self.kset(30, kb.code(&crate::kbd::KFunc::Media(0xe9)));
                 }
                 // the per-key colour painting of the Keys tab, with a few keys already painted
-                "ktravel" | "ksnap" | "kadv" => {
+                "ktravel" | "ksnap" | "kadv" | "kcal" => {
                     // a table as a K729RGB-M answers it: 1.50 mm, rapid trigger on the WASD keys
                     let kb = crate::models::current().kb.expect("keyboard");
                     self.ktravel = true;
@@ -4147,6 +4175,11 @@ impl State {
                         crate::kbd::jl_set_rate_debounce(&mut pr.cfg, Some(3), Some(2));
                     }
                     self.ksel = vec![32];
+                    // the all-keys calibration running, no key picked
+                    if name == "kcal" {
+                        self.ksel.clear();
+                        self.kcal = true;
+                    }
                     // an advanced key, DKS: the picked key plays four others by how far it goes down
                     if name == "kadv" {
                         if let Some(pr) = &mut self.kprof {

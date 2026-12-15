@@ -4076,6 +4076,18 @@ pub fn jl_snap_packets(c: &KbConfig) -> Vec<[u8; 64]> {
     out
 }
 
+/// The all-keys calibration (FUN_0049d160): `01 21 00 00 00 18 08 00` starts it, each key is
+/// then pressed to the bottom, `.. 08 01` ends it. Sent at once, not on Apply.
+pub fn jl_calibrate(d: &Device, start: bool) -> std::io::Result<()> {
+    d.write_report(&jl_calibrate_packet(start))
+}
+
+fn jl_calibrate_packet(start: bool) -> [u8; 64] {
+    let mut p = [0u8; 64];
+    p[..8].copy_from_slice(&[1, 0x21, 0, 0, 0, 0x18, 8, !start as u8]);
+    p
+}
+
 /// A report rate chosen and not sent yet.
 pub fn jl_rate_pending(c: &KbConfig) -> bool {
     c.perf.len() == JL_PERF && c.perf[JL_KBD] & JL_SEND != 0
@@ -4850,6 +4862,8 @@ mod tests {
         assert_eq!(jl_snap_packets(&c).len(), 2);
         jl_snap_set(kb, &mut c, e, w, None);
         assert!(jl_snap_pairs(kb, &c).is_empty());
+        assert_eq!(jl_calibrate_packet(true)[..8], [1, 0x21, 0, 0, 0, 0x18, 8, 0]);
+        assert_eq!(jl_calibrate_packet(false)[6..8], [8, 1]);
         // advanced keys: a slot each in the table's order, [17 slot] in the base layer, the
         // slots left emptied
         let dks = JlAdv::Dks { points: [10, 30, 28, 12], keys: [kb.keys[3].default, 0, 0, 0], stages: [[1, 0, 2, 0], [0; 4], [0; 4], [0; 4]] };

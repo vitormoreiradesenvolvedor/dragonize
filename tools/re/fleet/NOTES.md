@@ -931,7 +931,8 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   SUB 6 = reset sensitivity (FUN_0049bc30), SUB 5 [row col] = ask a key's live values,
   SUB 10 [1 n] debounce (onKeyAntiShakeCurrentNum), SUB 9 [1 n] report rate 1/2/4/8 kHz (the
   board restarts), SUB 7 [row col] calibrate a key, SUB 2 mask / SUB 3 = live travel display
-  on / off (and calibration mode), SUB 8 / 0xf / 0x10 all-keys calibration (FUN_0049d160).
+  on / off (and calibration mode), SUB 8 / 0xf / 0x10 calibration (FUN_0049d160): all keys
+  SUB 8 [7] 0 start, 1 stop (`jl_calibrate`); the picked keys SUB 0xf start, 0x10 stop.
   0x92 dead zones: 5 packets `01 92 01 00 n len` (4 x 0x3a + 0x20 bytes, top/bottom per key in
   the order of the app's key map, FUN_0049e780); 0x91 axial type: 3 packets (0x3a, 0x3a, 0x10,
   FUN_0049e190); 0x90 SnapTap, 0x2a DKS (FUN_004b2880). Dragonize sends the trigger page's
