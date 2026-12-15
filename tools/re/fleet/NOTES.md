@@ -1690,8 +1690,15 @@ again", is macro_type 3, which GetMouseData writes as mode 1 count 1).
   CMD 50 04 LEN n` (not answered, 30 ms apart; LEN = what is left on the last), after every
   40th `TAG 50+i CMD 51 TAG LEN 3: 51 sum_lo sum_hi` (16-bit sum of those 1000 bytes; i = the
   report's index), at the end `TAG 60 .. 51 60 03 51 sum` of the rest and `TAG 70 .. 5e 70 01 5e`.
-- dongle: Start24GRFFastData first (`44`, `57`, then polls), TAG 2 `52 02 02 52` instead of
-  `57`, 50 ms apart. Not done: the app writes macros over the cable only.
+- dongle (DEV 1 in every report; written since 2026-12-15): Start24GRFFastData (0x452210)
+  first: 50 ms, `TAG 0 CMD 44 00 LEN 9: 44` unanswered, 50 ms, `TAG 1 CMD 57 01 LEN 6: 57 03
+  len_lo len_hi` (sent again 100 ms later if the write fails, 3 times), then 30 GET_FEATUREs of
+  report 3 50 ms apart, 50 ms, 30 more (they only feed the log). SetMacroConfigData then sends
+  `TAG 2 CMD 52 02 LEN 2: 52 00` where the cable has `57`, and the rest as on the cable with
+  50 ms (m_delay_time2) where the cable has 30 (m_delay_time).
+- answers (SendFeatureReport 0x453710, wait = true): the report once, then up to 5 GET_FEATUREs
+  with the delay before and after each; byte 2 status (0 ok, 1 failed, 2 busy), byte 4 = TAG.
+  Its result is never looked at by these callers.
 
 ### PixArt mice: written (src/pxi.rs, 2026-12-12)
 FUN_10016370 lays the driver's macro list into its settings struct: macro j's pairs at 0x408 +
