@@ -935,8 +935,8 @@ the Borland register arguments: read call sites with gs/Disasm.java / Callers.ja
   125/250/500/1000. `53 k ff a5 C 0` key k = function code C (after table T: L b5 R b6 M b7 back b8 fwd b9,
   media 9e..a5), `53 k 0 0 0 0` key's own function, `51 off d0..d3` + `52 80` = a key record (Disable).
 - Apply: 6x b2, 31, keys, b2 of the current stage. Keys: M690/M691 13 records (UI shows 8 / 9), M688 10.
-  Native functions kept as [0, n]: 2 DPI+, 3 DPI-, 4 fire, 5 ALT, 6 CTRL, 7 SHIFT, 8 HOME (not remappable
-  to other keys: the record format of keyboard keys is not decoded).
+  Native functions kept as [0, n]: 2 DPI+, 3 DPI-, 4 fire, 5 ALT, 6 CTRL, 7 SHIFT, 8 HOME. Keyboard keys,
+  combos and macros go as key records, decoded below.
 - Lighting (FUN_00408358, from Apply 0x4087d4): `31 RATE LIGHT SPEED`, LIGHT = DAT_0062b61e[level]
   (00 01 02 04) | 8 when "Motion Wakeup" (radio 0x62b5bc, profile +0x8b6; not lighting), SPEED =
   DAT_0062b622[speed] (00 10 20 40). Radios Standard Mode / Breath Mode (+0x8b8), sliders Light
@@ -1308,11 +1308,9 @@ asking which vtable slots it calls. The vtable is at `0x60eb7c`, with `SetGame` 
 
 ### What is read but not written
 
-`g5::macros` and `g5::game` print these blocks; nothing writes either. Both formats come out
-of the driver and neither has been seen coming back off hardware, because no keyboard here has
-a macro or a game colour stored. Reading a block already in hand is safe; writing from an
-understanding that has not been seen to be right puts the wrong bytes in a keyboard's flash.
-The dump is the way to have a reporter confirm the formats without risking their keyboard.
+`g5::game` prints the Game block and nothing writes it: its format comes out of the driver and
+has not been seen coming back off hardware, and the app has no editor for it. The macros were
+in the same place until 2026-12-11; they are written now (section "G5 macros written" below).
 
 ### ScreenParam -- what it is for
 
