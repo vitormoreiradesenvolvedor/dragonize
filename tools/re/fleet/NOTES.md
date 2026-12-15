@@ -644,7 +644,7 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   Correction: FUN_0044d380 writes 65 bytes with byte 0 = 0 (no report id), so wired packets are
   `00 08 CMD ..`, 2.4G `00 bb aa 99 88 09 CMD ..`. Write-only (no settings read-back found):
   f9 DPI `group, colour, cpi/100-1` (table DAT_005671c0 = 100..12800 step 100, FUN_004251a0),
-  f8 report rate = radio 0..3 (FUN_0042f9e0; Hz order of the radios not found), f7 profile
+  f8 report rate = radio 0..3 (FUN_0042f9e0; radios 0x20d..0x210, see below), f7 profile
   (FUN_0042f910), f6 key `profile, key_value (0xd0 left..0xd6 DPI-), func_value` (FUN_00426fa0),
   fd sleep time, fc/fb lighting, f0 macro/keyboard blocks. All 5 mice use layout MOUSE_DM204
   (func_type 1: 1 left, 2 middle, 3 right, 5 forward, 6 back per the layout defaults).
