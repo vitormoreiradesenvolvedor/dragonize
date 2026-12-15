@@ -526,6 +526,12 @@ pub struct State {
     /// Keys tab: painting the per-key colours instead of setting functions, and the
     /// palette slot a click paints with (`Kbd::custom_hw`).
     kpaint: bool,
+    /// The key layer the Keys tab edits, on a keyboard with several in its matrix (K729RGB-M:
+    /// the profile's keys and its three Fn layers).
+    klayer: usize,
+    /// Keys tab showing the switch settings (K729RGB-M), and the keys picked there.
+    ktravel: bool,
+    ksel: Vec<usize>,
     kbrush: usize,
     /// Lighting tab of a mouse with two lights (`Model::mouse_lights`): 1 = the DPI light
     light_zone: usize,
@@ -606,6 +612,9 @@ impl State {
             live: Instant::now(),
             tab: 0,
             kpaint: false,
+            klayer: 0,
+            ktravel: false,
+            ksel: Vec::new(),
             kbrush: 0,
             saved: profiles.clone(),
             profiles,
@@ -2106,17 +2115,25 @@ impl State {
         pr.cfg.colours[m] = c;
     }
 
+    /// Where key `k` of the layer being edited sits in the matrix.
+    fn kslot(&self, kb: &crate::kbd::Kbd, k: usize) -> Option<usize> {
+        let pr = self.kprof.as_ref()?;
+        let layers = (pr.cfg.matrix.len() / crate::kbd::MATRIX).max(1);
+        Some(self.klayer.min(layers - 1) * crate::kbd::MATRIX + kb.keys.get(k)?.matrix as usize)
+    }
+
     fn kcode(&self, k: usize) -> u32 {
         match (crate::models::current().kb, &self.kprof) {
-            (Some(kb), Some(pr)) => kb.keys.get(k).map(|key| pr.cfg.matrix[key.matrix as usize]).unwrap_or(0),
+            (Some(kb), Some(pr)) => self.kslot(kb, k).and_then(|s| pr.cfg.matrix.get(s).copied()).unwrap_or(0),
             _ => 0,
         }
     }
 
     fn kset_macro(&mut self, k: usize, i: usize) {
         let (Some(kb), Some(m)) = (crate::models::current().kb, self.macros.get(i).cloned()) else { return };
-        if let (Some(pr), Some(key)) = (&mut self.kprof, kb.keys.get(k)) {
-            pr.cfg.set_macro(key.matrix as usize, &m);
+        let slot = self.kslot(kb, k);
+        if let (Some(pr), Some(s)) = (&mut self.kprof, slot) {
+            pr.cfg.set_macro(s, &m);
         }
     }
 
@@ -2128,9 +2145,11 @@ impl State {
     }
 
     fn kset(&mut self, k: usize, code: u32) {
-        if let (Some(kb), Some(pr)) = (crate::models::current().kb, &mut self.kprof) {
-            if let Some(key) = kb.keys.get(k) {
-                pr.cfg.matrix[key.matrix as usize] = code;
+        let Some(kb) = crate::models::current().kb else { return };
+        let slot = self.kslot(kb, k);
+        if let (Some(pr), Some(s)) = (&mut self.kprof, slot) {
+            if let Some(v) = pr.cfg.matrix.get_mut(s) {
+                *v = code;
             }
         }
     }
@@ -2185,29 +2204,43 @@ impl State {
         };
         // the keyboards with a mode that lights every key on its own are painted here, the photo
         // and its key rectangles being the only place the app has to point at one key
-        let paint = kb.paints_keys() && self.kpaint;
+        // the switch settings, on a keyboard that answered them (K729RGB-M)
+        let has_travel = self.kprof.as_ref().is_some_and(|pr| pr.cfg.perf.len() == crate::kbd::MG_PERF);
+        let travel = has_travel && self.ktravel;
+        let paint = kb.paints_keys() && self.kpaint && !travel;
+        let mut tabs = vec![(0, s.s("KBD", 20))];
         if kb.paints_keys() {
-            for (j, lbl) in [s.s("KBD", 20), s.s("KBD", 21)].into_iter().enumerate() {
+            tabs.push((1, s.s("KBD", 21)));
+        }
+        if has_travel {
+            tabs.push((2, s.s("KBD", 36)));
+        }
+        if tabs.len() > 1 {
+            let now = if travel { 2 } else if paint { 1 } else { 0 };
+            for (j, (id, lbl)) in tabs.iter().enumerate() {
                 let st = TextStyle::new(11.0, Weight::Regular, rgb(0xdcdcdc));
                 let r = Rect::new(104 + 84 * j as i32, 204, 80, 18);
-                let on = paint == (j == 1);
+                let on = now == *id;
                 p.fill(r, rgb(if on { 0x8c0000 } else if self.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
                 p.cv.frame(r, 1, rgb(if on { 0xff4d5a } else { 0x6e6e6e }));
-                p.text_in(r, &lbl, &st);
+                p.text_in(r, lbl, &st);
                 if self.pressed(0, r) {
-                    self.kpaint = j == 1;
+                    self.kpaint = *id == 1;
+                    self.ktravel = *id == 2;
                 }
             }
         }
+        // the group / layer pickers start after the tabs
+        let sx = 104 + 84 * tabs.len().max(2) as i32 + 8;
         // the keyboards that keep several sets of key colours (Gaoshou / game groups): which one
         // the keyboard shows, and so which one is painted
         let groups = kb.gaoshou_keys.len();
         if paint && groups > 1 {
             let cur = self.kprof.as_ref().map_or(0, |pr| pr.cfg.group(kb));
             let st = TextStyle::new(11.0, Weight::Regular, rgb(0xdcdcdc));
-            p.text_in(Rect::new(280, 204, 50, 18), &s.s("KBD", 32), &st);
+            p.text_in(Rect::new(sx, 204, 50, 18), &s.s("KBD", 32), &st);
             for g in 0..groups {
-                let r = Rect::new(334 + 24 * g as i32, 204, 22, 18);
+                let r = Rect::new(sx + 54 + 24 * g as i32, 204, 22, 18);
                 let on = g == cur;
                 let free = kb.paint_groups >> g & 1 != 0;
                 p.fill(r, rgb(if on { 0x8c0000 } else if self.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
@@ -2222,6 +2255,24 @@ impl State {
             }
         }
         let locked = paint && self.kprof.as_ref().is_some_and(|pr| !pr.cfg.paints_group(kb)) && groups > 0;
+        // the key layers (K729RGB-M: the profile's keys and its Fn layers), as the driver's tabs
+        let layers = self.kprof.as_ref().map_or(1, |pr| pr.cfg.matrix.len() / crate::kbd::MATRIX);
+        if !paint && !travel && layers > 1 {
+            let st = TextStyle::new(11.0, Weight::Regular, rgb(0xdcdcdc));
+            p.text_in(Rect::new(sx, 204, 50, 18), &s.s("KBD", 34), &st);
+            for l in 0..layers {
+                let r = Rect::new(sx + 54 + 54 * l as i32, 204, 50, 18);
+                let on = l == self.klayer.min(layers - 1);
+                p.fill(r, rgb(if on { 0x8c0000 } else if self.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
+                p.cv.frame(r, 1, rgb(if on { 0xff4d5a } else { 0x6e6e6e }));
+                let name = if l == 0 { s.s("KBD", 35) } else { format!("Fn {l}") };
+                p.text_in(r, &name, &st);
+                if self.pressed(0, r) {
+                    self.klayer = l;
+                }
+            }
+        }
+        let fn_layer = layers > 1 && self.klayer.min(layers - 1) > 0 && !travel;
         // 193 keys across 40 products have no usable rectangle on their photo: 139 are 0x0,
         // and the K670-RGB's entry has 14 measured against a photo that is not the one
         // shipped, one of them at (1220, 480) on a 650x211 image. A zero-area rect is never
@@ -2256,11 +2307,18 @@ impl State {
                 None => Rect::new(ox + k.x as i32, oy + k.y as i32, k.w as i32, k.h as i32),
             };
             let code = self.kcode(i);
-            if paint {
+            if travel {
+                if self.ksel.contains(&i) {
+                    p.fill(r, Rgba(230, 0, 18, 150));
+                } else if self.kprof.as_ref().and_then(|pr| crate::kbd::mg_perf(kb, &pr.cfg, i)).is_some_and(|f| f.mode == 1) {
+                    // rapid trigger on: a lighter mark, so the keys that have it show at a glance
+                    p.fill(r, Rgba(255, 140, 0, 90));
+                }
+            } else if paint {
                 if let Some(c) = self.kcolour(kb, i) {
                     p.fill(r, Rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, 190));
                 }
-            } else if k.default != u32::MAX && code != u32::MAX && code != k.default {
+            } else if !fn_layer && k.default != u32::MAX && code != u32::MAX && code != k.default {
                 // an unset entry is one the app leaves as the keyboard has it, not a change
                 p.fill(r, Rgba(230, 0, 18, 110));
             }
@@ -2272,7 +2330,16 @@ impl State {
                 let c = self.kpalette(kb)[self.kbrush];
                 self.kset_colour(kb, i, c);
             }
-            if !paint && self.pressed(0, r) && self.kremap(kb, i) {
+            let has_perf = self.kprof.as_ref().and_then(|pr| crate::kbd::mg_perf(kb, &pr.cfg, i)).is_some();
+            if travel && has_perf && self.pressed(0, r) {
+                match self.ksel.iter().position(|&x| x == i) {
+                    Some(n) => {
+                        self.ksel.remove(n);
+                    }
+                    None => self.ksel.push(i),
+                }
+            }
+            if !paint && !travel && self.pressed(0, r) && self.kremap(kb, i) {
                 let items = self.key_menu(s, i);
                 let h = MENU_ITEM_H * items.len() as i32;
                 let x = (r.x + r.w / 2).min(WIN_W - MENU_W - 4);
@@ -2311,7 +2378,15 @@ impl State {
                 }
             }
         }
+        if travel {
+            self.draw_travel(p, kb);
+        }
         let line = match hot {
+            Some(i) if travel => match self.kprof.as_ref().and_then(|pr| crate::kbd::mg_perf(kb, &pr.cfg, i)) {
+                Some(f) => travel_label(s, f),
+                None => s.s("KBD", 19),
+            },
+            _ if travel => s.s("KBD", 42),
             // a game group the firmware holds: shown, not painted (the driver sends no report 11)
             _ if locked => s.s("KBD", 33),
             _ if paint => s.s("KBD", 22),
@@ -2329,6 +2404,67 @@ impl State {
             None => s.s("KBD", 9),
         };
         p.text_in(Rect::new(62, 512, 675, 16), &line, &T_INFO);
+    }
+
+    /// The switch settings of the picked keys (K729RGB-M): normal or rapid trigger, the
+    /// actuation point and, with rapid trigger, how far the key must travel down and back up to
+    /// press and release again. 0.01 mm steps, as the keyboard keeps them, at most the 3.40 mm
+    /// travel of its switches.
+    fn draw_travel(&mut self, p: &mut P, kb: &crate::kbd::Kbd) {
+        use crate::kbd::{mg_perf, mg_set_perf};
+        let s = &p.r.strs;
+        let st = TextStyle::new(11.0, Weight::Regular, rgb(0xdcdcdc));
+        let Some(first) = self.ksel.first().copied() else { return };
+        let Some(cur) = self.kprof.as_ref().and_then(|pr| mg_perf(kb, &pr.cfg, first)) else { return };
+        let mut want = cur;
+        for (j, lbl) in [s.s("KBD", 37), s.s("KBD", 38)].into_iter().enumerate() {
+            let r = Rect::new(62 + 104 * j as i32, 470, 100, 20);
+            let on = (cur.mode == 1) == (j == 1);
+            p.fill(r, rgb(if on { 0x8c0000 } else if self.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
+            p.cv.frame(r, 1, rgb(if on { 0xff4d5a } else { 0x6e6e6e }));
+            p.text_in(r, &lbl, &st);
+            if self.pressed(0, r) {
+                want.mode = j as u8;
+            }
+        }
+        let mut rows = vec![(s.s("KBD", 39), cur.actuation, 0)];
+        if cur.mode == 1 {
+            rows.push((s.s("KBD", 40), cur.press, 1));
+            rows.push((s.s("KBD", 41), cur.release, 2));
+        }
+        for (n, (lbl, v, field)) in rows.into_iter().enumerate() {
+            let x = 280 + 152 * n as i32;
+            p.text_in(Rect::new(x, 470, 150, 14), &lbl, &T_INFO);
+            for (dx, step) in [(0, -10i32), (22, -1), (106, 1), (128, 10)] {
+                let r = Rect::new(x + dx, 486, 20, 18);
+                p.fill(r, rgb(if self.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
+                p.cv.frame(r, 1, rgb(0x6e6e6e));
+                p.text_in(r, if step.abs() == 10 { if step < 0 { "«" } else { "»" } } else if step < 0 { "-" } else { "+" }, &st);
+                if self.pressed(0, r) {
+                    let nv = (v as i32 + step).clamp(1, 340) as u16;
+                    match field {
+                        0 => want.actuation = nv,
+                        1 => want.press = nv,
+                        _ => want.release = nv,
+                    }
+                }
+            }
+            p.text_in(Rect::new(x + 44, 486, 60, 18), &format!("{:.2} mm", v as f32 / 100.0), &st);
+        }
+        if want != cur {
+            let sel = self.ksel.clone();
+            if let Some(pr) = &mut self.kprof {
+                for k in sel {
+                    // a change applies to every picked key, each keeping what was not changed
+                    let Some(mut f) = mg_perf(kb, &pr.cfg, k) else { continue };
+                    if want.mode != cur.mode { f.mode = want.mode; }
+                    if want.actuation != cur.actuation { f.actuation = want.actuation; }
+                    if want.press != cur.press { f.press = want.press; }
+                    if want.release != cur.release { f.release = want.release; }
+                    mg_set_perf(kb, &mut pr.cfg, k, f);
+                }
+            }
+        }
     }
 
     /// Lighting tab: the modes of this keyboard, then the current mode's palette,
@@ -3432,6 +3568,21 @@ impl State {
                     self.kset(30, kb.code(&crate::kbd::KFunc::Media(0xe9)));
                 }
                 // the per-key colour painting of the Keys tab, with a few keys already painted
+                "ktravel" => {
+                    // a table as a K729RGB-M answers it: 1.50 mm, rapid trigger on the WASD keys
+                    let kb = crate::models::current().kb.expect("keyboard");
+                    self.ktravel = true;
+                    if let Some(pr) = &mut self.kprof {
+                        pr.cfg.perf = vec![0; crate::kbd::MG_PERF];
+                        for i in 0..kb.keys.len() {
+                            crate::kbd::mg_set_perf(kb, &mut pr.cfg, i, crate::kbd::Perf { mode: 0, actuation: 150, press: 5, release: 5 });
+                        }
+                        for i in [32, 46, 47, 48] {
+                            crate::kbd::mg_set_perf(kb, &mut pr.cfg, i, crate::kbd::Perf { mode: 1, actuation: 75, press: 5, release: 5 });
+                        }
+                    }
+                    self.ksel = vec![32];
+                }
                 "kcolor" => {
                     let kb = crate::models::current().kb.expect("keyboard");
                     self.kpaint = true;
@@ -3628,6 +3779,14 @@ fn media_label(s: &Strings, u: u16) -> String {
 }
 
 /// Lighting mode name; the off and custom modes are translated.
+fn travel_label(s: &Strings, f: crate::kbd::Perf) -> String {
+    let mm = |v: u16| format!("{:.2} mm", v as f32 / 100.0);
+    match f.mode {
+        1 => format!("{}  ·  {} {}  ·  {} {}  ·  {} {}", s.s("KBD", 38), s.s("KBD", 39), mm(f.actuation), s.s("KBD", 40), mm(f.press), s.s("KBD", 41), mm(f.release)),
+        _ => format!("{}  ·  {} {}", s.s("KBD", 37), s.s("KBD", 39), mm(f.actuation)),
+    }
+}
+
 fn kled_name(s: &Strings, kb: &crate::kbd::Kbd, l: &crate::kbd::LedOpt) -> String {
     if l.hw == kb.off_hw() {
         s.s("KBD", 6)

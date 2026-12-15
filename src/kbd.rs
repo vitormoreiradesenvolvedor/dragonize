@@ -643,11 +643,14 @@ pub struct KbConfig {
     /// The macros `KFunc::Macro` points into, in the order the keyboard numbers them once
     /// `order_macros` has run: the order their keys are first met in, as the driver numbers them.
     pub macros: Vec<crate::model::Macro>,
+    /// The K729RGB-M's switch performance table as read (`mg_perf`), 8 bytes a slot; empty for
+    /// every other keyboard.
+    pub perf: Vec<u8>,
 }
 
 impl KbConfig {
     pub fn new(general: Vec<u8>, matrix: Vec<u32>) -> KbConfig {
-        KbConfig { general, matrix, colours: Vec::new(), light_read: false, macros: Vec::new() }
+        KbConfig { general, matrix, colours: Vec::new(), light_read: false, macros: Vec::new(), perf: Vec::new() }
     }
 
     /// Bind `key` (a matrix slot) to the macro `m`, keeping one copy of each macro by name.
@@ -676,7 +679,19 @@ impl KbConfig {
                 matrix[k.matrix as usize] = k.default;
             }
         }
+        if kb.mg {
+            // the profile's Fn layers, nothing known of them: kept as the keyboard has them
+            matrix.resize(MG_LAYERS * MATRIX, u32::MAX);
+        }
         let mut c = KbConfig::new(vec![0; kb.glen as usize], matrix);
+        if kb.mg {
+            // until a keyboard answers, each key in a slot of its own (a read files them by
+            // the table, `mg_slots`)
+            let b = mg_keys_base(kb) + MG_TABLE;
+            for (i, s) in c.general[b..b + kb.keys.len()].iter_mut().enumerate() {
+                *s = i as u8;
+            }
+        }
         // never "everything off": first ordinary mode, full brightness, mid speed
         for i in 0..kb.leds.len() {
             let speed = (kb.speed.len() / 2) as u8;
@@ -806,6 +821,9 @@ pub fn merged(kb: &Kbd, current: &KbConfig, want: &KbConfig) -> KbConfig {
         }
     }
     new.colours = want.colours.clone();
+    if want.perf.len() == new.perf.len() {
+        new.perf = want.perf.clone();
+    }
     new.macros = want.macros.clone();
     order_macros(kb, &mut new);
     new.set_mode(kb, want.mode(kb), kb.custom_index());
@@ -827,16 +845,19 @@ pub fn merged(kb: &Kbd, current: &KbConfig, want: &KbConfig) -> KbConfig {
 /// come up walking the layout, each once, and drop the ones no key is bound to any more.
 pub fn order_macros(kb: &Kbd, c: &mut KbConfig) {
     let mut order: Vec<u8> = Vec::new();
-    for k in kb.keys {
-        if let Some(i) = c.matrix.get(k.matrix as usize).and_then(|&v| macro_index(v)) {
+    // a keyboard with several layers in `matrix` (K729RGB-M) numbers them layer after layer
+    let layers = c.matrix.len().div_ceil(MATRIX).max(1);
+    let slots = || (0..layers).flat_map(|l| kb.keys.iter().map(move |k| l * MATRIX + k.matrix as usize));
+    for s in slots() {
+        if let Some(i) = c.matrix.get(s).and_then(|&v| macro_index(v)) {
             if !order.contains(&i) && (i as usize) < c.macros.len() {
                 order.push(i);
             }
         }
     }
     let macros = order.iter().map(|&i| c.macros[i as usize].clone()).collect();
-    for k in kb.keys {
-        if let Some(v) = c.matrix.get_mut(k.matrix as usize) {
+    for s in slots() {
+        if let Some(v) = c.matrix.get_mut(s) {
             if let Some(i) = macro_index(*v) {
                 *v = order.iter().position(|&o| o == i).map_or(u32::MAX, |n| macro_code(n as u8));
             }
@@ -981,6 +1002,9 @@ impl KbProfile {
             let c: Vec<u8> = self.cfg.colours.iter().flat_map(|c| c.to_le_bytes()).collect();
             let _ = writeln!(o, "Colours={}", hex(&c));
         }
+        if !self.cfg.perf.is_empty() {
+            let _ = writeln!(o, "Perf={}", hex(&self.cfg.perf));
+        }
         for (i, m) in self.cfg.macros.iter().enumerate() {
             let _ = writeln!(o, "Macro{i}={}", m.name);
         }
@@ -1002,7 +1026,7 @@ impl KbProfile {
         };
         let general = unhex(sec.get("General")?)?;
         let m = unhex(sec.get("Matrix")?)?;
-        if general.len() != kb.glen as usize || m.len() != MATRIX * 4 {
+        if general.len() != kb.glen as usize || m.is_empty() || m.len() % (MATRIX * 4) != 0 {
             return None;
         }
         let matrix = m.chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
@@ -1026,7 +1050,8 @@ impl KbProfile {
             .map_while(|i| sec.get(&format!("Macro{i}")))
             .map(|n| crate::model::Macro::new(n))
             .collect();
-        Some(KbProfile { cfg: KbConfig { general, matrix, colours, light_read: false, macros }, palettes })
+        let perf = sec.get("Perf").and_then(|v| unhex(v)).filter(|p| p.len() == MG_PERF).unwrap_or_default();
+        Some(KbProfile { cfg: KbConfig { general, matrix, colours, light_read: false, macros, perf }, palettes })
     }
 }
 
@@ -2982,6 +3007,81 @@ pub fn mg_config(kb: &Kbd, a: &[u8], profile: u8, t0: &[u8], tp: &[u8]) -> KbCon
     KbConfig::new(general, matrix)
 }
 
+/// Each profile has four key layers, profile * 4 + n: the keys, then the three Fn layers the
+/// driver's layer tabs show (FUN_00435000 adds layer ids p * 4 .. p * 4 + 3) and an `f0 ff n`
+/// key switches to. `matrix` holds them one after the other, MATRIX entries each; this appends
+/// the next one from its table `t`, by the same slots as layer 0.
+pub const MG_LAYERS: usize = 4;
+
+pub fn mg_add_layer(kb: &Kbd, c: &mut KbConfig, t: &[u8]) {
+    let b = mg_keys_base(kb) + MG_TABLE;
+    let at = c.matrix.len();
+    c.matrix.resize(at + MATRIX, u32::MAX);
+    for (k, &s) in kb.keys.iter().zip(&c.general[b..b + kb.keys.len()]) {
+        if s != 0xff {
+            let e = &t[3 * s as usize..];
+            c.matrix[at + k.matrix as usize] = e[0] as u32 | (e[1] as u32) << 8 | (e[2] as u32) << 16;
+        }
+    }
+}
+
+/// The switch performance table (commands a0 / a1, FUN_0042afe0 / FUN_00430750): 0x400 bytes at
+/// profile * 0x400, read and written 0x38 at a time and the last 0x10, 8 bytes a slot (the key
+/// table's slot, 0x80 of them): [0] switch type & 0x1f (written | 0xa0 on these ids, 0x8fc), [1]
+/// key mode (1 rapid trigger: the driver's presets), [2..4] actuation - 1 (9 bits), [4] and bit 0
+/// of [5] rapid-trigger press distance - 1, bits 1.. of [5] the press dead zone, [6] / [7] the
+/// same for release. Distances in 0.01 mm, the switches' travel 3.40 mm (DAT_00586e74). The
+/// driver writes zeros with each key of the layout laid over.
+pub const MG_PERF: usize = 0x400;
+
+/// A key's switch settings: mode (1 rapid trigger), actuation and rapid-trigger press and
+/// release distances in 0.01 mm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Perf {
+    pub mode: u8,
+    pub actuation: u16,
+    pub press: u16,
+    pub release: u16,
+}
+
+/// Where key `k` keeps its switch settings in `perf`, if it has a slot there.
+fn mg_perf_slot(kb: &Kbd, c: &KbConfig, k: usize) -> Option<usize> {
+    let s = *c.general.get(mg_keys_base(kb) + MG_TABLE + k)? as usize;
+    (s < MG_PERF / 8 && 8 * s + 8 <= c.perf.len()).then_some(8 * s)
+}
+
+pub fn mg_perf(kb: &Kbd, c: &KbConfig, k: usize) -> Option<Perf> {
+    let e = &c.perf[mg_perf_slot(kb, c, k)?..][..8];
+    let d = |lo: u8, hi: u8| ((hi as u16 & 1) << 8 | lo as u16) + 1;
+    Some(Perf { mode: e[1], actuation: (u16::from_le_bytes([e[2], e[3]]) & 0x1ff) + 1, press: d(e[4], e[5]), release: d(e[6], e[7]) })
+}
+
+pub fn mg_set_perf(kb: &Kbd, c: &mut KbConfig, k: usize, p: Perf) {
+    let Some(s) = mg_perf_slot(kb, c, k) else { return };
+    let e = &mut c.perf[s..s + 8];
+    let (a, r, l) = (p.actuation.clamp(1, 0x200) - 1, p.press.clamp(1, 0x200) - 1, p.release.clamp(1, 0x200) - 1);
+    e[1] = p.mode;
+    e[2..4].copy_from_slice(&a.to_le_bytes());
+    e[4] = r as u8;
+    e[5] = e[5] & !1 | (r >> 8) as u8;
+    e[6] = l as u8;
+    e[7] = e[7] & !1 | (l >> 8) as u8;
+}
+
+/// The table FUN_00430750 writes: zeros, and at each key's slot its settings as the driver
+/// holds them (read back with the dead zones on), [0] with 0xa0.
+fn mg_perf_table(kb: &Kbd, c: &KbConfig) -> Vec<u8> {
+    let mut t = vec![0u8; MG_PERF];
+    for k in 0..kb.keys.len() {
+        let (Some(s), Some(p)) = (mg_perf_slot(kb, c, k), mg_perf(kb, c, k)) else { continue };
+        let e = &c.perf[s..s + 8];
+        let (a, r, l) = (p.actuation - 1, p.press - 1, p.release - 1);
+        let w = [e[0] & 0x1f | 0xa0, p.mode, a as u8, (a >> 8) as u8, r as u8, (r >> 8) as u8 | e[5] >> 1 << 1 & 0x3e, l as u8, (l >> 8) as u8 | e[7] >> 1 << 1 & 0x3e];
+        t[s..s + 8].copy_from_slice(&w);
+    }
+    t
+}
+
 /// The per-key colours from the profile's colour table `kc`, by the keys' slots.
 pub fn mg_set_colours(kb: &Kbd, c: &mut KbConfig, kc: &[u8]) {
     let b = mg_keys_base(kb) + MG_TABLE;
@@ -3012,12 +3112,16 @@ fn mg_colours(kb: &Kbd, c: &KbConfig, current: &KbConfig) -> Vec<u8> {
 
 /// The key table FUN_0042bab0 writes for `c`: the base `current` keeps, each key of the layout
 /// at its slot, a key left unset as the keyboard has it.
-fn mg_table(kb: &Kbd, c: &KbConfig, current: &KbConfig, macros: &[(usize, [u8; 3])]) -> Vec<u8> {
+fn mg_table(kb: &Kbd, c: &KbConfig, current: &KbConfig, macros: &[(usize, [u8; 3])], layer: usize) -> Vec<u8> {
     let b = mg_keys_base(kb);
-    let mut t = current.general[b..b + MG_TABLE].to_vec();
+    // FUN_0042bab0: layer 0 as read under the keys of layer id 0, zeros under any other
+    let mut t = match layer {
+        0 => current.general[b..b + MG_TABLE].to_vec(),
+        _ => vec![0; MG_TABLE],
+    };
     let slots = &current.general[b + MG_TABLE..b + MG_TABLE + kb.keys.len()];
     for (k, &s) in kb.keys.iter().zip(slots) {
-        let (i, s) = (k.matrix as usize, s as usize);
+        let (i, s) = (layer * MATRIX + k.matrix as usize, s as usize);
         if s == 0xff {
             continue;
         }
@@ -3129,10 +3233,18 @@ pub fn mg_packets(kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io::Resu
             (0..n).map(move |i| (0xd, (p * MG_MACROS + i * 0x38) as u16, img[i * 0x38..(i * 0x38 + 0x38).min(img.len())].to_vec()))
         }).collect());
     }
-    let t = mg_table(kb, new, current, &macros);
-    if t != mg_table(kb, current, current, &[]) {
-        let off = (current.general[mg_base(kb) + MG] as usize * 4) << 9;
-        out.push((0..10).map(|i| (9, (off + i * 0x38) as u16, t[i * 0x38..(i * 0x38 + 0x38).min(MG_TABLE)].to_vec())).collect());
+    let layers = (new.matrix.len().min(current.matrix.len()) / MATRIX).clamp(1, MG_LAYERS);
+    for layer in 0..layers {
+        let t = mg_table(kb, new, current, &macros, layer);
+        if t != mg_table(kb, current, current, &[], layer) {
+            let off = (current.general[mg_base(kb) + MG] as usize * 4 + layer) << 9;
+            out.push((0..10).map(|i| (9, (off + i * 0x38) as u16, t[i * 0x38..(i * 0x38 + 0x38).min(MG_TABLE)].to_vec())).collect());
+        }
+    }
+    if !new.perf.is_empty() && current.perf.len() == MG_PERF && new.perf != current.perf {
+        let t = mg_perf_table(kb, new);
+        let off = (current.general[mg_base(kb) + MG] as usize) * MG_PERF;
+        out.push((0..0x13).map(|i| (0xa1, (off + i * 0x38) as u16, t[i * 0x38..(i * 0x38 + 0x38).min(MG_PERF)].to_vec())).collect());
     }
     let kc = mg_colours(kb, new, current);
     if kb.paints_keys() && kc != mg_colours(kb, current, current) {
@@ -3159,6 +3271,17 @@ fn mg_read(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
         let t0 = mg_table_read(d, 0)?;
         let tp = if p == 0 { t0.clone() } else { mg_table_read(d, p as u16 * 4)? };
         let mut c = mg_config(kb, &a, p, &t0, &tp);
+        for n in 1..MG_LAYERS as u16 {
+            let t = mg_table_read(d, p as u16 * 4 + n)?;
+            mg_add_layer(kb, &mut c, &t);
+        }
+        // FUN_0042afe0: the switch settings, 0x13 reads of 0x38 and the last 0x10. A keyboard
+        // that does not answer them keeps the rest: no Travel view, and nothing of it written
+        let perf: std::io::Result<Vec<u8>> = (0..0x13u16)
+            .map(|i| mg_cmd(d, 0xa0, p as u16 * MG_PERF as u16 + i * 0x38, &[], if i == 0x12 { 0x10 } else { 0x38 }, true))
+            .collect::<std::io::Result<Vec<_>>>()
+            .map(|v| v.concat());
+        c.perf = perf.ok().filter(|v| v.len() == MG_PERF).unwrap_or_default();
         if kb.paints_keys() {
             let mut kc = Vec::with_capacity(MG_COLOURS);
             for i in 0..7u16 {
@@ -4074,9 +4197,56 @@ mod tests {
         assert_eq!(s[0][0].1, 0x1000);
         let t: Vec<u8> = s[0].iter().flat_map(|w| w.2.clone()).collect();
         assert_eq!((&t[0..3], e2(&t, esc)), (&[0u8; 3][..], &[0x10, 0, 0][..]));
+
+        // its Fn layers follow at 0x1200, 0x1400, 0x1600, each laid over zeros, and a macro on
+        // one is numbered after those of the layers before it
+        let mut cur = mg_config(kb, &a, 2, &t0, &tp);
+        let mut f2 = t0.clone();
+        f2[3 * (esc + 3)..3 * (esc + 3) + 3].copy_from_slice(&[0x30, 0xcd, 0]);
+        for f in [&t0, &f2, &t0] {
+            mg_add_layer(kb, &mut cur, f);
+        }
+        assert_eq!(cur.matrix.len(), MG_LAYERS * MATRIX);
+        assert_eq!(kb.func(cur.matrix[2 * MATRIX + esc]), KFunc::Media(0xcd));
+        let mut new = cur.clone();
+        new.matrix[2 * MATRIX + esc] = kb.code(&KFunc::Key { usage: 0x3a, mods: 0 });
+        let s = mg_packets(kb, &new, &cur).unwrap();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0][0].1, 0x1400);
+        let t: Vec<u8> = s[0].iter().flat_map(|w| w.2.clone()).collect();
+        assert_eq!((&t[0..3], e2(&t, esc), e2(&t, ctrl)), (&[0u8; 3][..], &[0x10, 0, 0x3a][..], &[0x10, 1, 0][..]));
         fn e2(t: &[u8], k: usize) -> &[u8] {
             &t[3 * (k + 3)..3 * (k + 3) + 3]
         }
+    }
+
+    /// FUN_00430750: zeros with each key's 8 bytes laid over, [0] | 0xa0, distances less one,
+    /// the dead zones kept above bit 0, sent with a1 at profile * 0x400.
+    #[test]
+    fn mg_perf_follows_the_driver() {
+        let m = crate::models::MODELS.iter().find(|m| m.key == "k729rgb-m").unwrap();
+        let kb = m.kb.unwrap();
+        let mut t0 = vec![0u8; MG_TABLE];
+        for (i, k) in kb.keys.iter().enumerate() {
+            let c = mg_code(&kb.func(k.default)).to_le_bytes();
+            t0[3 * (i + 3)..3 * (i + 3) + 3].copy_from_slice(&c[..3]);
+        }
+        let mut cur = mg_config(kb, &[0u8; MG], 1, &t0, &t0);
+        let mut perf = vec![0u8; MG_PERF];
+        perf[8 * 3..8 * 4].copy_from_slice(&[0x03, 0, 0x95, 0, 0x04, 0x06, 0x04, 0x01]);
+        perf[8 * 0x7f] = 0x55; // a slot no key has
+        cur.perf = perf;
+        assert_eq!(mg_perf(kb, &cur, 0), Some(Perf { mode: 0, actuation: 150, press: 5, release: 0x105 }));
+        let mut new = cur.clone();
+        mg_set_perf(kb, &mut new, 0, Perf { mode: 1, actuation: 75, press: 5, release: 5 });
+        let s = mg_packets(kb, &new, &cur).unwrap();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].len(), 0x13);
+        assert!(s[0].iter().enumerate().all(|(i, w)| w.0 == 0xa1 && w.1 == 0x400 + i as u16 * 0x38 && w.2.len() == if i == 0x12 { 0x10 } else { 0x38 }));
+        let t: Vec<u8> = s[0].iter().flat_map(|w| w.2.clone()).collect();
+        assert_eq!(&t[8 * 3..8 * 4], &[0xa3, 1, 74, 0, 4, 0x06, 4, 0]);
+        assert_eq!(t[8 * 0x7f], 0, "not a key of the layout: zero");
+        assert!(mg_packets(kb, &cur, &cur).unwrap().is_empty());
     }
 
     /// The custom mode's LED matrix as KeyboardDrv lays it out: per group three planes of 0x7e

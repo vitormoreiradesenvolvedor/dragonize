@@ -1047,7 +1047,20 @@ sino.rs s8832_*: reads 4 + 8, writes 4, 8, 6. Not on hardware.
   written by kbd.rs `mg_packets`. Not hardware-verified.
   - Layers: a key table is 0x200 (0x90 entries of 3 bytes), layer n at n << 9, read with 7 and
     written with 9, ten reports of 0x38 and the last 8. The profile (0x9b8, cmd 4 answer, 0..3) has
-    its keys on layer profile * 4 (0x9b4, FUN_00435000); the Fn layers between are not ported.
+    its keys on layer profile * 4 (0x9b4, FUN_00435000). FUN_00435000 also gives each profile
+    three Fn layer tabs, ids profile * 4 + 1..3 (an `f0 ff n` key switches to one); the selected
+    tab's id is the layer read and written, over zeros for every id but 0 (ported 2026-12-15:
+    kbd.rs mg_add_layer, the matrix holds the four layers one after the other).
+  - Switch settings (2026-12-15, ported: kbd.rs mg_perf / mg_perf_table, Keys > Travel): a0 reads
+    and a1 writes 0x400 at profile * 0x400, 0x13 transfers (0x38, the last 0x10). 8 bytes a slot,
+    the key table's slot (0x80): [0] switch type & 0x1f, written | 0xa0 (0x8fc: 0 only on ids
+    fe24 below firmware 0x103 and fe25 below 0x101), [1] key mode (t_key_perf_data key_mode; the
+    rapid-trigger presets 0xc9..0xcc set 1), [2..4] actuation - 1 (9 bits), [4] + bit 0 of [5]
+    rapid-trigger press - 1, [5] >> 1 press dead zone (5 bits, written only when its state and
+    value are set; read back as set), [6] / [7] the same for release. Units 0.01 mm: the
+    switches' travel (SetKeyStrokeInfo, DAT_00586e74) is 340 for types 0..4, presets 0.75 mm /
+    0.10 mm with 0.05 mm rapid trigger. FUN_00430750 writes zeros with every key of the layout
+    from its database (filled from the read, FUN_0042afe0) laid over.
   - Entries (FUN_0042e290): 1 disabled `10 00 00`; 2 key `10 modbits usage`, a modifier alone `10
     bit 00` (FUN_0046bb00: e0 1 .. e7 0x80); 3 macro `70 n v`; 5 mouse `20 bit 00` (UI 1 left 1, 2
     middle 4, 3 right 2, 7 forward 0x10, 8 back 8; 4 `20 01 01`, 5 / 6 wheel `21 00 01 / ff`); 6
