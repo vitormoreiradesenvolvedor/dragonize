@@ -961,6 +961,15 @@ sino.rs s8832_*: reads 4 + 8, writes 4, 8, 6. Not on hardware.
 - DPI tables FUN_0042b550 (built-in, code = index + 1): 3610 = 400 800 1000 1200 1600 2000 2400 2800 3000
   3200 4000 4800 5600 6400 (all 8 in gen_sino.py T8801). The current DPI stage is in neither block.
 - Photo: skins/key_nr.png cropped (callout numbers = K line order).
+- Lighting (sino.rs `lights8801_*`): Apply FUN_00408e50 puts profile +0x740..0x747 in general
+  [0x5c..0x60]: `TYPE << 4 | A, B, C, D | E << 4`, filled by FUN_00404980 from the four panels
+  (each radio resets its panel to the defaults): steady with brightness (2/8/D 2, E 1..10 = 5..100 %,
+  default 9), breathing (2/2/D 2, E 1..5 = 4..8 s, default 1), flicker (TYPE 4, B 1..10 Hz default 1,
+  C count 1..10 default 3, effect combo 0x57bc -> A / D, E speed) and a timed one (TYPE 8, B 1..10 =
+  0.5..5 s default 2, effect 0x5d2c, E, C 0). Effects (tc_adv_str16..23): 1 breathing 2/2, 2 steady
+  8/2, 3 neon 4/0, 4 colourful flash 2/4, 5 seven-colour steady 8/4, 6 single breathing 2/1, 7 single
+  steady 8/1. Combo tables DAT_005b8484 (brightness), 8574 (breath s), 8924 (Hz), 8834 (count), 8744
+  (s). Here the last two keep effect, count and E as read (driver defaults when switched to).
 
 ## K598-KNS / K599 (MosArt 062a:8566 / 8556, C++Builder + JVCL; decompile k598kns.c) -> Kbd.mk
 - Protocol and fields: src/kbd.rs header (MosArt part). Output report 8 `08 CMD ADDR_lo ADDR_hi LEN DATA`,
