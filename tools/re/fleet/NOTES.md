@@ -1016,6 +1016,15 @@ sino.rs s8832_*: reads 4 + 8, writes 4, 8, 6. Not on hardware.
   profile * 0x200), 0xa0 (0x400 at profile * 0x400: switch performance table), 0xa1 / 0xa3 / 0xa5 / 0xa7,
   0xd macros, 0xdd / 0xde, 0xee. SQLite tables (t_light_data, t_key_perf_data ...) name the fields.
 - Generator `fleet/gen_mg.py`: 22 effects (music and per-key left out). Lighting only. Not hardware-verified.
+- Key map (decompile redone 2026-12-15, "Redragon Driver.exe" of 811-OTIIM_MAGNETIC_K729RGB-M): FUN_0042bab0
+  sends 1, reads the map with 7 (10 x 0x38 = 0x200 from 0), patches each key, writes it with 9 at profile *
+  0x200 (10 reports, the last 8 bytes), then 2. 3 bytes a key (FUN_0042e290): type 1 `10 00 00`, 2 key `10
+  modbit usage` (a modifier alone `10 bit 00`; bits by FUN_0046bb00: e0 1 .. e7 0x80), 3 macro `70 n mode`, 5
+  mouse `20 bit 00` (UI 1 L, 2 M -> 4, 3 R -> 2, 7 fwd 0x10, 8 back 8, 4 `20 01 01`), wheel `21 00 01 / ff`,
+  6 consumer `30 lo hi`, 0xc `f0 lo hi`, 0xe..0x13 `90..95 id ..`. Not ported: the slot of each key is
+  `map[+0x9d4][item+0xc] -> +0x14`, filled outside the layout parser; the layouts' key_index / light_index are
+  parsed with _wtoi and the result dropped (0x432a3f, 0x432a85), and in K729RGB-M.xml / ET-7452-UK.xml they
+  repeat (Esc, PtSc, ScLk, Pause all 16), so they cannot stand in for it.
 
 ## Still unsupported (2026-11-06)
 - M601-3 / S101-3 (Config.exe + hid.exe + REDRAGON_MOUSE.sys, PixArt 093a:2530): a kernel filter driver
