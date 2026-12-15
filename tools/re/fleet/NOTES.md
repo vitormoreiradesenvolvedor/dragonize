@@ -558,8 +558,15 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   of the speed slider (1..5 -> 5..1), [3] = the brightness slider (LightVal 0..5, shown as
   LightPercentage 0/20/40/60/80/100), and SETs it back. LedOpt<n> = `number, has speed, has
   brightness` (FUN_00409f20 shows the sliders by fields 2 and 3), names tc_led_mode<n>. No colour
-  choice. Game mode's custom groups (report 11, 0x7e bytes of 0 / 7 per key, GameCustomMask /
-  ColorCustomIndex) are not written.
+  choice. Game mode (2026-12-15, 6fccdd79 decompiled; the other builds checked in the
+  disassembly): the LedOpt at Cfg GaoshouIndex (default 1) shows one of 15 key groups,
+  nCurGameGroup (+0x145c); report 10 [1] = ColorGroupHw[group] (Cfg, 1..15 by default, no package
+  sets it; 6fccdd79 writes group + 1 outright). In that mode, on a custom group (GameCustomMask
+  bit, or with no mask group >= ColorCustomIndex, default 8), ApplySetting (flag 4) sends report
+  11 after report 10: [0] = ColorGroupHw[group], [1 + m] = 7 when matrix index m is lit in the
+  group, else 0, m < 0x7d. Defaults (FUN_004295xx): group g lights GaoshouKey<g+1> in clrGaoshou
+  (white when absent). Never read back. Ported: kbd.rs byk_game, Kbd.paint_groups; the window
+  picks the group (Keys > Colour) and paints only the custom ones.
 - BYK901 macros (2026-12-12, kbd.rs `byk_record`, `byk_macros`): ApplySetting walks the 0x7e keys;
   each macro gets the next buffer id from 1 (FUN_0042a600, up to Cfg [OPT] MacroBufferNum: 10 when
   absent, 4 on the 258a:013b keyboards) and its record (FUN_00402e90) at the next MacroBufferSize
@@ -572,6 +579,26 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   3 bytes. Emulated on the four builds (tools/re/emu/byk_macro_fixture.py, 300 macros ->
   src/byk_driver_macros.in): identical, but 6fccdd79 (K718, K636GLR-R) lacks F13-F24 in its table,
   so the app refuses those keys on all of them.
+- Custom mode flag (2026-12-15, KeyboardDrv 152fb763 FUN_00410f70): [o] = 1 when the LedOpt's
+  0-based place equals Cfg [OPT] GaoshouIndex (default 13, read at 0x43f7ed into 0x5d60ac), [o+1]
+  = the LedOpt's first field, [o+2] = the custom group + StartGp. GaoshouIndex is 20 (LedOpt21,
+  Self-define) in 49 of the 50 KeyboardDrv packages (two of them UTF-16 Cfg.ini) and 18 in
+  693-_K568RGB-2 (LedOpt19, hw 19), now Kbd.gaoshou. RGBOFFIndex (default 21) is the off mode.
+- Gaoshou per-key colours (ported: kbd.rs kd_led_matrix, Kbd.gaoshou_keys / gaoshou_colour from
+  gen_kbd.py, 49 keyboards): GaoshouGroupNum groups (default 5, at most 10), each
+  three planes of 0x7e bytes in RGBIndex order (group g component k at (rgbi[k] + 3g) * 0x7e +
+  matrix index), from per-key u32 colours (COLORREF, byte 0 red), sent as two 0x400 halves `06 09
+  bc 00 40 ..` and `06 09 c0 ..` 50 ms apart (FUN_004110e0 / FUN_004458d0). Never read back; the
+  driver's defaults light the keys of GaoshouKey<g> (FUN_004429xx) and black the rest.
+  [o+2] = nCurGameGroup (from Cfg DefGameGpIndex, 0 everywhere; at most 9) + StartGp
+  (GetPrivateProfileIntW default 0x20, no package sets it). FUN_00410f70 also writes 0xff at
+  block bytes 0x14 and 0x15 (kept as read by the app).
+  OemDrv's 0x88 builds carry the same matrix (same Cfg keys and defaults, GaoshouGroupNum 5,
+  StartGp 0x20, GaoshouIndex 13): e4a9ef3d (K530RGB Pro) and 6993c8ef (K618-RGB) place the
+  components by RGBIndex, de31fe08 (K607P-KBS, decompiled FUN_004110xx) and 1c1026da (K598P, not
+  registered: no PSD) put COLORREF byte 2 / 1 / 0 in planes 0 / 1 / 2. All but 6993c8ef send it
+  only when `flags & 0xc` and the current LedOpt is GaoshouIndex (Kbd.gaoshou_planes,
+  gaoshou_custom_only). The 0xfe OemDrv class (CDev916KB) does not use it.
 - Mode names: Text/en/text.xml tc_led_mode<n> (KeyboardDrv) or tc_kb_led<n> (OemDrv), n = LedOpt number.
   21 builds have no Text/ (names drawn in skins): name voted from the hardware code, which maps to the
   same name in 78 of 79 named builds (hw 0 OFF, 1 Fixed on, 2 Respire, ... 21 Self-define).
@@ -579,7 +606,7 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   red), Lighting tab (modes, 7-colour palette per mode + colourful, brightness, speed), Info. Profile in
   models/<key>/Keyboard.ini (blocks + palettes). Apply merges only the edited fields into what the
   keyboard holds, writes matrix / colour table / general block, reads back and compares. Not written:
-  per-key LED matrix (09). Unverified on hardware.
+  per-key LED matrix (09) until 2026-12-15 (see Gaoshou above). Unverified on hardware.
 - Macros (2026-12-12, K652RGB-PRO KeyboardDrv build, kbd.rs `kd_record`, `kd_macros`): Apply
   (FUN_0040d3b0) -> FillMatrix (FUN_0040ce80) walks the keys in layout order; each macro a key
   plays gets the next buffer id from 1 (FUN_00442620, up to Cfg [OPT] MacroBufferNum: 32 when
