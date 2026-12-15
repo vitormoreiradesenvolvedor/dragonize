@@ -20,6 +20,27 @@ pub static LIGHTS: &[(&str, SinoLight)] = &[
         off: Some(0),
         at: 0x0,
     }),
+    ("m601rgb", SinoLight {
+        light: crate::models::MouseLight {
+            modes: &[
+                crate::compx::led_mode(1, "Colorful Streaming", false, true, false),
+                crate::compx::led_mode(2, "Steady", true, false, true),
+                crate::compx::led_mode(3, "Breathing", false, true, false),
+                crate::compx::led_mode(4, "Colorful Tail", false, true, false),
+                crate::compx::led_mode(5, "Neon", false, true, false),
+                crate::compx::led_mode(6, "Colorful Steady", false, false, false),
+                crate::compx::led_mode(7, "Flicker", false, false, false),
+                crate::compx::led_mode(8, "Tail", false, true, false),
+                crate::compx::led_mode(9, "Wave", false, true, false),
+                crate::compx::led_mode(0, "LED OFF", false, false, false),
+            ],
+            light: &[1, 2, 3, 4],
+            speed: &[1, 2, 3],
+        },
+        rgb: [0, 1, 2],
+        off: Some(3),
+        at: 0x0,
+    }),
     ("m601rgbv1", SinoLight {
         light: crate::models::MouseLight {
             modes: &[
