@@ -2536,7 +2536,7 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
         let zones = if zones.is_empty() { zones } else { jl_dz_packets(new, jl_ask_table(d, 0x26, 0, 2 * JL_ROWS * JL_COLS).as_deref()) };
         let axials = jl_axial_packets(new, None);
         let axials = if axials.is_empty() { axials } else { jl_axial_packets(new, jl_ask_table(d, 0x25, 2, JL_ROWS * JL_COLS).as_deref()) };
-        for p in jl_perf_packets(kb, new).into_iter().chain(zones).chain(axials).chain(jl_kbd_packets(new)) {
+        for p in jl_perf_packets(kb, new).into_iter().chain(zones).chain(axials).chain(jl_snap_packets(new)).chain(jl_kbd_packets(new)) {
             d.write_report(&p)?;
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -3611,7 +3611,7 @@ pub fn jl_identify(d: &Device) -> Option<String> {
 /// Per key of the 6 x 22 table (`Key::matrix`): [set][mode][travel][press][release], the
 /// distances little-endian in the keyboard's steps; `set` 0 = never given, not sent. Then the
 /// report rate and the debounce (`JL_KBD`), the dead zones (`JL_DZ`).
-pub const JL_PERF: usize = JL_AX + JL_ROWS * JL_COLS;
+pub const JL_PERF: usize = JL_SNAP + 2 + 4 * JL_SNAP_PAIRS;
 /// The dead zones set here, top and bottom of each place of the table, each value + 1 (0 = not
 /// set; values 0-10, the driver's sliders, FUN_00512260). The driver reads the table when it
 /// opens a keyboard (`01 26 00 00 00 01`, app 0x92, answered in five packets, row by row 22 a
@@ -3622,6 +3622,14 @@ const JL_DZ: usize = JL_KBD + 2;
 /// Read and sent as the dead zones: `01 25 02 00 00 01` answered in three packets (0x3a, 0x3a,
 /// 0x10 bytes, FUN_00487cc0), `01 25 01 00 n len` (app 0x91, FUN_0049e190).
 const JL_AX: usize = JL_DZ + 2 * JL_ROWS * JL_COLS;
+/// SnapTap: 1 once its pairs were set here, the function on / off (value + 1, 0x80 while to be
+/// sent), then 20 pairs of four bytes [1 mode key key], the keys by their Dec, mode 0-3 (the
+/// driver's "Model" list, DSnapTapEventListItem), unused pairs zero. The driver writes them all
+/// on every Apply (FUN_004a0120): `01 24 00 00 n 28`, two packets of ten pairs; on / off is
+/// `01 24 03 00 00 01 v` (app 0x90, FUN_0049e070).
+const JL_SNAP: usize = JL_AX + JL_ROWS * JL_COLS;
+pub const JL_SNAP_PAIRS: usize = 20;
+pub const JL_SNAP_MODES: u8 = 4;
 
 /// The switch types the driver knows (FUN_0040daf0): id, travel in 0.1 mm, its short name.
 pub const JL_AXIALS: [(u8, u8, &str); 17] = [
@@ -3830,11 +3838,11 @@ pub fn jl_set_axial(kb: &Kbd, c: &mut KbConfig, k: usize, ty: u8) {
 /// The switch-type table's three packets once a type was set here, over `current` as the
 /// keyboard answered it (type 1, the driver's start, without one).
 pub fn jl_axial_packets(c: &KbConfig, current: Option<&[u8]>) -> Vec<[u8; 64]> {
-    if c.perf.len() != JL_PERF || c.perf[JL_AX..].iter().all(|&b| b == 0) {
+    if c.perf.len() != JL_PERF || c.perf[JL_AX..JL_SNAP].iter().all(|&b| b == 0) {
         return Vec::new();
     }
     let mut t = current.filter(|t| t.len() == JL_ROWS * JL_COLS).map_or_else(|| vec![1u8; JL_ROWS * JL_COLS], |t| t.to_vec());
-    for (i, &v) in c.perf[JL_AX..].iter().enumerate() {
+    for (i, &v) in c.perf[JL_AX..JL_SNAP].iter().enumerate() {
         if v > 0 {
             t[i] = v;
         }
@@ -3873,6 +3881,81 @@ pub fn jl_dz_packets(c: &KbConfig, current: Option<&[u8]>) -> Vec<[u8; 64]> {
         .collect()
 }
 
+/// The SnapTap pairs set here: (mode, key, key) by the keys' index in the layout.
+pub fn jl_snap_pairs(kb: &Kbd, c: &KbConfig) -> Vec<(u8, usize, usize)> {
+    if c.perf.len() != JL_PERF {
+        return Vec::new();
+    }
+    let at = |dec: u8| kb.keys.iter().position(|k| jl_dec(k.default) == dec);
+    c.perf[JL_SNAP + 2..]
+        .chunks(4)
+        .filter(|e| e[0] == 1)
+        .filter_map(|e| Some((e[1], at(e[2])?, at(e[3])?)))
+        .collect()
+}
+
+/// Pairs keys `a` and `b` with `mode`, or with `None` unpairs them; a key is in one pair at most.
+pub fn jl_snap_set(kb: &Kbd, c: &mut KbConfig, a: usize, b: usize, mode: Option<u8>) {
+    if c.perf.len() != JL_PERF || a == b {
+        return;
+    }
+    let (Some(da), Some(db)) = (kb.keys.get(a).map(|k| jl_dec(k.default)), kb.keys.get(b).map(|k| jl_dec(k.default))) else { return };
+    let mut pairs: Vec<[u8; 4]> = c.perf[JL_SNAP + 2..]
+        .chunks(4)
+        .filter(|e| e[0] == 1 && ![e[2], e[3]].iter().any(|d| *d == da || *d == db))
+        .map(|e| [e[0], e[1], e[2], e[3]])
+        .collect();
+    if let Some(m) = mode {
+        pairs.push([1, m.min(JL_SNAP_MODES - 1), da, db]);
+    }
+    pairs.truncate(JL_SNAP_PAIRS);
+    c.perf[JL_SNAP + 2..].fill(0);
+    for (i, e) in pairs.iter().enumerate() {
+        c.perf[JL_SNAP + 2 + 4 * i..JL_SNAP + 6 + 4 * i].copy_from_slice(e);
+    }
+    c.perf[JL_SNAP] = 1;
+}
+
+pub fn jl_snap_clear(c: &mut KbConfig) {
+    if c.perf.len() == JL_PERF {
+        c.perf[JL_SNAP + 2..].fill(0);
+        c.perf[JL_SNAP] = 1;
+    }
+}
+
+/// SnapTap on / off as set here, None when never set.
+pub fn jl_snap_on(c: &KbConfig) -> Option<bool> {
+    (c.perf.len() == JL_PERF && c.perf[JL_SNAP + 1] != 0).then(|| c.perf[JL_SNAP + 1] & !JL_SEND == 2)
+}
+
+pub fn jl_set_snap_on(c: &mut KbConfig, on: bool) {
+    if c.perf.len() == JL_PERF {
+        c.perf[JL_SNAP + 1] = (on as u8 + 1) | JL_SEND;
+    }
+}
+
+/// The SnapTap packets: its two pairs packets once pairs were set here, then on / off if to be sent.
+pub fn jl_snap_packets(c: &KbConfig) -> Vec<[u8; 64]> {
+    if c.perf.len() != JL_PERF {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if c.perf[JL_SNAP] != 0 {
+        for (n, d) in c.perf[JL_SNAP + 2..].chunks(0x28).enumerate() {
+            let mut p = [0u8; 64];
+            p[..6].copy_from_slice(&[1, 0x24, 0, 0, n as u8, 0x28]);
+            p[6..6 + d.len()].copy_from_slice(d);
+            out.push(p);
+        }
+    }
+    if c.perf[JL_SNAP + 1] & JL_SEND != 0 {
+        let mut p = [0u8; 64];
+        p[..7].copy_from_slice(&[1, 0x24, 3, 0, 0, 1, (c.perf[JL_SNAP + 1] & !JL_SEND) - 1]);
+        out.push(p);
+    }
+    out
+}
+
 /// A report rate chosen and not sent yet.
 pub fn jl_rate_pending(c: &KbConfig) -> bool {
     c.perf.len() == JL_PERF && c.perf[JL_KBD] & JL_SEND != 0
@@ -3883,6 +3966,7 @@ pub fn jl_sent(c: &mut KbConfig) {
     if c.perf.len() == JL_PERF {
         c.perf[JL_KBD] &= !JL_SEND;
         c.perf[JL_KBD + 1] &= !JL_SEND;
+        c.perf[JL_SNAP + 1] &= !JL_SEND;
     }
 }
 
@@ -4023,7 +4107,8 @@ fn st_colour(mode: u8, c: u8) -> u8 {
 // code (HID usage, or the mouse button 1 left 2 right 4 middle), type (pressed << 4 | mouse), the
 // wait after it (FUN_004b26f0 waits for the answer to each packet, 100 ms, up to four sends).
 // Then, 400 ms on, every slot left up to the tenth is emptied the same way. The driver goes on to
-// empty the advanced keys and write SnapTap (magnetic keyboards); this app does not touch them.
+// empty the advanced keys and write SnapTap (magnetic keyboards); this app writes SnapTap
+// (`jl_snap_packets`) once its pairs were set here and does not touch the advanced keys.
 
 const JL_ROWS: usize = 6;
 const JL_COLS: usize = 22;
@@ -4614,6 +4699,23 @@ mod tests {
         let at = 2 * kb.keys[1].matrix as usize;
         assert_eq!(z[at / 0x3a][6 + at % 0x3a..][..2], [3, 10]);
         assert_eq!(z.iter().map(|p| p[6..].iter().map(|&b| b as u32).sum::<u32>()).sum::<u32>(), 13);
+        // SnapTap: nothing until set; two packets of ten pairs, keys by Dec; a key in one pair
+        assert!(jl_snap_packets(&c).is_empty());
+        let (q, w, e) = (1, 2, 3);
+        jl_snap_set(kb, &mut c, q, w, Some(2));
+        jl_snap_set(kb, &mut c, w, e, Some(9));
+        assert_eq!(jl_snap_pairs(kb, &c), vec![(3, w, e)]);
+        let sp = jl_snap_packets(&c);
+        assert_eq!(sp.iter().map(|p| p[..6].to_vec()).collect::<Vec<_>>(), vec![vec![1, 0x24, 0, 0, 0, 0x28], vec![1, 0x24, 0, 0, 1, 0x28]]);
+        assert_eq!(sp[0][6..10], [1, 3, jl_dec(kb.keys[w].default), jl_dec(kb.keys[e].default)]);
+        assert!(sp[0][10..].iter().chain(&sp[1][6..]).all(|&b| b == 0));
+        jl_set_snap_on(&mut c, true);
+        assert_eq!(jl_snap_packets(&c)[2][..7], [1, 0x24, 3, 0, 0, 1, 1]);
+        jl_sent(&mut c);
+        assert_eq!(jl_snap_on(&c), Some(true));
+        assert_eq!(jl_snap_packets(&c).len(), 2);
+        jl_snap_set(kb, &mut c, e, w, None);
+        assert!(jl_snap_pairs(kb, &c).is_empty());
         // the switch types: three packets over what the keyboard answered
         assert!(jl_axial_packets(&c, None).is_empty());
         jl_set_axial(kb, &mut c, 1, 7);

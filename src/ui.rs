@@ -532,6 +532,8 @@ pub struct State {
     /// Keys tab showing the switch settings (K729RGB-M), and the keys picked there.
     ktravel: bool,
     ksel: Vec<usize>,
+    /// the SnapTap mode a new pair gets (Jieli magnetic keyboards)
+    ksnap: u8,
     kbrush: usize,
     /// Lighting tab of a mouse with two lights (`Model::mouse_lights`): 1 = the DPI light
     light_zone: usize,
@@ -618,6 +620,7 @@ impl State {
             klayer: 0,
             ktravel: false,
             ksel: Vec::new(),
+            ksnap: 0,
             kbrush: 0,
             saved: profiles.clone(),
             profiles,
@@ -2418,9 +2421,13 @@ impl State {
             None if kb.keys.is_empty() => s.s("KBD", 18),
             None => s.s("KBD", 9),
         };
-        // under a Jieli keyboard's dead zones when keys are picked
+        // under a Jieli keyboard's dead zones when keys are picked; two keys picked: SnapTap there
         let ly = if travel && kb.jl_he() && !self.ksel.is_empty() { 532 } else { 512 };
-        p.text_in(Rect::new(62, ly, 675, 16), &line, &T_INFO);
+        if travel && kb.jl_he() && self.ksel.len() == 2 {
+            self.draw_jl_snap(p, kb);
+        } else {
+            p.text_in(Rect::new(62, ly, 675, 16), &line, &T_INFO);
+        }
     }
 
     /// The switch settings of the picked keys (K729RGB-M): normal or rapid trigger, the
@@ -2489,6 +2496,60 @@ impl State {
                     mg_set_perf(kb, &mut pr.cfg, k, f);
                 }
             }
+        }
+    }
+
+    /// SnapTap for the two picked keys of a Jieli magnetic keyboard: the mode, pair or unpair,
+    /// how many pairs of the 20, clear them all, the function on / off.
+    fn draw_jl_snap(&mut self, p: &mut P, kb: &crate::kbd::Kbd) {
+        use crate::kbd::{jl_set_snap_on, jl_snap_clear, jl_snap_on, jl_snap_pairs, jl_snap_set, JL_SNAP_MODES, JL_SNAP_PAIRS};
+        let s = &p.r.strs;
+        let st = TextStyle::new(11.0, Weight::Regular, rgb(0xdcdcdc));
+        let (a, b) = (self.ksel[0], self.ksel[1]);
+        let Some(pr) = self.kprof.as_ref() else { return };
+        let pairs = jl_snap_pairs(kb, &pr.cfg);
+        let paired = pairs.iter().find(|e| (e.1, e.2) == (a, b) || (e.1, e.2) == (b, a)).map(|e| e.0);
+        let mode = paired.unwrap_or(self.ksnap);
+        let on = jl_snap_on(&pr.cfg);
+        let y = 530;
+        let button = |p: &mut P, ui: &Self, r: Rect, lbl: &str, lit: bool| {
+            p.fill(r, rgb(if lit { 0x8c0000 } else if ui.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
+            p.cv.frame(r, 1, rgb(if lit { 0xff4d5a } else { 0x6e6e6e }));
+            p.text_in(r, lbl, &st);
+        };
+        p.text_in(Rect::new(62, y, 64, 18), "Snap Tap", &T_INFO);
+        let mut new_mode = None;
+        for (x, step) in [(130, -1i32), (226, 1)] {
+            let r = Rect::new(x, y, 20, 18);
+            button(p, self, r, if step < 0 { "<" } else { ">" }, false);
+            if self.pressed(0, r) {
+                new_mode = Some((mode as i32 + step).clamp(0, JL_SNAP_MODES as i32 - 1) as u8);
+            }
+        }
+        p.text_in(Rect::new(152, y, 72, 18), &format!("{} {mode}", s.s("KBD", 51)), &st);
+        let pair_r = Rect::new(254, y, 96, 18);
+        button(p, self, pair_r, &s.s("KBD", if paired.is_some() { 53 } else { 52 }), paired.is_some());
+        p.text_in(Rect::new(354, y, 44, 18), &format!("{}/{JL_SNAP_PAIRS}", pairs.len()), &st);
+        let clear_r = Rect::new(402, y, 96, 18);
+        button(p, self, clear_r, &s.s("KBD", 54), false);
+        let on_r = Rect::new(504, y, 150, 18);
+        button(p, self, on_r, &s.s("KBD", if on == Some(true) { 55 } else { 56 }), on == Some(true));
+        let (pair_hit, clear_hit, on_hit) = (self.pressed(0, pair_r), self.pressed(0, clear_r), self.pressed(0, on_r));
+        let Some(pr) = self.kprof.as_mut() else { return };
+        if let Some(m) = new_mode {
+            self.ksnap = m;
+            if paired.is_some() {
+                jl_snap_set(kb, &mut pr.cfg, a, b, Some(m));
+            }
+        }
+        if pair_hit {
+            jl_snap_set(kb, &mut pr.cfg, a, b, if paired.is_some() { None } else { Some(mode) });
+        }
+        if clear_hit {
+            jl_snap_clear(&mut pr.cfg);
+        }
+        if on_hit {
+            jl_set_snap_on(&mut pr.cfg, on != Some(true));
         }
     }
 
@@ -3903,7 +3964,7 @@ impl State {
                     self.kset(30, kb.code(&crate::kbd::KFunc::Media(0xe9)));
                 }
                 // the per-key colour painting of the Keys tab, with a few keys already painted
-                "ktravel" => {
+                "ktravel" | "ksnap" => {
                     // a table as a K729RGB-M answers it: 1.50 mm, rapid trigger on the WASD keys
                     let kb = crate::models::current().kb.expect("keyboard");
                     self.ktravel = true;
@@ -3920,6 +3981,14 @@ impl State {
                         crate::kbd::jl_set_rate_debounce(&mut pr.cfg, Some(3), Some(2));
                     }
                     self.ksel = vec![32];
+                    // a SnapTap pair on the two keys either side of the picked one (Jieli magnetic keyboards)
+                    if name == "ksnap" {
+                        if let Some(pr) = &mut self.kprof {
+                            crate::kbd::jl_snap_set(kb, &mut pr.cfg, 31, 33, Some(1));
+                            crate::kbd::jl_set_snap_on(&mut pr.cfg, true);
+                        }
+                        self.ksel = vec![31, 33];
+                    }
                 }
                 "kcolor" => {
                     let kb = crate::models::current().kb.expect("keyboard");

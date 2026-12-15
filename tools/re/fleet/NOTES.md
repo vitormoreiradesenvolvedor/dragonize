@@ -946,7 +946,12 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   ids from [8]), then the app asks `01 25 02 00 00 01`, three packets 0x3a 0x3a 0x10, one id a
   place; written `01 25 01 00 n len` (FUN_0049e190). The 17 types (id, travel 0.1 mm, colour,
   name) are built in, FUN_0040daf0: 1 HM1 .. 17 CS1, 3.4 mm but FZ1 / GW1 3.9 and JY1 3.6. A
-  new type wants a key calibration (the app says so). SnapTap, DKS not yet.
+  new type wants a key calibration (the app says so). SnapTap (`jl_snap_packets`): 20 pairs of
+  [1 mode Dec Dec], mode 0-3 (DSnapTapEventListItem's "Model" list), written whole on every
+  Apply as `01 24 00 00 n 28`, two packets of ten (FUN_004a0120, the entry bytes read from the
+  XML node at +0x88 mode, +0x8c and +0xd0 the keys' Dec); on / off `01 24 03 00 00 01 v`
+  (FUN_0049e070), its state asked `01 24 02 00 00 01` (FUN_0049df60, answered as status and
+  two key codes). DKS not yet.
 - Integrated: kbd.rs `jl_name`, `jl_light`, `jl_custom`, `jl_side_light`, `jl_code` / `jl_func`, `jl_tables` (key table and
   macros, both layers, slot clearing), Kbd.jl (firmware names), gen_jieli.py -> emu/jl_kbd.json
   (LedOpt.hw = ledType + 1; keys placed through the frame above, `Key::matrix` = position, default
