@@ -936,7 +936,10 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   the order of the app's key map, FUN_0049e780); 0x91 axial type: 3 packets (0x3a, 0x3a, 0x10,
   FUN_0049e190); 0x90 SnapTap, 0x2a DKS (FUN_004b2880). Dragonize sends the trigger page's
   packet for each set of keys sharing settings (`jl_perf_packets`, travel asked with SUB 4 in
-  `jl_identify`); dead zones, axial type, SnapTap, DKS, rate and debounce not yet.
+  `jl_identify`), and the debounce then the report rate once chosen (`jl_kbd_packets`; the
+  driver's controls: debounce 8 positions sending the position, FUN_006238a0(7) /
+  FUN_00514a50; rate 4 positions -> 1 2 4 8, FUN_00514ae0). Dead zones, axial type, SnapTap,
+  DKS not yet.
 - Integrated: kbd.rs `jl_name`, `jl_light`, `jl_custom`, `jl_side_light`, `jl_code` / `jl_func`, `jl_tables` (key table and
   macros, both layers, slot clearing), Kbd.jl (firmware names), gen_jieli.py -> emu/jl_kbd.json
   (LedOpt.hw = ledType + 1; keys placed through the frame above, `Key::matrix` = position, default

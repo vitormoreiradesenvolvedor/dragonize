@@ -1074,7 +1074,9 @@ impl State {
                 if kb.write_only() {
                     let _ = tx.send(ApplyMsg::Phase(1));
                     crate::kbd::write_config(&d, kb, &want.cfg, &want.cfg, &want.palettes).map_err(|e| e.to_string())?;
-                    return Ok((d, want.cfg));
+                    let mut sent = want.cfg;
+                    crate::kbd::jl_sent(&mut sent);
+                    return Ok((d, sent));
                 }
                 let current = crate::kbd::read_config(&d, kb).map_err(|e| e.to_string())?;
                 let _ = tx.send(ApplyMsg::Phase(1));
@@ -2397,6 +2399,8 @@ impl State {
                 Some(f) => travel_label(s, f, crate::kbd::perf_range(kb, 0).2),
                 None => s.s("KBD", 19),
             },
+            // the rate goes out on Apply, and the keyboard restarts to take it
+            _ if travel && self.kprof.as_ref().is_some_and(|pr| crate::kbd::jl_rate_pending(&pr.cfg)) => s.s("KBD", 46),
             _ if travel => s.s("KBD", 42),
             // a game group the firmware holds: shown, not painted (the driver sends no report 11)
             _ if locked => s.s("KBD", 33),
@@ -2425,6 +2429,9 @@ impl State {
         use crate::kbd::{key_perf as mg_perf, perf_range, set_key_perf as mg_set_perf};
         let s = &p.r.strs;
         let st = TextStyle::new(11.0, Weight::Regular, rgb(0xdcdcdc));
+        if kb.jl_he() {
+            self.draw_jl_rate(p, &st);
+        }
         let Some(first) = self.ksel.first().copied() else { return };
         let Some(cur) = self.kprof.as_ref().and_then(|pr| mg_perf(kb, &pr.cfg, first)) else { return };
         let mut want = cur;
@@ -2476,6 +2483,41 @@ impl State {
                     if want.release != cur.release { f.release = want.release; }
                     mg_set_perf(kb, &mut pr.cfg, k, f);
                 }
+            }
+        }
+    }
+
+    /// A Jieli magnetic keyboard's report rate and debounce, beside the Keys tab's views.
+    fn draw_jl_rate(&mut self, p: &mut P, st: &TextStyle) {
+        let s = &p.r.strs;
+        let Some((rate, deb)) = self.kprof.as_ref().map(|pr| crate::kbd::jl_rate_debounce(&pr.cfg)) else { return };
+        let (mut want_rate, mut want_deb) = (None, None);
+        p.text_in(Rect::new(362, 204, 100, 18), &s.s("KBD", 44), &T_INFO);
+        for (i, lbl) in ["1K", "2K", "4K", "8K"].into_iter().enumerate() {
+            let r = Rect::new(466 + 34 * i as i32, 204, 32, 18);
+            let on = rate == Some(i as u8);
+            p.fill(r, rgb(if on { 0x8c0000 } else if self.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
+            p.cv.frame(r, 1, rgb(if on { 0xff4d5a } else { 0x6e6e6e }));
+            p.text_in(r, lbl, st);
+            if self.pressed(0, r) {
+                want_rate = Some(i as u8);
+            }
+        }
+        p.text_in(Rect::new(604, 204, 64, 18), &s.s("KBD", 45), &T_INFO);
+        let d = deb.unwrap_or(0);
+        for (dx, step) in [(0, -1i32), (50, 1)] {
+            let r = Rect::new(670 + dx, 204, 20, 18);
+            p.fill(r, rgb(if self.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
+            p.cv.frame(r, 1, rgb(0x6e6e6e));
+            p.text_in(r, if step < 0 { "-" } else { "+" }, st);
+            if self.pressed(0, r) {
+                want_deb = Some((d as i32 + step).clamp(0, 7) as u8);
+            }
+        }
+        p.text_in(Rect::new(690, 204, 30, 18), &deb.map_or("-".to_string(), |v| v.to_string()), st);
+        if want_rate.is_some() || want_deb.is_some() {
+            if let Some(pr) = &mut self.kprof {
+                crate::kbd::jl_set_rate_debounce(&mut pr.cfg, want_rate, want_deb);
             }
         }
     }
@@ -3814,6 +3856,7 @@ impl State {
                         for i in [32, 46, 47, 48] {
                             crate::kbd::set_key_perf(kb, &mut pr.cfg, i, crate::kbd::Perf { mode: 1, actuation: 75 / u, press: 5 / u.min(5), release: 5 / u.min(5) });
                         }
+                        crate::kbd::jl_set_rate_debounce(&mut pr.cfg, Some(3), Some(2));
                     }
                     self.ksel = vec![32];
                 }

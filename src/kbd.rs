@@ -2532,7 +2532,7 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
         if !kb.keys.is_empty() {
             jl_write_tables(d, kb, new)?;
         }
-        for p in jl_perf_packets(kb, new) {
+        for p in jl_perf_packets(kb, new).into_iter().chain(jl_kbd_packets(new)) {
             d.write_report(&p)?;
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -3605,8 +3605,15 @@ pub fn jl_identify(d: &Device) -> Option<String> {
 // what it sent per key and sends it again key by key when a keyboard is opened (FUN_004a5b90).
 
 /// Per key of the 6 x 22 table (`Key::matrix`): [set][mode][travel][press][release], the
-/// distances little-endian in the keyboard's steps; `set` 0 = never given, not sent.
-pub const JL_PERF: usize = JL_ROWS * JL_COLS * 8;
+/// distances little-endian in the keyboard's steps; `set` 0 = never given, not sent. Then the
+/// report rate and the debounce (`JL_KBD`).
+pub const JL_PERF: usize = JL_KBD + 2;
+/// Where the keyboard-wide settings start in `KbConfig::perf`: the report rate (0-3 = 1, 2, 4,
+/// 8 kHz, onBackCurrentPositionNum_RateOfReturn FUN_00514ae0) and the debounce (0-7, the
+/// driver's control has 8 positions and sends the position, FUN_00514a50), each value + 1 (0 =
+/// never set) with 0x80 while it is still to be sent.
+const JL_KBD: usize = JL_ROWS * JL_COLS * 8;
+const JL_SEND: u8 = 0x80;
 
 /// A Jieli magnetic keyboard's travel (`jl_ask_travel`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3709,6 +3716,56 @@ pub fn jl_perf_packets(kb: &Kbd, c: &KbConfig) -> Vec<[u8; 64]> {
             p
         })
         .collect()
+}
+
+/// The report rate (0-3) and debounce (0-7) last chosen, if ever.
+pub fn jl_rate_debounce(c: &KbConfig) -> (Option<u8>, Option<u8>) {
+    let v = |i: usize| c.perf.get(JL_KBD + i).map(|b| b & !JL_SEND).filter(|&b| b > 0).map(|b| b - 1);
+    (v(0), v(1))
+}
+
+pub fn jl_set_rate_debounce(c: &mut KbConfig, rate: Option<u8>, debounce: Option<u8>) {
+    if c.perf.len() != JL_PERF {
+        return;
+    }
+    let now = jl_rate_debounce(c);
+    for (i, v, old) in [(0, rate.map(|r| r.min(3)), now.0), (1, debounce.map(|d| d.min(7)), now.1)] {
+        // a value chosen again is not sent again
+        if let Some(v) = v.filter(|&v| Some(v) != old) {
+            c.perf[JL_KBD + i] = (v + 1) | JL_SEND;
+        }
+    }
+}
+
+/// The debounce and report-rate packets still to be sent (SUB 10 / SUB 9 `1 n`,
+/// FUN_0049bec0 / FUN_0049c0a0), the rate last: the keyboard restarts to take it.
+pub fn jl_kbd_packets(c: &KbConfig) -> Vec<[u8; 64]> {
+    if c.perf.len() != JL_PERF {
+        return Vec::new();
+    }
+    [(1, 10u8), (0, 9)]
+        .into_iter()
+        .filter(|&(i, _)| c.perf[JL_KBD + i] & JL_SEND != 0)
+        .map(|(i, sub)| {
+            let v = (c.perf[JL_KBD + i] & !JL_SEND) - 1;
+            let mut p = [0u8; 64];
+            p[..9].copy_from_slice(&[1, 0x21, 0, 0, 0, 0x18, sub, 1, if sub == 9 { 1 << v } else { v }]);
+            p
+        })
+        .collect()
+}
+
+/// A report rate chosen and not sent yet.
+pub fn jl_rate_pending(c: &KbConfig) -> bool {
+    c.perf.len() == JL_PERF && c.perf[JL_KBD] & JL_SEND != 0
+}
+
+/// `c` once its packets went out: nothing left to send.
+pub fn jl_sent(c: &mut KbConfig) {
+    if c.perf.len() == JL_PERF {
+        c.perf[JL_KBD] &= !JL_SEND;
+        c.perf[JL_KBD + 1] &= !JL_SEND;
+    }
 }
 
 /// Key `k`'s switch settings, on a keyboard that has them (K729RGB-M, Jieli).
@@ -4424,6 +4481,17 @@ mod tests {
         assert_eq!(p[1][7..29], mask(&[2]));
         assert_eq!(p[1][29..37], [20, 20, 3, 3, 0, 0, 0, 0]);
         assert!(p.iter().all(|p| p[37..].iter().all(|&b| b == 0)));
+        // debounce, then the report rate (8 kHz), each once
+        jl_set_rate_debounce(&mut c, Some(3), Some(2));
+        let k = jl_kbd_packets(&c);
+        assert_eq!(k.len(), 2);
+        assert_eq!(k[0][..9], [1, 0x21, 0, 0, 0, 0x18, 10, 1, 2]);
+        assert_eq!(k[1][..9], [1, 0x21, 0, 0, 0, 0x18, 9, 1, 8]);
+        jl_sent(&mut c);
+        assert!(jl_kbd_packets(&c).is_empty());
+        assert_eq!(jl_rate_debounce(&c), (Some(3), Some(2)));
+        jl_set_rate_debounce(&mut c, Some(3), Some(4));
+        assert_eq!(jl_kbd_packets(&c).iter().map(|p| p[6..9].to_vec()).collect::<Vec<_>>(), [vec![10, 1, 4]]);
         // the travel answer (FUN_00487cc0, SUB 4)
         let mut r = [0u8; 64];
         r[..12].copy_from_slice(&[1, 0x21, 0, 0, 0, 0x18, 4, 0x90, 0, 0, 1, 10]);
