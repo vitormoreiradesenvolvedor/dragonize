@@ -965,7 +965,10 @@ sino.rs s8832_*: reads 4 + 8, writes 4, 8, 6. Not on hardware.
   DAT_100cc0d0..e8 (initialisers FUN_10001020..200); UI names from the exe (name -> group << 8 | field at
   0x404c7d..0x405467). The app reads 0..0x600 and rewrites only changed 8-byte rows + the XOR checksum
   row; it refuses when the register bytes are not where FUN_1001ae70 puts them.
-- Generator `fleet/gen_pxi.py`. Lighting (BreathingMode / DPI colours) and macros kept as read.
+- Generator `fleet/gen_pxi.py`. DPI LED mode: JSON BreathingMode = profile [0xab] & 7 (and [0xcb]),
+  the index in the exe's QML combo (DPI Breathing+Segment Colors Cycler, Current DPI LED Breathing,
+  Rainbow, DPI LED Always ON, LED OFF; setter 0x4397d0 writes the index as is; default 1). DPI
+  colours (palette index per level) kept as read.
   Not hardware-verified.
 
 ## Magnetic K729RGB-M (MFC "Redragon Driver.exe" + mui.dll, 19f5:af08 / af28; decompile k729m.c) -> Kbd.mg

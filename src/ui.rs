@@ -1980,8 +1980,10 @@ impl State {
             (pr.light_mode, pr.lights.get(pr.light_mode).cloned().unwrap_or(LightMode { color: 0xff0000, brightness: 0, speed: 0 }))
         };
         mode = mode.min(ml.modes.len() - 1);
-        // a mode that takes nothing is the light off (mode 0 on the CompX mice, 4 to 6 on the duilib ones)
-        let off = |l: &crate::kbd::LedOpt| !l.color && !l.speed && !l.light;
+        // a mode that takes nothing and is named so is the light off (mode 0 on the CompX mice, 4 to
+        // 6 on the duilib ones); others that take nothing (Self-define, Music, the PixArt DPI LED
+        // modes) keep their names
+        let off = |l: &crate::kbd::LedOpt| !l.color && !l.speed && !l.light && l.name.to_ascii_lowercase().contains("off");
         let rh = 26;
         for (i, l) in ml.modes.iter().enumerate() {
             let r = Rect::new(105 + 148 * (i % 4) as i32, y + rh * (i / 4) as i32, 144, rh - 3);
