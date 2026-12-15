@@ -364,7 +364,7 @@ M901P-KS (5710f22a) joined BUILDS 2026-11-06 (8 functions hash-identical to 6707
   kinds); SetMacro FUN_0040a710 sends `30 02 00 00 00 00 00 ID` + record as data report 8 (520).
   Its table lacks usages 58, 64, 85, 87, 89. Emulated on the four builds (987426b5, c1111b9b,
   030c3779, ff62fb10: tools/re/emu/by24g_macro_fixture.py, 300 macros -> src/by24g_driver_macros.in).
-- Still unsupported: ac3d8a3f (M712, hMatrix/hGeneral/hNotify/hMode). 030c3779 / ff62fb10
+- ac3d8a3f (M712, hMatrix/hGeneral/hNotify/hMode): CDrv8832, section below. 030c3779 / ff62fb10
   (M811-RGB-PRO, M690-PRO) are CDrvBY24G (Apply_24G FUN_0040bcb0 = 987426b5's FUN_0040bd20; GetSensor
   FUN_0040e810 adds 0x17 = 3395): in gen_sino.py BY24G. Kind 2 K lines (keys) = FUN_004140d0:
   `0x21, mods, usage(VK), usage2`.
@@ -373,7 +373,8 @@ M901P-KS (5710f22a) joined BUILDS 2026-11-06 (8 functions hash-identical to 6707
   echoes CMD at [3], status [7] (0xff/0xfe = error); FUN_00483d20 = transfer. Chunked commands:
   5 read / 6 write (profile data, e.g. 0x2d bytes at profile*0x19), 7/0x1b/10 read, 9/0x15/0x17/
   0xb/0x12 write, 1/2/0x1c/4/0x1a control. Decoded: section "duilib mice and keyboards" below.
-- Mouse block layout and button codes: see src/sino.rs header. Lighting not decoded.
+- Mouse block layout and button codes: see src/sino.rs header. Lighting: see the sino lighting
+  notes further down (gen_sino_lights.py -> src/sino_lights.in).
 
 ## CompX (families mdb + hidusb; 3554:xxxx, wired + dongle)
 - "Mouse Drive Beta.exe" is .NET: `ilspycmd -p` (podman mcr.microsoft.com/dotnet/sdk:8.0,
