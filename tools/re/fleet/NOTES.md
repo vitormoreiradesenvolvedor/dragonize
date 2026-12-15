@@ -386,8 +386,14 @@ M901P-KS (5710f22a) joined BUILDS 2026-11-06 (8 functions hash-identical to 6707
 - DPI: mdb DPIControl.ValueToDPI/UpdateValue (x = cpi/(50*mul)-1, DPIex flags 0x11/0x22/0x33
   per DPIRange segment, sensors 3395/3950 put x>>8 in DPIex bits 2-3 and 6-7; "discrete"
   sensors use the SENSOR_<s>_DPI_<cpi> table of driver_sensor.h). Qt drivers (hidusb):
-  Buttoninterface::HexToDpi (from the shipped .obj with symbols, M923-WL) = same table/formula;
-  multi-segment ranges assumed as mdb (unverified there) and capped where x > 0xff.
+  Buttoninterface::HexToDpi (from the shipped .obj with symbols, M923-WL) = same table/formula.
+  Writing (checked 2026-12-15, sensor.obj Sensor::WriteDPI): flags 0x33 take the highest
+  StepMin segment the DPI reaches, 3 -> 0x33 x4, 2 -> 0x11 x2, 1 -> 0x22 x2; 0x11 / 0x22 apply
+  above StepMax[0] with x2; then SENSOR_<s>_DPI_<dpi / mul> from driver_sensor.h (the table
+  is that header's #define lines), else dpi / (50 * mul) - 1 with the 3395 / 3950 high bits =
+  the mdb rules. FunctionSet::SetDPI keeps the low byte of x: where x > 0xff (OM76 above 12800
+  per segment, 8980) the driver sends it truncated, and Dragonize leaves those steps out instead.
+  Which of the two the firmware wants needs the mouse.
 - Buttons: KeyFunMap [type, p1, p2] at 0x60+4k; shortcut keys at 0x100+0x20k (ShortcutKeyToBuffer).
 - Config.ini (base64 "Redragon"+text): gen_compx.py. Many products share 3554:f55e/f5d5 (24
   entries on f55e); the firmware tells them apart by CID/MID, the reply to command 1 at bytes
@@ -638,7 +644,7 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   Correction: FUN_0044d380 writes 65 bytes with byte 0 = 0 (no report id), so wired packets are
   `00 08 CMD ..`, 2.4G `00 bb aa 99 88 09 CMD ..`. Write-only (no settings read-back found):
   f9 DPI `group, colour, cpi/100-1` (table DAT_005671c0 = 100..12800 step 100, FUN_004251a0),
-  f8 report rate = radio 0..3 (FUN_0042f9e0; Hz order of the radios not found), f7 profile
+  f8 report rate = radio 0..3 (FUN_0042f9e0; radios 0x20d..0x210, see below), f7 profile
   (FUN_0042f910), f6 key `profile, key_value (0xd0 left..0xd6 DPI-), func_value` (FUN_00426fa0),
   fd sleep time, fc/fb lighting, f0 macro/keyboard blocks. All 5 mice use layout MOUSE_DM204
   (func_type 1: 1 left, 2 middle, 3 right, 5 forward, 6 back per the layout defaults).
@@ -748,9 +754,17 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
 - Light struct per mode at +0x47c + 5 * mode (FUN_0041fcc0): [0] colour radio 1-7 (mode 8 custom:
   RGB nibbles), [1] direction 1/2, [2] speed 0-3, [3] brightness 0-3. Sent as `07 f7 MODE [0..4]`,
   [0] remapped in mode 0 (1->7, 3->4) and mode 4 (1->7 2->4 3->2 4->1 6->3 7->6). Mode = combo
-  index (dlg_main.xml cmb_led_mode data - 1). Colour order of the radios assumed = XY_PALETTE.
-- Media keys: the driver's funkey codes are consumer usages (config.xml 0c00xx); their slot value
-  was not traced, so Dragonize does not offer them on these keyboards.
+  index (dlg_main.xml cmb_led_mode data - 1). Colour radio (checked 2026-12-15): FUN_0041fcc0
+  stores 1 + the place of the checked control in the vector at +0x52c (+0x53c in mode 3), which
+  FUN_0041d250 fills with ids 0x1003d..0x10043 (+0x53c: 0x10046..0x1004c; both calls pass 8 but
+  push 7 ids, the 8th read is the parent pointer, not found, skipped). The R.id table (names
+  0x707660 after `_name_start`, values 0x69b55c) gives bar_color1..7 / bar_color11..77, which
+  ledmode.xml paints red green blue yellow magenta cyan white = XY_PALETTE. bar_color0 (auto)
+  and the hidden black bar_color00 are not in the vectors. Direction: radio_direction_left
+  0x10039 = 1, right 0x1003a = 2 (`(place == 1) + 1`).
+- Media keys: the driver's funkey codes are consumer usages (config.xml 0c00xx). There is no slot
+  value to trace: the driver never sends a key's function to the keyboard (below, the filter
+  does the remapping), so Dragonize does not offer them on these keyboards.
 - Macros (checked 2026-12-15, K513RGB.exe of 524-_K513-RGB): the only code sending `07 fa` (key
   slot) and `07 f1` (macro block: 0xa8 bytes `PROFILE+1 SLOT KEY COUNT ..`, 28 reports, 8 ms apart,
   slots at +0x430 / +0x43c of the device object) is FUN_0041f770, and nothing reaches it: no call or
