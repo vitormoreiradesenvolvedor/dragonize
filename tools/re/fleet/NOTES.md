@@ -572,6 +572,16 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   3 bytes. Emulated on the four builds (tools/re/emu/byk_macro_fixture.py, 300 macros ->
   src/byk_driver_macros.in): identical, but 6fccdd79 (K718, K636GLR-R) lacks F13-F24 in its table,
   so the app refuses those keys on all of them.
+- Custom mode flag (2026-12-15, KeyboardDrv 152fb763 FUN_00410f70): [o] = 1 when the LedOpt's
+  0-based place equals Cfg [OPT] GaoshouIndex (default 13, read at 0x43f7ed into 0x5d60ac), [o+1]
+  = the LedOpt's first field, [o+2] = the custom group + StartGp. GaoshouIndex is 20 (LedOpt21,
+  Self-define) in 49 of the 50 KeyboardDrv packages (two of them UTF-16 Cfg.ini) and 18 in
+  693-_K568RGB-2 (LedOpt19, hw 19), now Kbd.gaoshou. RGBOFFIndex (default 21) is the off mode.
+- Gaoshou per-key colours (not written): GaoshouGroupNum groups (default 5, at most 10), each
+  three planes of 0x7e bytes in RGBIndex order (group g component k at (rgbi[k] + 3g) * 0x7e +
+  matrix index), from per-key u32 colours (COLORREF, byte 0 red), sent as two 0x400 halves `06 09
+  bc 00 40 ..` and `06 09 c0 ..` 50 ms apart (FUN_004110e0 / FUN_004458d0). Never read back; the
+  driver's defaults light the keys of GaoshouKey<g> (FUN_004429xx) and black the rest.
 - Mode names: Text/en/text.xml tc_led_mode<n> (KeyboardDrv) or tc_kb_led<n> (OemDrv), n = LedOpt number.
   21 builds have no Text/ (names drawn in skins): name voted from the hardware code, which maps to the
   same name in 78 of 79 named builds (hw 0 OFF, 1 Fixed on, 2 Respire, ... 21 Self-define).

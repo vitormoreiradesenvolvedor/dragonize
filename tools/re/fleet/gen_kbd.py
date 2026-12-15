@@ -262,7 +262,10 @@ def entry(opt, keysec, photo, app, exe, build, params, family):
     psd = [int(x, 16) for x in re.findall(r'[0-9a-fA-F]+', psd)][:6]
     title = opt.get('Name') or opt.get('Title') or ''
     title = re.sub(r'^Redragon\s+|\s+(Mechanical\s+)?(Gaming\s+)?Keyboard$', '', title, flags=re.I).strip()
-    return dict(name=title, psd=psd if len(psd) == 6 else None, family=family, build=build, vid=vid, pid=pid, glen=glen, pro=addr['ProAddr'],
+    # KeyboardDrv flags [o] for the LedOpt whose 0-based place is GaoshouIndex (FUN_00410f70);
+    # kept only where that is not the Self-define (21) kbd.rs `custom_hw` assumes
+    g = next((l['hw'] for l in leds if l['n'] == int(opt.get('GaoshouIndex', '13'), 0) + 1), 21) if glen == 0x88 else 21
+    return dict(gaoshou=0 if g == 21 else g, name=title, psd=psd if len(psd) == 6 else None, family=family, build=build, vid=vid, pid=pid, glen=glen, pro=addr['ProAddr'],
                 key=addr['KeyAddr'], rgb=addr.get('RgbTabAddr', 0xb8), rgb_read=rgb_read,
                 mbuf=int(opt.get('MacroBufferNum', '32'), 0) if glen == 0x88 else 0, mbuf_left=build in LEFT_MODS,
                 led_off=int(opt.get('LedModeSelectOffset', '4'), 0), keys=keys, leds=leds, light=light,

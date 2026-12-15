@@ -168,6 +168,12 @@ pub struct Kbd {
     pub mbuf: u8,
     /// the build records a right-hand modifier as the left one (K598P's OemDrv 1c1026da)
     pub mbuf_left: bool,
+    /// hardware code of the mode the driver flags as its custom ("Gaoshou") one in the general
+    /// block's [o], when Cfg [OPT] GaoshouIndex does not land on the usual Self-define (21):
+    /// KeyboardDrv compares the LedOpt's 0-based place with GaoshouIndex (FUN_00410f70), which
+    /// is 20 in 49 of the 50 packages and 18 (LedOpt19, hw 19) in the K568RGB-2's. 0 = the rule
+    /// of `custom_hw`.
+    pub gaoshou: u8,
     /// password the keyboard answers to 05 81 (Cfg.ini PSD)
     pub psd: [u8; 6],
     pub keys: &'static [Key],
@@ -282,7 +288,7 @@ impl Kbd {
     /// The mode that lights every key on its own, which is 21 where the app met it first and
     /// 20 ("Coastal") on the HidServ keyboards.
     pub fn custom_hw(&self) -> Option<u8> {
-        let want = if self.hs.is_some() { 20 } else if self.mg { 0 } else { 21 };
+        let want = if self.hs.is_some() { 20 } else if self.mg { 0 } else if self.gaoshou != 0 { self.gaoshou } else { 21 };
         self.leds.iter().any(|l| l.hw == want).then_some(want)
     }
 
@@ -3446,7 +3452,7 @@ mod tests {
             LedOpt { hw: 2, name: "b", speed: true, light: true, color: true, random: true, rgb: false },
         ];
         let kb = Kbd { glen: 0x88, pro: 0xb6, key: 0xd4, rgb: 0xb8, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
-            light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [2, 1, 0], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
+            light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [2, 1, 0], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0 };
         let t = rgb_table(&kb, &[DEFAULT_PALETTE; 2]);
         assert_eq!(t.len(), 63);
         assert!(t[..21].iter().all(|&b| b == 0));
@@ -3469,7 +3475,7 @@ mod tests {
         ];
         static KEYS: [Key; 2] = [Key { x: 0, y: 0, w: 1, h: 1, matrix: 4, default: 4 }, Key { x: 0, y: 0, w: 1, h: 1, matrix: 5, default: 5 }];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &KEYS, leds: &LEDS,
-            light: &[0, 1, 2, 3], speed: &[0, 1, 2, 3], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: true, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
+            light: &[0, 1, 2, 3], speed: &[0, 1, 2, 3], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: true, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0 };
         let mut c = KbConfig::blank(&kb);
         assert_eq!(c.mode(&kb), 0);
         c.set_light(&kb, 0, Light { color: COLORS as u8, speed: 2, bright: 3 });
@@ -3493,7 +3499,7 @@ mod tests {
             LedOpt { hw: 5, name: "Breathing", speed: true, light: true, color: true, random: false, rgb: false },
         ];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
-            light: &[0, 1, 2, 3], speed: &[0, 1, 2, 3], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: true, via: None, hs: None, jl: None, du: false, st: true, mk: false, mg: false, mbuf: 0, mbuf_left: false };
+            light: &[0, 1, 2, 3], speed: &[0, 1, 2, 3], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: true, via: None, hs: None, jl: None, du: false, st: true, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0 };
         let mut c = KbConfig::blank(&kb);
         // FUN_00420520: mode 0 sends colour radio 1 as 7; mode 4 sends 3 as 2
         c.set_light(&kb, 0, Light { color: 0, speed: 3, bright: 2 });
@@ -3508,7 +3514,7 @@ mod tests {
     fn via_keycodes_and_colour() {
         let kb = Kbd { glen: 8 + 0x16 + 2, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &[], leds: &[],
             light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [0, 1, 2], random: 15, photo_w: 0, photo_h: 0, byk: false, xy: false,
-            via: Some(Via { cols: 16, ch: 3, bright: 1, effect: 2, speed: 3, color: 4 }), hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
+            via: Some(Via { cols: 16, ch: 3, bright: 1, effect: 2, speed: 3, color: 4 }), hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0 };
         // QMK: LCTL(KC_C) = 0x0106, RSFT(KC_A) = 0x1204, KC_MUTE = 0xa8, KC_NO = 0
         assert_eq!(kb.code(&KFunc::Key { usage: 6, mods: 1 }), 0x0106);
         assert_eq!(kb.code(&KFunc::Key { usage: 4, mods: 0x20 }), 0x1204);
@@ -3535,7 +3541,7 @@ mod tests {
         let kb = Kbd { glen: 8 + 0x16 + 2 * LEDS.len() as u16, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6],
             keys: &NOKEYS, leds: &LEDS, light: &[0, 1, 2, 3, 4, 5], speed: &[5, 4, 3, 2, 1, 0], rgbi: [0, 1, 2],
             random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }),
-            jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
+            jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0 };
         // what the keyboard answers: mode 1, brightness 5, speed 3 (raw), which is the K552's
         let mut c = KbConfig::new(vec![0; kb.glen as usize], vec![u32::MAX; MATRIX]);
         let find = |t: &[u8], v: u8| t.iter().position(|&x| x == v).unwrap_or(0) as u8;
@@ -3559,7 +3565,7 @@ mod tests {
         static KEYS: [Key; 1] = [Key { x: 0, y: 0, w: 1, h: 1, matrix: 8, default: 0x290202 }];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &KEYS, leds: &LEDS,
             light: &[0, 1, 2, 3, 4, 5], speed: &[5, 4, 3, 2, 1, 0], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0,
-            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
+            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0 };
         // entries: Esc, LShift, middle button, Play/Pause (K580's default table bytes)
         for (f, c) in [(KFunc::Key { usage: 0x29, mods: 0 }, 0x290202u32), (KFunc::Key { usage: 0xe1, mods: 0 }, 0x020102),
             (KFunc::Mouse(2), 0x040101), (KFunc::Media(0xcd), 0x00cd03)] {
@@ -3608,7 +3614,7 @@ mod tests {
         ];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
             light: &[0, 1, 2, 3, 4, 5], speed: &[5, 4, 3, 2, 1, 0], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0,
-            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
+            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0 };
         // what hs_read builds: the mode's RGB at general[1..4], "colourful" at general[4]
         let read = |rgb: u32, colourful: u8| {
             let mut c = KbConfig::new(vec![0; kb.glen as usize], vec![u32::MAX; MATRIX]);
@@ -3667,7 +3673,7 @@ mod tests {
         static KEYS: [Key; 1] = [Key { x: 0, y: 0, w: 1, h: 1, matrix: 18, default: 0x140202 }];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &KEYS, leds: &LEDS,
             light: &[0, 1, 2, 3, 4, 5], speed: &[5, 4, 3, 2, 1, 0], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0,
-            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
+            byk: false, xy: false, via: None, hs: Some(Hs { stride: 0x17a }), jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0 };
         assert_eq!((kb.custom_hw(), hs_slot(18), hs_colour(8)), (Some(20), Some(8), 43));
         let current = KbConfig::new(vec![0; kb.glen as usize], vec![0x140202; MATRIX]);
         let mut want = KbConfig::blank(&kb);
@@ -3696,7 +3702,7 @@ mod tests {
         ];
         let kb = Kbd { glen: 8 + 0x16 + 4, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
             light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0,
-            byk: false, xy: false, via: None, hs: None, jl: Some(&["7153USHEXYXCPARGB"]), du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
+            byk: false, xy: false, via: None, hs: None, jl: Some(&["7153USHEXYXCPARGB"]), du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0 };
         assert!(kb.write_only());
         let mut c = KbConfig::blank(&kb);
         // the driver's default: Wave, brightness 3, speed 3 (sent 2, 2), red
@@ -3712,7 +3718,7 @@ mod tests {
     #[test]
     fn byk_codes_match_the_driver_encoder() {
         let kb = Kbd { glen: 0, pro: 0, key: 0, rgb: 0, led_off: 0, psd: [0; 6], keys: &[], leds: &[], light: &[], speed: &[],
-            rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: true, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
+            rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: true, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0 };
         // FUN_00402b30: mouse 0x11 -> f010, 0x14 -> f410; media 0x21 -> 0x83010001; Fn
         assert_eq!(kb.code(&KFunc::Mouse(0)), 0xf010);
         assert_eq!(kb.code(&KFunc::Mouse(3)), 0xf410);
@@ -3731,7 +3737,7 @@ mod tests {
             LedOpt { hw: 21, name: "custom", speed: false, light: false, color: false, random: false, rgb: false },
         ];
         let kb = Kbd { glen: 0x88, pro: 0xb6, key: 0xd4, rgb: 0xb8, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
-            light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false };
+            light: &[0, 1, 2, 3, 4], speed: &[0, 1, 2, 3, 4], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0, byk: false, xy: false, via: None, hs: None, jl: None, du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0 };
         let current = KbConfig::new((0..0x88).map(|i| i as u8).collect(), vec![7; MATRIX]);
         let mut want = KbConfig::blank(&kb);
         want.matrix[3] = 0x1d010000;
@@ -3932,6 +3938,23 @@ mod tests {
         fn e2(t: &[u8], k: usize) -> &[u8] {
             &t[3 * (k + 3)..3 * (k + 3) + 3]
         }
+    }
+
+    /// KeyboardDrv sets the general block's [o] for the LedOpt at Cfg GaoshouIndex: the
+    /// Self-define (21) almost everywhere, LedOpt19 (hw 19) on the K568RGB-2.
+    #[test]
+    fn the_custom_mode_flag_follows_gaoshou_index() {
+        let m = crate::models::MODELS.iter().find(|m| m.key == "k568rgb-2").unwrap();
+        let kb = m.kb.unwrap();
+        assert_eq!(kb.custom_hw(), Some(19));
+        let at = |hw| kb.leds.iter().position(|l| l.hw == hw).unwrap();
+        let mut c = KbConfig::new(vec![0; kb.glen as usize], vec![0; MATRIX]);
+        c.set_mode(kb, at(19), kb.custom_index());
+        assert_eq!(&c.general[8 + 4..8 + 6], &[1, 19]);
+        c.set_mode(kb, at(21), kb.custom_index());
+        assert_eq!(&c.general[8 + 4..8 + 6], &[0, 21]);
+        let other = crate::models::MODELS.iter().find(|m| m.key == "k617-rgb").unwrap().kb.unwrap();
+        assert_eq!(other.custom_hw(), Some(21));
     }
 
     /// K729RGB-M per-key colours: R G B at each key's slot, the table written whole with 0b at
