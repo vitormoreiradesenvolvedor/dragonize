@@ -364,7 +364,7 @@ M901P-KS (5710f22a) joined BUILDS 2026-11-06 (8 functions hash-identical to 6707
   kinds); SetMacro FUN_0040a710 sends `30 02 00 00 00 00 00 ID` + record as data report 8 (520).
   Its table lacks usages 58, 64, 85, 87, 89. Emulated on the four builds (987426b5, c1111b9b,
   030c3779, ff62fb10: tools/re/emu/by24g_macro_fixture.py, 300 macros -> src/by24g_driver_macros.in).
-- Still unsupported: ac3d8a3f (M712, hMatrix/hGeneral/hNotify/hMode). 030c3779 / ff62fb10
+- ac3d8a3f (M712, hMatrix/hGeneral/hNotify/hMode): CDrv8832, section below. 030c3779 / ff62fb10
   (M811-RGB-PRO, M690-PRO) are CDrvBY24G (Apply_24G FUN_0040bcb0 = 987426b5's FUN_0040bd20; GetSensor
   FUN_0040e810 adds 0x17 = 3395): in gen_sino.py BY24G. Kind 2 K lines (keys) = FUN_004140d0:
   `0x21, mods, usage(VK), usage2`.
@@ -373,7 +373,8 @@ M901P-KS (5710f22a) joined BUILDS 2026-11-06 (8 functions hash-identical to 6707
   echoes CMD at [3], status [7] (0xff/0xfe = error); FUN_00483d20 = transfer. Chunked commands:
   5 read / 6 write (profile data, e.g. 0x2d bytes at profile*0x19), 7/0x1b/10 read, 9/0x15/0x17/
   0xb/0x12 write, 1/2/0x1c/4/0x1a control. Decoded: section "duilib mice and keyboards" below.
-- Mouse block layout and button codes: see src/sino.rs header. Lighting not decoded.
+- Mouse block layout and button codes: see src/sino.rs header. Lighting: see "Sinowealth mouse
+  lighting" below (gen_sino_lights.py -> src/sino_lights.in).
 
 ## CompX (families mdb + hidusb; 3554:xxxx, wired + dongle)
 - "Mouse Drive Beta.exe" is .NET: `ilspycmd -p` (podman mcr.microsoft.com/dotnet/sdk:8.0,
@@ -948,8 +949,8 @@ the Borland register arguments: read call sites with gs/Disasm.java / Callers.ja
   125/250/500/1000. `53 k ff a5 C 0` key k = function code C (after table T: L b5 R b6 M b7 back b8 fwd b9,
   media 9e..a5), `53 k 0 0 0 0` key's own function, `51 off d0..d3` + `52 80` = a key record (Disable).
 - Apply: 6x b2, 31, keys, b2 of the current stage. Keys: M690/M691 13 records (UI shows 8 / 9), M688 10.
-  Native functions kept as [0, n]: 2 DPI+, 3 DPI-, 4 fire, 5 ALT, 6 CTRL, 7 SHIFT, 8 HOME (not remappable
-  to other keys: the record format of keyboard keys is not decoded).
+  Native functions kept as [0, n]: 2 DPI+, 3 DPI-, 4 fire, 5 ALT, 6 CTRL, 7 SHIFT, 8 HOME. Keyboard keys,
+  combos and macros go as key records, decoded below.
 - Lighting (FUN_00408358, from Apply 0x4087d4): `31 RATE LIGHT SPEED`, LIGHT = DAT_0062b61e[level]
   (00 01 02 04) | 8 when "Motion Wakeup" (radio 0x62b5bc, profile +0x8b6; not lighting), SPEED =
   DAT_0062b622[speed] (00 10 20 40). Radios Standard Mode / Breath Mode (+0x8b8), sliders Light
@@ -1321,11 +1322,9 @@ asking which vtable slots it calls. The vtable is at `0x60eb7c`, with `SetGame` 
 
 ### What is read but not written
 
-`g5::macros` and `g5::game` print these blocks; nothing writes either. Both formats come out
-of the driver and neither has been seen coming back off hardware, because no keyboard here has
-a macro or a game colour stored. Reading a block already in hand is safe; writing from an
-understanding that has not been seen to be right puts the wrong bytes in a keyboard's flash.
-The dump is the way to have a reporter confirm the formats without risking their keyboard.
+`g5::game` prints the Game block and nothing writes it: its format comes out of the driver and
+has not been seen coming back off hardware, and the app has no editor for it. The macros were
+in the same place until 2026-12-11; they are written now (section "G5 macros written" below).
 
 ### ScreenParam -- what it is for
 
