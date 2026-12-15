@@ -2093,16 +2093,17 @@ impl State {
     /// The colour this key is painted, when the keyboard has a per-key mode and one is set.
     fn kcolour(&self, kb: &crate::kbd::Kbd, k: usize) -> Option<u32> {
         let pr = self.kprof.as_ref()?;
-        let m = kb.keys.get(k)?.matrix as usize;
+        let m = pr.cfg.colour_base(kb) + kb.keys.get(k)?.matrix as usize;
         pr.cfg.colours.get(m).copied().filter(|&c| c != u32::MAX)
     }
 
     fn kset_colour(&mut self, kb: &crate::kbd::Kbd, k: usize, c: u32) {
         let (Some(pr), Some(key)) = (&mut self.kprof, kb.keys.get(k)) else { return };
-        if pr.cfg.colours.len() < crate::kbd::MATRIX {
-            pr.cfg.colours = vec![u32::MAX; crate::kbd::MATRIX];
+        let m = pr.cfg.colour_base(kb) + key.matrix as usize;
+        if pr.cfg.colours.len() <= m {
+            pr.cfg.colours.resize(m - m % crate::kbd::MATRIX + crate::kbd::MATRIX, u32::MAX);
         }
-        pr.cfg.colours[key.matrix as usize] = c;
+        pr.cfg.colours[m] = c;
     }
 
     fn kcode(&self, k: usize) -> u32 {

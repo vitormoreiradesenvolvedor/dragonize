@@ -265,7 +265,16 @@ def entry(opt, keysec, photo, app, exe, build, params, family):
     # KeyboardDrv flags [o] for the LedOpt whose 0-based place is GaoshouIndex (FUN_00410f70);
     # kept only where that is not the Self-define (21) kbd.rs `custom_hw` assumes
     g = next((l['hw'] for l in leds if l['n'] == int(opt.get('GaoshouIndex', '13'), 0) + 1), 21) if glen == 0x88 else 21
-    return dict(gaoshou=0 if g == 21 else g, name=title, psd=psd if len(psd) == 6 else None, family=family, build=build, vid=vid, pid=pid, glen=glen, pro=addr['ProAddr'],
+    # the custom mode's per-key colours (FUN_004110e0, defaults FUN_004429xx): GaoshouGroupNum groups
+    # (5, at most 10), each lighting the keys of GaoshouKey<n> (VK codes, hex) in clrGaoshou (r,g,b)
+    gk, gc = [], 0xff0000
+    if exe.name.lower() == 'keyboarddrv.exe':
+        n = min(int(opt.get('GaoshouGroupNum', '5'), 0), 10)
+        gk = [[u for u in (MODS.get(c) or VK.get(c) for c in nums(opt.get(f'GaoshouKey{i}'), 16)) if u] for i in range(1, n + 1)]
+        rgb = nums(opt.get('clrGaoshou'), 10)
+        if len(rgb) == 3:
+            gc = rgb[0] << 16 | rgb[1] << 8 | rgb[2]
+    return dict(gaoshou=0 if g == 21 else g, gaoshou_keys=gk, gaoshou_colour=gc if gk else 0, name=title, psd=psd if len(psd) == 6 else None, family=family, build=build, vid=vid, pid=pid, glen=glen, pro=addr['ProAddr'],
                 key=addr['KeyAddr'], rgb=addr.get('RgbTabAddr', 0xb8), rgb_read=rgb_read,
                 mbuf=int(opt.get('MacroBufferNum', '32'), 0) if glen == 0x88 else 0, mbuf_left=build in LEFT_MODS,
                 led_off=int(opt.get('LedModeSelectOffset', '4'), 0), keys=keys, leds=leds, light=light,
