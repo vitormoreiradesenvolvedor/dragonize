@@ -873,6 +873,16 @@ the Borland register arguments: read call sites with gs/Disasm.java / Callers.ja
   (+0x8ba) / Breath Speed (+0x8b9), both 0..3 (0x40b22d / 0x40b32c). Breath Mode with speed > 0
   sends level 3 + its speed, else the level + speed 0. Same tables in the M688 exe; the M691's
   skin has no Light / Breath controls.
+- Key records (FUN_00408398, decompile redone 2026-12-15 from 288-MIRAGE_M690): each key's 0x58-byte
+  entry (0x654cbc + key * 0x58 + profile * 0x8ec) holds at +0x25 a 0x33-byte record `CAT MENU CODE k N
+  N^5a M0..M4 E0..E39`; CODE != 0 sends `53 k ff a5 T[CODE]`, N = 0 `53 k 0 0 0 0`, else `51` from
+  byte 3 (k N N^5a M0..M4 then the events through T = table 0x62ab09: IBM key numbers, b5..b9 mouse
+  buttons, 9e..a7 media) and `52 80`. Bit i of M = event i presses. The combo / fire / macro
+  manager / select macro dialogs (FUN_00408860 -> FUN_00416ee0, copy at 0x659870) append events
+  with FUN_00414880 (key, press), up to 0x28: no delays reach the mouse. Menu templates
+  0x62a18c (47 x 0x33): e.g. Copy = `05 24 00 00 04 5e 03 .. 7f 03 03 7f` (LCtrl, C, C, LCtrl),
+  double click = `00 10 .. 04 5e 05 .. 87 87 87 87`, Disable = `08 38 00 00 01 5b` + one 0.
+  Integrated: mo.rs keys / combos `[3, usage, mods]`, macros `[5, n]` + events in blocks.
 
 ## libdc mice (Qt + CEF qcef.exe, HTML UI view/, libdc.dll Delphi; M805 "FRC-ZYB", M906 "FRC-ZMA"; 04d9:b0d2)
 Decompile ghidra/out/libdc.c. Exports dcWrite / dcWriteProp / dcReadProp -> FUN_00500c0c / 00500df8 /

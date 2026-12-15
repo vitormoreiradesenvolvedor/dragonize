@@ -8,6 +8,12 @@
 //!   53 k 0 0 0 0    key k: its own function (DPI keys, fire key)
 //!   51 o d0..d3     key record bytes at o (4 at a time, from byte 8 through table 0x62ab09)
 //!   52 80 0 0 0 0   end of a key record (FUN_00408398)
+//! Key record (the key's 0x58-byte entry +0x25, FUN_00408398 sends from its byte 3):
+//!   k N N^5a M0..M4 E0..E(N-1)   N events (up to 40), bit i of M set = event i presses, clear =
+//!   releases; Ei = IBM key number (A 31, LCtrl 58, LAlt 60, LWin 127, F1 112..) or b5..b9 for the
+//!   mouse buttons, from the app's key index through table 0x62ab09. No delays: the combo and
+//!   macro dialogs (FUN_00414880) store only the key and the press bit. The menu's shortcuts are
+//!   such records (templates 0x62a18c, 0x33 bytes each: Ctrl+C = `7f 03 03 7f` mask 03).
 //! Apply (FUN_00408744): the 6 stages, 31, the 13 keys, then b2 of the current stage again.
 //! Lighting (31 bytes 2-3, FUN_00408358 called from FUN_00408744): LIGHT = level code
 //! (DAT_0062b61e: 00 01 02 04) | 8 for "Motion Wakeup" (not lighting, left off = Key Wakeup),
@@ -66,9 +72,38 @@ const MEDIA: [(u16, u8); 7] = [(0xcd, 0xa1), (0xb7, 0xa2), (0xb6, 0xa3), (0xb5, 
 /// Keyboard keys some keys have as their own function (M688 / M691: [0, 5..8, 0, 0]).
 const NATIVE_KEYS: [u8; 4] = [0xe2, 0xe0, 0xe1, 0x4a];
 
+/// HID usage -> IBM key number, the keys of table 0x62ab09 (its international and media entries
+/// left out).
+const IBM: [(u8, u8); 106] = [
+    (0x04, 31), (0x05, 50), (0x06, 48), (0x07, 33), (0x08, 19), (0x09, 34), (0x0a, 35), (0x0b, 36), (0x0c, 24), (0x0d, 37),
+    (0x0e, 38), (0x0f, 39), (0x10, 52), (0x11, 51), (0x12, 25), (0x13, 26), (0x14, 17), (0x15, 20), (0x16, 32), (0x17, 21),
+    (0x18, 23), (0x19, 49), (0x1a, 18), (0x1b, 47), (0x1c, 22), (0x1d, 46), (0x1e, 2), (0x1f, 3), (0x20, 4), (0x21, 5),
+    (0x22, 6), (0x23, 7), (0x24, 8), (0x25, 9), (0x26, 10), (0x27, 11), (0x28, 43), (0x29, 110), (0x2a, 15), (0x2b, 16),
+    (0x2c, 61), (0x2d, 12), (0x2e, 13), (0x2f, 27), (0x30, 28), (0x31, 29), (0x32, 42), (0x33, 40), (0x34, 41), (0x35, 1),
+    (0x36, 53), (0x37, 54), (0x38, 55), (0x39, 30), (0x3a, 112), (0x3b, 113), (0x3c, 114), (0x3d, 115), (0x3e, 116), (0x3f, 117),
+    (0x40, 118), (0x41, 119), (0x42, 120), (0x43, 121), (0x44, 122), (0x45, 123), (0x46, 124), (0x47, 125), (0x48, 126), (0x49, 75),
+    (0x4a, 80), (0x4b, 85), (0x4c, 76), (0x4d, 81), (0x4e, 86), (0x4f, 89), (0x50, 79), (0x51, 84), (0x52, 83), (0x53, 90),
+    (0x54, 95), (0x55, 100), (0x56, 105), (0x57, 106), (0x58, 108), (0x59, 93), (0x5a, 98), (0x5b, 103), (0x5c, 92), (0x5d, 97),
+    (0x5e, 102), (0x5f, 91), (0x60, 96), (0x61, 101), (0x62, 99), (0x63, 104), (0x64, 45), (0x65, 129), (0xe0, 58), (0xe1, 44),
+    (0xe2, 60), (0xe3, 127), (0xe4, 64), (0xe5, 57), (0xe6, 62), (0xe7, 128),
+];
+/// Combo modifier bits (device::combo_mask) -> the left modifiers' IBM numbers.
+const MODS: [(u8, u8); 4] = [(1, 58), (2, 44), (4, 60), (8, 127)];
+/// Mouse buttons in a macro (the table's b5..b9).
+const MAC_BUTTONS: [(&str, u8); 5] = [("Mouse Left", 0xb5), ("Mouse Right", 0xb6), ("Mouse Middle", 0xb7), ("Mouse Back", 0xb8), ("Mouse Forward", 0xb9)];
+const EVENTS: usize = 40;
+const KEY: u8 = 3;
+const MACRO: u8 = 5;
+
+fn ibm(usage: u8) -> Option<u8> {
+    IBM.iter().find(|p| p.0 == usage).map(|p| p.1)
+}
+
 /// Key bytes kept in the profile: [1, code, 0, 0] function code, [0, n, 0, 0] the key's own
-/// function (n: 1 DPI cycle, 2 DPI +, 3 DPI -, 4 fire key, 5 ALT, 6 CTRL, 7 SHIFT, 8 HOME;
-/// keyboard keys are not encodable, the key keeps its bytes), [2, 0, 0, 0] disabled.
+/// function (n: 1 DPI cycle, 2 DPI +, 3 DPI -, 4 fire key, 5 ALT, 6 CTRL, 7 SHIFT, 8 HOME; those
+/// four keys do not encode, so a key driving one keeps it), [2, 0, 0, 0] disabled,
+/// [3, usage, modifier bits, 0] a key or combo (a record), [5, n, 0, 0] the n-th macro of the
+/// app's list (its record in `DeviceConfig::blocks` as 0x80 + n).
 pub fn encode_func(f: &Func) -> Option<[u8; 4]> {
     if let Some(c) = MOUSE.iter().find(|m| &m.0 == f).map(|m| m.1) {
         return Some([1, c, 0, 0]);
@@ -77,6 +112,25 @@ pub fn encode_func(f: &Func) -> Option<[u8; 4]> {
         Func::Media(i) => {
             let u = *crate::du::MEDIA.get((*i as usize).checked_sub(1)?)?;
             [1, MEDIA.iter().find(|m| m.0 == u)?.1, 0, 0]
+        }
+        Func::Key(k) => {
+            let u = crate::device::key_usage(k)?;
+            ibm(u)?;
+            if NATIVE_KEYS.contains(&u) {
+                return None;
+            }
+            [KEY, u, 0, 0]
+        }
+        Func::Combo(spec) => {
+            let parts: Vec<&str> = spec.split('+').collect();
+            let (key, mods) = parts.split_last()?;
+            let mut mask = 0;
+            for m in mods {
+                mask |= crate::device::combo_mask(m)?;
+            }
+            let u = crate::device::key_usage(key)?;
+            ibm(u)?;
+            [KEY, u, mask, 0]
         }
         Func::Dpi(n @ 1..=3) => [0, *n, 0, 0],
         Func::FireKey(_) => [0, 4, 0, 0],
@@ -99,25 +153,87 @@ pub fn decode_func(b: [u8; 4]) -> Option<Func> {
         [0, 4, ..] => Func::FireKey(crate::model::FireKey::default()),
         [0, n @ 5..=8, ..] => Func::Key(crate::device::usage_key(NATIVE_KEYS[n as usize - 5])),
         [2, ..] => Func::Disabled,
+        [KEY, u, 0, 0] => Func::Key(crate::device::usage_key(u)),
+        [KEY, u, mask, 0] if mask & 0xf0 == 0 => {
+            let mut spec = String::new();
+            for (bit, name) in [(1, "CTRL"), (2, "SHIFT"), (4, "ALT"), (8, "WIN")] {
+                if mask & bit != 0 {
+                    spec.push_str(name);
+                    spec.push('+');
+                }
+            }
+            spec.push_str(&crate::device::usage_key(u));
+            Func::Combo(spec)
+        }
         _ => return None,
     })
 }
 
-/// The commands for key `k` set to `b`.
-fn key_packets(k: u8, b: [u8; 4]) -> Vec<[u8; 6]> {
+/// A macro's (IBM number, press) events, flattened, for `DeviceConfig::blocks`; delays are
+/// dropped (the record has none), at most 40 events.
+pub fn macro_events(m: &crate::model::Macro) -> Option<Vec<u8>> {
+    use crate::model::Action;
+    let mut v = Vec::new();
+    for s in &m.steps {
+        let press = match s.action {
+            Action::Delay => continue,
+            Action::Down => 1,
+            Action::Up => 0,
+        };
+        let code = match MAC_BUTTONS.iter().find(|b| b.0 == s.key) {
+            Some(b) => b.1,
+            None => ibm(crate::device::key_usage(&s.key)?)?,
+        };
+        v.extend([code, press]);
+    }
+    (!v.is_empty() && v.len() <= 2 * EVENTS).then_some(v)
+}
+
+/// The button bytes playing the `n`-th macro of the list.
+pub fn macro_key(n: usize, m: &crate::model::Macro) -> Option<[u8; 4]> {
+    macro_events(m)?;
+    Some([MACRO, u8::try_from(n).ok().filter(|&n| n < 0x80)?, 0, 0])
+}
+
+/// The record commands for key `k` playing `events` ((code, press) pairs).
+fn record(k: u8, events: &[(u8, bool)]) -> Vec<[u8; 6]> {
+    let n = events.len() as u8;
+    let mut rec = vec![k, n, n ^ 0x5a, 0, 0, 0, 0, 0];
+    for (i, &(code, press)) in events.iter().enumerate() {
+        if press {
+            rec[3 + i / 8] |= 1 << (i % 8);
+        }
+        rec.push(code);
+    }
+    let mut out: Vec<[u8; 6]> = rec.chunks(4).enumerate().map(|(i, c)| {
+        let mut p = [0x51, 4 * i as u8, 0, 0, 0, 0];
+        p[2..2 + c.len()].copy_from_slice(c);
+        p
+    }).collect();
+    out.push([0x52, 0x80, 0, 0, 0, 0]);
+    out
+}
+
+/// The commands for key `k` set to `b` (`blocks`: the macros' events by 0x80 + n).
+fn key_packets(k: u8, b: [u8; 4], blocks: &[(u16, Vec<u8>)]) -> Vec<[u8; 6]> {
     match b {
         [1, c, ..] => vec![[0x53, k, 0xff, 0xa5, c, 0]],
-        // the "Disable" record (DAT_0062aa83 + 0x33): type 8, one data byte 0
-        [2, ..] => {
-            let rec = [k, 1, 1 ^ 0x5a, 0, 0, 0, 0, 0, 0];
-            let mut out: Vec<[u8; 6]> = rec.chunks(4).enumerate().map(|(i, c)| {
-                let mut p = [0x51, 4 * i as u8, 0, 0, 0, 0];
-                p[2..2 + c.len()].copy_from_slice(c);
-                p
-            }).collect();
-            out.push([0x52, 0x80, 0, 0, 0, 0]);
-            out
+        // the "Disable" record (DAT_0062aa83 + 0x33): type 8, one event, a release of nothing
+        [2, ..] => record(k, &[(0, false)]),
+        // a combo as the menu's shortcuts have it: modifiers down, the key down and up,
+        // the modifiers up in reverse
+        [KEY, u, mask, _] => {
+            let Some(code) = ibm(u) else { return Vec::new() };
+            let mods: Vec<u8> = MODS.iter().filter(|m| mask & m.0 != 0).map(|m| m.1).collect();
+            let mut ev: Vec<(u8, bool)> = mods.iter().map(|&m| (m, true)).collect();
+            ev.extend([(code, true), (code, false)]);
+            ev.extend(mods.iter().rev().map(|&m| (m, false)));
+            record(k, &ev)
         }
+        [MACRO, n, ..] => match blocks.iter().find(|b| b.0 == 0x80 + n as u16) {
+            Some((_, e)) => record(k, &e.chunks(2).map(|p| (p[0], p[1] != 0)).collect::<Vec<_>>()),
+            None => Vec::new(),
+        },
         _ => vec![[0x53, k, 0, 0, 0, 0]],
     }
 }
@@ -133,7 +249,7 @@ pub fn read_config(d: &Device) -> std::io::Result<DeviceConfig> {
 }
 
 /// The commands that turn `c` into `n` (the UI's current profile), in the driver's order.
-pub fn packets(model: &crate::models::Model, n: &DeviceProfile, c: &DeviceProfile) -> Vec<[u8; 6]> {
+pub fn packets(model: &crate::models::Model, n: &DeviceProfile, c: &DeviceProfile, blocks: &[(u16, Vec<u8>)]) -> Vec<[u8; 6]> {
     let mut out = Vec::new();
     let stages_changed = n.stages != c.stages || n.stage != c.stage;
     if stages_changed {
@@ -150,8 +266,9 @@ pub fn packets(model: &crate::models::Model, n: &DeviceProfile, c: &DeviceProfil
         out.push([0x31, rate, light[0], light[1], 0, 0]);
     }
     for (i, (a, b)) in n.buttons.iter().zip(&c.buttons).enumerate() {
-        if a != b {
-            out.extend(key_packets(model.slot(i).off as u8, *a));
+        // a macro's events may have changed under the same bytes: sent each time
+        if a != b || a[0] == MACRO {
+            out.extend(key_packets(model.slot(i).off as u8, *a, blocks));
         }
     }
     if stages_changed {
@@ -186,7 +303,7 @@ fn report_len(d: &Device) -> usize {
 pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> std::io::Result<DeviceConfig> {
     let len = report_len(d).max(7);
     let (n, c) = (&new.profiles[new.active as usize % 5], &current.profiles[new.active as usize % 5]);
-    for p in packets(d.found.model, n, c) {
+    for p in packets(d.found.model, n, c, &new.blocks) {
         let mut r = vec![0u8; len];
         r[0] = ID;
         r[1..7].copy_from_slice(&p);
@@ -255,7 +372,35 @@ mod tests {
         }
         let m = crate::models::by_key("m688").or_else(|| crate::models::MODELS.iter().find(|m| matches!(m.proto, crate::models::Proto::Mosart))).unwrap();
         let p = prof(vec![[0, 5, 0, 0]; m.buttons.len()]);
-        assert!(packets(m, &p, &p).is_empty(), "an untouched profile wrote something");
+        assert!(packets(m, &p, &p, &[]).is_empty(), "an untouched profile wrote something");
+    }
+
+    /// A combo is the record the driver's own "Copy" shortcut holds (template 17 of 0x62a18c:
+    /// keys 7f 03 03 7f, mask 03, through table 0x62ab09 = LCtrl 58, C 48), and a macro sends
+    /// its presses and releases in order, delays dropped.
+    #[test]
+    fn keys_combos_and_macros_are_records() {
+        let b = encode_func(&Func::Combo("CTRL+C".into())).unwrap();
+        assert_eq!(decode_func(b), Some(Func::Combo("CTRL+C".into())));
+        assert_eq!(key_packets(7, b, &[]), vec![[0x51, 0, 7, 4, 4 ^ 0x5a, 0x03], [0x51, 4, 0, 0, 0, 0], [0x51, 8, 58, 48, 48, 58], [0x52, 0x80, 0, 0, 0, 0]]);
+        let b = encode_func(&Func::Key("F5".into())).unwrap();
+        assert_eq!(decode_func(b), Some(Func::Key("F5".into())));
+        assert_eq!(key_packets(2, b, &[])[2], [0x51, 8, 116, 116, 0, 0]);
+        // ALT drives a key of its own: left as the key has it
+        assert_eq!(encode_func(&decode_func([0, 5, 0, 0]).unwrap()), None);
+        use crate::model::{Action, MacroStep};
+        let mut m = crate::model::Macro::new("x");
+        for (a, k) in [(Action::Down, "A"), (Action::Delay, ""), (Action::Up, "A"), (Action::Down, "Mouse Left"), (Action::Up, "Mouse Left")] {
+            m.steps.push(MacroStep { action: a, key: k.into(), ms: 20 });
+        }
+        let e = macro_events(&m).unwrap();
+        assert_eq!(e, vec![31, 1, 31, 0, 0xb5, 1, 0xb5, 0]);
+        let b = macro_key(3, &m).unwrap();
+        let out = key_packets(9, b, &[(0x83, e)]);
+        assert_eq!(out, vec![[0x51, 0, 9, 4, 4 ^ 0x5a, 0x05], [0x51, 4, 0, 0, 0, 0], [0x51, 8, 31, 31, 0xb5, 0xb5], [0x52, 0x80, 0, 0, 0, 0]]);
+        // forty-one events do not fit
+        m.steps = (0..41).map(|i| MacroStep { action: if i % 2 == 0 { Action::Down } else { Action::Up }, key: "B".into(), ms: 0 }).collect();
+        assert_eq!(macro_key(0, &m), None);
     }
 
     /// Nothing changed, nothing sent. An apply that rewrites every button each time puts
@@ -264,13 +409,13 @@ mod tests {
     fn an_unchanged_profile_sends_no_packet() {
         let m = crate::models::MODELS.iter().find(|m| matches!(m.proto, crate::models::Proto::Mosart)).unwrap();
         let p = prof(m.defaults.iter().map(|&c| c.to_le_bytes()).collect());
-        assert!(packets(m, &p, &p).is_empty());
+        assert!(packets(m, &p, &p, &[]).is_empty());
         // and one changed button sends only that button's commands
         let mut q = p.clone();
         q.buttons[0] = encode_func(&Func::Disabled).unwrap();
-        let out = packets(m, &q, &p);
+        let out = packets(m, &q, &p, &[]);
         assert!(!out.is_empty(), "a changed button sent nothing");
-        assert_eq!(out, key_packets(m.slot(0).off as u8, [2, 0, 0, 0]));
+        assert_eq!(out, key_packets(m.slot(0).off as u8, [2, 0, 0, 0], &[]));
     }
 
     /// Standard sends the level code and speed 0, Breathing level 3 and the speed code.
@@ -285,12 +430,12 @@ mod tests {
         let mut q = p.clone();
         lights_from_profile(m, &pr, &mut q.image);
         assert_eq!(q.image, [0x04, 0x10]);
-        assert_eq!(packets(m, &q, &p), vec![[0x31, 8, 0x04, 0x10, 0, 0]], "1 ms = 1000 Hz");
+        assert_eq!(packets(m, &q, &p, &[]), vec![[0x31, 8, 0x04, 0x10, 0, 0]], "1 ms = 1000 Hz");
         pr.light_mode = 0;
         pr.lights[0].brightness = 2;
         lights_from_profile(m, &pr, &mut q.image);
         assert_eq!(q.image, [0x02, 0]);
-        assert!(packets(m, &q, &q).is_empty());
+        assert!(packets(m, &q, &q, &[]).is_empty());
         let mut none = Vec::new();
         lights_from_profile(crate::models::by_key("m691").unwrap(), &pr, &mut none);
         assert!(none.is_empty(), "no lighting controls on the M691");
@@ -300,10 +445,10 @@ mod tests {
     fn packets_follow_the_driver() {
         assert_eq!(encode_func(&Func::Back), Some([1, 0xb8, 0, 0]));
         assert_eq!(decode_func([1, 0x9e, 0, 0]), Some(Func::Media(7)));
-        assert_eq!(key_packets(10, [1, 0xb9, 0, 0]), vec![[0x53, 10, 0xff, 0xa5, 0xb9, 0]]);
-        assert_eq!(key_packets(3, [0, 3, 0, 0]), vec![[0x53, 3, 0, 0, 0, 0]]);
+        assert_eq!(key_packets(10, [1, 0xb9, 0, 0], &[]), vec![[0x53, 10, 0xff, 0xa5, 0xb9, 0]]);
+        assert_eq!(key_packets(3, [0, 3, 0, 0], &[]), vec![[0x53, 3, 0, 0, 0, 0]]);
         assert_eq!(decode_func([0, 8, 0, 0]), Some(Func::Key(crate::device::usage_key(0x4a))));
-        let d = key_packets(9, [2, 0, 0, 0]);
+        let d = key_packets(9, [2, 0, 0, 0], &[]);
         assert_eq!(d.len(), 4);
         assert_eq!(d[0], [0x51, 0, 9, 1, 0x5b, 0]);
         assert_eq!(d[3], [0x52, 0x80, 0, 0, 0, 0]);

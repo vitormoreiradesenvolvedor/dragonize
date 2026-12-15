@@ -1392,7 +1392,7 @@ pub fn profile_to_device_with(p: &Profile, current: &DeviceProfile, macros: &[Ma
             }
         }
     }
-    if model.is_compx() || model.is_du() || model.is_bd() || model.is_px() || matches!(model.proto, models::Proto::Sino | models::Proto::SinoBy24g | models::Proto::Sino8832 | models::Proto::Sino8801) {
+    if model.is_compx() || model.is_du() || model.is_bd() || model.is_px() || model.is_mo() || matches!(model.proto, models::Proto::Sino | models::Proto::SinoBy24g | models::Proto::Sino8832 | models::Proto::Sino8801) {
         for (i, f) in p.buttons.iter().enumerate().take(d.buttons.len()) {
             if let Func::Macro(name) = f {
                 let Some(n) = macros.iter().position(|m| &m.name == name) else { continue };
@@ -1404,6 +1404,8 @@ pub fn profile_to_device_with(p: &Profile, current: &DeviceProfile, macros: &[Ma
                     crate::bd::macro_key(n, &macros[n])
                 } else if model.is_px() {
                     crate::pxi::macro_key(n, &macros[n])
+                } else if model.is_mo() {
+                    crate::mo::macro_key(n, &macros[n])
                 } else if matches!(model.proto, models::Proto::Sino8832 | models::Proto::Sino8801) {
                     crate::sino::macro80_key(model, n, &macros[n])
                 } else {
@@ -1480,6 +1482,18 @@ pub fn macro_blocks(profiles: &[Profile], macros: &[Macro]) -> Vec<(u16, Vec<u8>
                 if v.iter().all(|x| x.0 != b.0) {
                     v.push(b);
                 }
+            }
+        }
+        return v;
+    }
+    if model.is_mo() {
+        // the events of every macro a key plays, by 0x80 + its place in the list (mo::macro_key)
+        let mut v: Vec<(u16, Vec<u8>)> = Vec::new();
+        for f in profiles.iter().flat_map(|p| &p.buttons) {
+            let Func::Macro(name) = f else { continue };
+            let Some(n) = macros.iter().position(|m| &m.name == name).filter(|&n| n < 0x80) else { continue };
+            if let Some(e) = crate::mo::macro_events(&macros[n]).filter(|_| v.iter().all(|b| b.0 != 0x80 + n as u16)) {
+                v.push((0x80 + n as u16, e));
             }
         }
         return v;
