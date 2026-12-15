@@ -850,8 +850,18 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   ledModeType, ledOpenOrClose, ledUpdate, then two more ints); default item FUN_00498a80: Wave,
   3, 3, ff 00 00, 0 .., [11] = 1 (sent as COLOURFUL; Static forces it 0). Types (UI order):
   Static 0, Neon 3, Breath 1, Wave 2, Twinkle 9, Snake 5, Radar 4, Auto Ripple 0xe, Striation 0xf,
-  Aurora 7, Ripple 8, Reactive 6, Cross 0xb, Fireworks 0x10, Speed Respond 0xc. Brightness/speed
-  ranges guessed 1-5; ON sent 1, UPDATE 0 (meaning not found).
+  Aurora 7, Ripple 8, Reactive 6, Cross 0xb, Fireworks 0x10, Speed Respond 0xc. ON sent 1,
+  UPDATE 0 (meaning not found).
+- Brightness / speed steps (kbd.rs `JlZone`, `Kbd::steps`): reported by the keyboard. FUN_00485bb0
+  sends `01 0a 00..` (app command 9), and on its answer FUN_00485cc0 `01 02 00..` (app command 1);
+  FUN_00487cc0 reads either answer from byte 6: ledTypes up to a5 or 5a, then two bytes, the speed
+  count and the brightness count (keys: device +0x4a4 list, +0x4a8, +0x4ac; side: +0x4b4..).
+  FUN_004dbf10 copies both to the lighting page (+0x68 / +0x74), and showing the keys or the side
+  (FUN_004db900, FUN_004e71b0) sets the two sliders' interval counts from them (FUN_006238a0, 0 =
+  unchanged; built with 5, FUN_004d65a0). Slider "Brightness" (+0x60) and "Speed" (+0x64) emit
+  the position 0..count (onBackCurrentPositionNum_Brightness / _Speed, FUN_004e4390 / 43c0 store
+  position + 1), and the packet carries the value - 1: the position. An empty side list hides the
+  side ("The device has no atmosphere lamp"); the keys' list is stored and not read.
 - Per-key colours (FUN_004e1cd0 -> FUN_004e2380, app command 8 = wire 9): the custom scheme's
   colours by key table position (row * 22 + col, the same positions as the key table), R G B
   each, 18 positions a packet `01 09 SLOT 00 N LEN RGB..` (N 0..7, LEN 0x36, the eighth 0x12 with

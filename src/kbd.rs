@@ -278,9 +278,32 @@ impl Kbd {
     }
 
     /// Nothing to read back: the app keeps the settings and sends them (xyui, Jieli).
-    /// A Jieli keyboard with a side strip (`jl_side_light`).
+    /// A Jieli keyboard with a side strip (`jl_side_light`): a layout with one, unless the
+    /// keyboard reported no side modes (FUN_004e71b0, "The device has no atmosphere lamp").
     pub fn jl_side(&self) -> bool {
         self.jl.is_some_and(|n| n.iter().any(|n| JL_SIDE.contains(n)))
+            && self.jl_reported().is_none_or(|(_, side)| side.is_none_or(|z| !z.types.is_empty()))
+    }
+
+    /// The zones (keys, side strip) a Jieli keyboard of these firmwares reported (`jl_identify`).
+    fn jl_reported(&self) -> Option<(Option<JlZone>, Option<JlZone>)> {
+        let names = self.jl?;
+        let seen = JL_ZONES.lock().ok()?;
+        seen.iter().find(|(n, ..)| names.contains(&n.as_str())).map(|(_, k, s)| (k.clone(), s.clone()))
+    }
+
+    /// The brightness and speed steps of the keys' lighting, or of a Jieli side strip's. A Jieli
+    /// keyboard's are the positions of the driver's two sliders, 0 to the count the keyboard
+    /// reported (`JlZone`); both zones share the sliders, so a count of 0 leaves the one before
+    /// (the keys': 5, the sliders as built, FUN_004d65a0). Everything else: the tables.
+    pub fn steps(&self, side: bool) -> (&'static [u8], &'static [u8]) {
+        let Some((keys, strip)) = self.jl_reported() else { return (self.light, self.speed) };
+        let pick = |z: &Option<JlZone>, f: fn(&JlZone) -> u8, before: u8| z.as_ref().map(f).filter(|&n| n != 0).unwrap_or(before);
+        let (mut bright, mut speed) = (pick(&keys, |z| z.bright, 5), pick(&keys, |z| z.speed, 5));
+        if side {
+            (bright, speed) = (pick(&strip, |z| z.bright, bright), pick(&strip, |z| z.speed, speed));
+        }
+        (&STEPS[..=bright as usize], &STEPS[..=speed as usize])
     }
 
     pub fn write_only(&self) -> bool {
@@ -753,9 +776,9 @@ impl KbConfig {
             }
         }
         // never "everything off": first ordinary mode, full brightness, mid speed
+        let (bright, speed) = kb.steps(false);
         for i in 0..kb.leds.len() {
-            let speed = (kb.speed.len() / 2) as u8;
-            c.set_light(kb, i, Light { color: 0, speed, bright: kb.light.len().saturating_sub(1) as u8 });
+            c.set_light(kb, i, Light { color: 0, speed: (speed.len() / 2) as u8, bright: bright.len().saturating_sub(1) as u8 });
         }
         if let Some(i) = kb.leds.iter().position(|l| l.hw != kb.off_hw() && Some(l.hw) != kb.custom_hw()) {
             c.set_mode(kb, i, None);
@@ -3450,12 +3473,90 @@ pub fn jl_name(d: &Device) -> Option<String> {
     None
 }
 
+/// What a Jieli keyboard reports of one lighting zone, parsed as FUN_00487cc0 does: from byte 6
+/// the ledTypes it has, up to a5 or 5a, then the speed and the brightness counts, the intervals
+/// the driver gives its two sliders (FUN_006238a0, positions 0 to the count; 0 changes nothing).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct JlZone {
+    pub types: Vec<u8>,
+    pub speed: u8,
+    pub bright: u8,
+}
+
+/// Steps 0 to 255: a Jieli keyboard's tables are slices of it (`Kbd::steps`).
+static STEPS: [u8; 256] = {
+    let mut a = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        a[i] = i as u8;
+        i += 1;
+    }
+    a
+};
+
+/// The zones each Jieli firmware reported (name, keys, side strip), asked once (`jl_identify`).
+static JL_ZONES: std::sync::Mutex<Vec<(String, Option<JlZone>, Option<JlZone>)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn jl_zone(r: &[u8]) -> JlZone {
+    let mut z = JlZone::default();
+    let mut marked = false;
+    for (i, &b) in r.iter().enumerate().skip(6) {
+        if b == 0xa5 || b == 0x5a {
+            marked = true;
+        } else if marked {
+            (z.speed, z.bright) = (b, r.get(i + 1).copied().unwrap_or(0));
+            break;
+        } else {
+            z.types.push(b);
+        }
+    }
+    z
+}
+
+/// One zone's report: the keys answer `01 0a` (app command 9, FUN_00485bb0), the side strip
+/// `01 02` (app command 1, FUN_00485cc0, which the driver sends on the keys' answer).
+fn jl_ask(d: &Device, wire: u8) -> Option<JlZone> {
+    let mut pkt = [0u8; 64];
+    (pkt[0], pkt[1]) = (1, wire);
+    while d.read_report(0).ok()?.is_some() {}
+    d.write_report(&pkt).ok()?;
+    for _ in 0..4 {
+        match d.read_report(300).ok()? {
+            Some(r) if r.len() > 6 && r[1] == wire => return Some(jl_zone(&r)),
+            Some(_) => continue,
+            None => break,
+        }
+    }
+    None
+}
+
+/// `jl_name`, and the first time a firmware is seen, the zones it reports (`Kbd::steps`).
+pub fn jl_identify(d: &Device) -> Option<String> {
+    let name = jl_name(d)?;
+    if JL_ZONES.lock().ok()?.iter().any(|(n, ..)| *n == name) {
+        return Some(name);
+    }
+    let keys = jl_ask(d, 0x0a);
+    let side = keys.as_ref().and_then(|_| jl_ask(d, 0x02));
+    if keys.is_some() {
+        JL_ZONES.lock().ok()?.push((name.clone(), keys, side));
+    }
+    Some(name)
+}
+
+/// The step a level is sent as: past the table, its last (a keyboard reporting fewer).
+fn step(t: &[u8], i: u8) -> u8 {
+    t.get(i as usize).or(t.last()).copied().unwrap_or(0)
+}
+
 /// The keyboard lighting packet of the active mode (FUN_004e3af0, wire command 7). Brightness
-/// and speed levels 1-5 are sent 0-4; colourful only for the animated modes (Static sends 0).
+/// and speed are the slider positions (`Kbd::steps`); colourful only for the animated modes
+/// (Static sends 0).
 pub fn jl_light(kb: &Kbd, c: &KbConfig, palettes: &[[u32; COLORS]], ms: u16) -> Option<[u8; 64]> {
     let i = c.mode(kb);
     let m = kb.leds.get(i)?;
     let l = c.light(kb, i);
+    let (bright, speed) = kb.steps(false);
     let mut p = [0u8; 64];
     p[..6].copy_from_slice(&[1, 7, 0, 0, 0, 0x0e]);
     let rgb = palettes.get(i).map_or(DEFAULT_PALETTE, |p| *p)[(l.color as usize).min(COLORS - 1)];
@@ -3463,8 +3564,8 @@ pub fn jl_light(kb: &Kbd, c: &KbConfig, palettes: &[[u32; COLORS]], ms: u16) -> 
     p[6..17].copy_from_slice(&[
         // LedOpt.hw = ledType + 1 (gen_jieli.py)
         m.hw.saturating_sub(1),
-        kb.light.get(l.bright as usize).copied().unwrap_or(0),
-        kb.speed.get(l.speed as usize).copied().unwrap_or(0),
+        step(bright, l.bright),
+        step(speed, l.speed),
         (rgb >> 16) as u8,
         (rgb >> 8) as u8,
         rgb as u8,
@@ -3510,13 +3611,14 @@ pub const JL_SIDE_MODES: [(u8, &str); 6] = [(0, "Static"), (4, "Neon"), (1, "Bre
 pub fn jl_side_light(kb: &Kbd, c: &KbConfig, ms: u16) -> Option<[u8; 64]> {
     let (m, l) = c.jl_side(kb)?;
     let t = JL_SIDE_MODES.get(m)?.0;
+    let (bright, speed) = kb.steps(true);
     let rgb = DEFAULT_PALETTE[(l.color as usize).min(COLORS - 1)];
     let mut p = [0u8; 64];
     p[..6].copy_from_slice(&[1, 8, 0, 0, 0, 0x0d]);
     p[6..17].copy_from_slice(&[
         t,
-        kb.light.get(l.bright as usize).copied().unwrap_or(0),
-        kb.speed.get(l.speed as usize).copied().unwrap_or(0),
+        step(bright, l.bright),
+        step(speed, l.speed),
         (rgb >> 16) as u8,
         (rgb >> 8) as u8,
         rgb as u8,
@@ -4338,6 +4440,33 @@ mod tests {
         assert_eq!(p[62..], [0x12, 0x34]);
         c.set_light(&kb, 1, Light { color: COLORS as u8, speed: 4, bright: 4 });
         assert_eq!(jl_light(&kb, &c, &[DEFAULT_PALETTE; 2], 0).unwrap()[16], 1);
+    }
+
+    /// The answers to `01 0a` / `01 02` as FUN_00487cc0 reads them, and the slider positions
+    /// they leave (FUN_004db900 / FUN_004e71b0 on the shared sliders).
+    #[test]
+    fn jl_zones_set_the_steps() {
+        let mut r = [0u8; 64];
+        r[..13].copy_from_slice(&[1, 0x0a, 0, 0, 0, 0, 0, 1, 2, 0xa5, 0x5a, 3, 4]);
+        assert_eq!(jl_zone(&r), JlZone { types: vec![0, 1, 2], speed: 3, bright: 4 });
+        static LEDS: [LedOpt; 1] = [LedOpt { hw: 3, name: "Wave", speed: true, light: true, color: true, random: true, rgb: false }];
+        let kb = Kbd { glen: 8 + 0x16 + 2, pro: 0, key: 0, rgb: 0, led_off: 4, psd: [0; 6], keys: &[], leds: &LEDS,
+            light: &[0, 1, 2, 3, 4, 5], speed: &[0, 1, 2, 3, 4, 5], rgbi: [0, 1, 2], random: 7, photo_w: 0, photo_h: 0,
+            byk: false, xy: false, via: None, hs: None, jl: Some(&["STEPS-TEST"]), du: false, st: false, mk: false, mg: false, mbuf: 0, mbuf_left: false, gaoshou: 0, gaoshou_keys: &[], gaoshou_colour: 0, gaoshou_planes: [0, 1, 2], gaoshou_custom_only: false, paint_groups: 0 };
+        // nothing reported: the tables, the sliders as built
+        assert_eq!(kb.steps(false), (kb.light, kb.speed));
+        let mut c = KbConfig::blank(&kb);
+        c.set_mode(&kb, 0, None);
+        c.set_light(&kb, 0, Light { color: 0, speed: 5, bright: 5 });
+        assert_eq!(jl_light(&kb, &c, &[DEFAULT_PALETTE; 1], 0).unwrap()[7..9], [5, 5]);
+        let keys = JlZone { types: vec![0, 2], speed: 3, bright: 0 };
+        let side = JlZone { types: vec![], speed: 0, bright: 2 };
+        JL_ZONES.lock().unwrap().push(("STEPS-TEST".into(), Some(keys), Some(side)));
+        // a 0 leaves the slider as it was: 5 as built, the keys' count on the side
+        assert_eq!(kb.steps(false), (&STEPS[..=5], &STEPS[..=3]));
+        assert_eq!(kb.steps(true), (&STEPS[..=2], &STEPS[..=3]));
+        // a level past the keyboard's steps goes as its last
+        assert_eq!(jl_light(&kb, &c, &[DEFAULT_PALETTE; 1], 0).unwrap()[7..9], [5, 3]);
     }
 
     /// The entries FUN_004a0120 writes for each kind of binding.
