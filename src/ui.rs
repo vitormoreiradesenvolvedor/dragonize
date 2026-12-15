@@ -526,6 +526,9 @@ pub struct State {
     /// Keys tab: painting the per-key colours instead of setting functions, and the
     /// palette slot a click paints with (`Kbd::custom_hw`).
     kpaint: bool,
+    /// The key layer the Keys tab edits, on a keyboard with several in its matrix (K729RGB-M:
+    /// the profile's keys and its three Fn layers).
+    klayer: usize,
     kbrush: usize,
     /// Lighting tab of a mouse with two lights (`Model::mouse_lights`): 1 = the DPI light
     light_zone: usize,
@@ -606,6 +609,7 @@ impl State {
             live: Instant::now(),
             tab: 0,
             kpaint: false,
+            klayer: 0,
             kbrush: 0,
             saved: profiles.clone(),
             profiles,
@@ -2106,17 +2110,25 @@ impl State {
         pr.cfg.colours[m] = c;
     }
 
+    /// Where key `k` of the layer being edited sits in the matrix.
+    fn kslot(&self, kb: &crate::kbd::Kbd, k: usize) -> Option<usize> {
+        let pr = self.kprof.as_ref()?;
+        let layers = (pr.cfg.matrix.len() / crate::kbd::MATRIX).max(1);
+        Some(self.klayer.min(layers - 1) * crate::kbd::MATRIX + kb.keys.get(k)?.matrix as usize)
+    }
+
     fn kcode(&self, k: usize) -> u32 {
         match (crate::models::current().kb, &self.kprof) {
-            (Some(kb), Some(pr)) => kb.keys.get(k).map(|key| pr.cfg.matrix[key.matrix as usize]).unwrap_or(0),
+            (Some(kb), Some(pr)) => self.kslot(kb, k).and_then(|s| pr.cfg.matrix.get(s).copied()).unwrap_or(0),
             _ => 0,
         }
     }
 
     fn kset_macro(&mut self, k: usize, i: usize) {
         let (Some(kb), Some(m)) = (crate::models::current().kb, self.macros.get(i).cloned()) else { return };
-        if let (Some(pr), Some(key)) = (&mut self.kprof, kb.keys.get(k)) {
-            pr.cfg.set_macro(key.matrix as usize, &m);
+        let slot = self.kslot(kb, k);
+        if let (Some(pr), Some(s)) = (&mut self.kprof, slot) {
+            pr.cfg.set_macro(s, &m);
         }
     }
 
@@ -2128,9 +2140,11 @@ impl State {
     }
 
     fn kset(&mut self, k: usize, code: u32) {
-        if let (Some(kb), Some(pr)) = (crate::models::current().kb, &mut self.kprof) {
-            if let Some(key) = kb.keys.get(k) {
-                pr.cfg.matrix[key.matrix as usize] = code;
+        let Some(kb) = crate::models::current().kb else { return };
+        let slot = self.kslot(kb, k);
+        if let (Some(pr), Some(s)) = (&mut self.kprof, slot) {
+            if let Some(v) = pr.cfg.matrix.get_mut(s) {
+                *v = code;
             }
         }
     }
@@ -2222,6 +2236,24 @@ impl State {
             }
         }
         let locked = paint && self.kprof.as_ref().is_some_and(|pr| !pr.cfg.paints_group(kb)) && groups > 0;
+        // the key layers (K729RGB-M: the profile's keys and its Fn layers), as the driver's tabs
+        let layers = self.kprof.as_ref().map_or(1, |pr| pr.cfg.matrix.len() / crate::kbd::MATRIX);
+        if !paint && layers > 1 {
+            let st = TextStyle::new(11.0, Weight::Regular, rgb(0xdcdcdc));
+            p.text_in(Rect::new(280, 204, 50, 18), &s.s("KBD", 34), &st);
+            for l in 0..layers {
+                let r = Rect::new(334 + 54 * l as i32, 204, 50, 18);
+                let on = l == self.klayer.min(layers - 1);
+                p.fill(r, rgb(if on { 0x8c0000 } else if self.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
+                p.cv.frame(r, 1, rgb(if on { 0xff4d5a } else { 0x6e6e6e }));
+                let name = if l == 0 { s.s("KBD", 35) } else { format!("Fn {l}") };
+                p.text_in(r, &name, &st);
+                if self.pressed(0, r) {
+                    self.klayer = l;
+                }
+            }
+        }
+        let fn_layer = layers > 1 && self.klayer.min(layers - 1) > 0;
         // 193 keys across 40 products have no usable rectangle on their photo: 139 are 0x0,
         // and the K670-RGB's entry has 14 measured against a photo that is not the one
         // shipped, one of them at (1220, 480) on a 650x211 image. A zero-area rect is never
@@ -2260,7 +2292,7 @@ impl State {
                 if let Some(c) = self.kcolour(kb, i) {
                     p.fill(r, Rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, 190));
                 }
-            } else if k.default != u32::MAX && code != u32::MAX && code != k.default {
+            } else if !fn_layer && k.default != u32::MAX && code != u32::MAX && code != k.default {
                 // an unset entry is one the app leaves as the keyboard has it, not a change
                 p.fill(r, Rgba(230, 0, 18, 110));
             }

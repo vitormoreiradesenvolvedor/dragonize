@@ -676,6 +676,10 @@ impl KbConfig {
                 matrix[k.matrix as usize] = k.default;
             }
         }
+        if kb.mg {
+            // the profile's Fn layers, nothing known of them: kept as the keyboard has them
+            matrix.resize(MG_LAYERS * MATRIX, u32::MAX);
+        }
         let mut c = KbConfig::new(vec![0; kb.glen as usize], matrix);
         // never "everything off": first ordinary mode, full brightness, mid speed
         for i in 0..kb.leds.len() {
@@ -827,16 +831,19 @@ pub fn merged(kb: &Kbd, current: &KbConfig, want: &KbConfig) -> KbConfig {
 /// come up walking the layout, each once, and drop the ones no key is bound to any more.
 pub fn order_macros(kb: &Kbd, c: &mut KbConfig) {
     let mut order: Vec<u8> = Vec::new();
-    for k in kb.keys {
-        if let Some(i) = c.matrix.get(k.matrix as usize).and_then(|&v| macro_index(v)) {
+    // a keyboard with several layers in `matrix` (K729RGB-M) numbers them layer after layer
+    let layers = c.matrix.len().div_ceil(MATRIX).max(1);
+    let slots = || (0..layers).flat_map(|l| kb.keys.iter().map(move |k| l * MATRIX + k.matrix as usize));
+    for s in slots() {
+        if let Some(i) = c.matrix.get(s).and_then(|&v| macro_index(v)) {
             if !order.contains(&i) && (i as usize) < c.macros.len() {
                 order.push(i);
             }
         }
     }
     let macros = order.iter().map(|&i| c.macros[i as usize].clone()).collect();
-    for k in kb.keys {
-        if let Some(v) = c.matrix.get_mut(k.matrix as usize) {
+    for s in slots() {
+        if let Some(v) = c.matrix.get_mut(s) {
             if let Some(i) = macro_index(*v) {
                 *v = order.iter().position(|&o| o == i).map_or(u32::MAX, |n| macro_code(n as u8));
             }
@@ -1002,7 +1009,7 @@ impl KbProfile {
         };
         let general = unhex(sec.get("General")?)?;
         let m = unhex(sec.get("Matrix")?)?;
-        if general.len() != kb.glen as usize || m.len() != MATRIX * 4 {
+        if general.len() != kb.glen as usize || m.is_empty() || m.len() % (MATRIX * 4) != 0 {
             return None;
         }
         let matrix = m.chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
@@ -2982,6 +2989,24 @@ pub fn mg_config(kb: &Kbd, a: &[u8], profile: u8, t0: &[u8], tp: &[u8]) -> KbCon
     KbConfig::new(general, matrix)
 }
 
+/// Each profile has four key layers, profile * 4 + n: the keys, then the three Fn layers the
+/// driver's layer tabs show (FUN_00435000 adds layer ids p * 4 .. p * 4 + 3) and an `f0 ff n`
+/// key switches to. `matrix` holds them one after the other, MATRIX entries each; this appends
+/// the next one from its table `t`, by the same slots as layer 0.
+pub const MG_LAYERS: usize = 4;
+
+pub fn mg_add_layer(kb: &Kbd, c: &mut KbConfig, t: &[u8]) {
+    let b = mg_keys_base(kb) + MG_TABLE;
+    let at = c.matrix.len();
+    c.matrix.resize(at + MATRIX, u32::MAX);
+    for (k, &s) in kb.keys.iter().zip(&c.general[b..b + kb.keys.len()]) {
+        if s != 0xff {
+            let e = &t[3 * s as usize..];
+            c.matrix[at + k.matrix as usize] = e[0] as u32 | (e[1] as u32) << 8 | (e[2] as u32) << 16;
+        }
+    }
+}
+
 /// The per-key colours from the profile's colour table `kc`, by the keys' slots.
 pub fn mg_set_colours(kb: &Kbd, c: &mut KbConfig, kc: &[u8]) {
     let b = mg_keys_base(kb) + MG_TABLE;
@@ -3012,12 +3037,16 @@ fn mg_colours(kb: &Kbd, c: &KbConfig, current: &KbConfig) -> Vec<u8> {
 
 /// The key table FUN_0042bab0 writes for `c`: the base `current` keeps, each key of the layout
 /// at its slot, a key left unset as the keyboard has it.
-fn mg_table(kb: &Kbd, c: &KbConfig, current: &KbConfig, macros: &[(usize, [u8; 3])]) -> Vec<u8> {
+fn mg_table(kb: &Kbd, c: &KbConfig, current: &KbConfig, macros: &[(usize, [u8; 3])], layer: usize) -> Vec<u8> {
     let b = mg_keys_base(kb);
-    let mut t = current.general[b..b + MG_TABLE].to_vec();
+    // FUN_0042bab0: layer 0 as read under the keys of layer id 0, zeros under any other
+    let mut t = match layer {
+        0 => current.general[b..b + MG_TABLE].to_vec(),
+        _ => vec![0; MG_TABLE],
+    };
     let slots = &current.general[b + MG_TABLE..b + MG_TABLE + kb.keys.len()];
     for (k, &s) in kb.keys.iter().zip(slots) {
-        let (i, s) = (k.matrix as usize, s as usize);
+        let (i, s) = (layer * MATRIX + k.matrix as usize, s as usize);
         if s == 0xff {
             continue;
         }
@@ -3129,10 +3158,13 @@ pub fn mg_packets(kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io::Resu
             (0..n).map(move |i| (0xd, (p * MG_MACROS + i * 0x38) as u16, img[i * 0x38..(i * 0x38 + 0x38).min(img.len())].to_vec()))
         }).collect());
     }
-    let t = mg_table(kb, new, current, &macros);
-    if t != mg_table(kb, current, current, &[]) {
-        let off = (current.general[mg_base(kb) + MG] as usize * 4) << 9;
-        out.push((0..10).map(|i| (9, (off + i * 0x38) as u16, t[i * 0x38..(i * 0x38 + 0x38).min(MG_TABLE)].to_vec())).collect());
+    let layers = (new.matrix.len().min(current.matrix.len()) / MATRIX).clamp(1, MG_LAYERS);
+    for layer in 0..layers {
+        let t = mg_table(kb, new, current, &macros, layer);
+        if t != mg_table(kb, current, current, &[], layer) {
+            let off = (current.general[mg_base(kb) + MG] as usize * 4 + layer) << 9;
+            out.push((0..10).map(|i| (9, (off + i * 0x38) as u16, t[i * 0x38..(i * 0x38 + 0x38).min(MG_TABLE)].to_vec())).collect());
+        }
     }
     let kc = mg_colours(kb, new, current);
     if kb.paints_keys() && kc != mg_colours(kb, current, current) {
@@ -3159,6 +3191,10 @@ fn mg_read(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
         let t0 = mg_table_read(d, 0)?;
         let tp = if p == 0 { t0.clone() } else { mg_table_read(d, p as u16 * 4)? };
         let mut c = mg_config(kb, &a, p, &t0, &tp);
+        for n in 1..MG_LAYERS as u16 {
+            let t = mg_table_read(d, p as u16 * 4 + n)?;
+            mg_add_layer(kb, &mut c, &t);
+        }
         if kb.paints_keys() {
             let mut kc = Vec::with_capacity(MG_COLOURS);
             for i in 0..7u16 {
@@ -4074,6 +4110,24 @@ mod tests {
         assert_eq!(s[0][0].1, 0x1000);
         let t: Vec<u8> = s[0].iter().flat_map(|w| w.2.clone()).collect();
         assert_eq!((&t[0..3], e2(&t, esc)), (&[0u8; 3][..], &[0x10, 0, 0][..]));
+
+        // its Fn layers follow at 0x1200, 0x1400, 0x1600, each laid over zeros, and a macro on
+        // one is numbered after those of the layers before it
+        let mut cur = mg_config(kb, &a, 2, &t0, &tp);
+        let mut f2 = t0.clone();
+        f2[3 * (esc + 3)..3 * (esc + 3) + 3].copy_from_slice(&[0x30, 0xcd, 0]);
+        for f in [&t0, &f2, &t0] {
+            mg_add_layer(kb, &mut cur, f);
+        }
+        assert_eq!(cur.matrix.len(), MG_LAYERS * MATRIX);
+        assert_eq!(kb.func(cur.matrix[2 * MATRIX + esc]), KFunc::Media(0xcd));
+        let mut new = cur.clone();
+        new.matrix[2 * MATRIX + esc] = kb.code(&KFunc::Key { usage: 0x3a, mods: 0 });
+        let s = mg_packets(kb, &new, &cur).unwrap();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0][0].1, 0x1400);
+        let t: Vec<u8> = s[0].iter().flat_map(|w| w.2.clone()).collect();
+        assert_eq!((&t[0..3], e2(&t, esc), e2(&t, ctrl)), (&[0u8; 3][..], &[0x10, 0, 0x3a][..], &[0x10, 1, 0][..]));
         fn e2(t: &[u8], k: usize) -> &[u8] {
             &t[3 * (k + 3)..3 * (k + 3) + 3]
         }
