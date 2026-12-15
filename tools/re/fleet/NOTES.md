@@ -704,6 +704,13 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   index (dlg_main.xml cmb_led_mode data - 1). Colour order of the radios assumed = XY_PALETTE.
 - Media keys: the driver's funkey codes are consumer usages (config.xml 0c00xx); their slot value
   was not traced, so Dragonize does not offer them on these keyboards.
+- Macros (checked 2026-12-15, K513RGB.exe of 524-_K513-RGB): the only code sending `07 fa` (key
+  slot) and `07 f1` (macro block: 0xa8 bytes `PROFILE+1 SLOT KEY COUNT ..`, 28 reports, 8 ms apart,
+  slots at +0x430 / +0x43c of the device object) is FUN_0041f770, and nothing reaches it: no call or
+  jmp in the disassembly, its address nowhere in the file. The driver remaps keys and plays macros
+  through the vhidflt filter instead, so it never writes a macro to the keyboard and Dragonize
+  offers none (Kbd.st). The `fa` slot writes Dragonize does send come from that same unreached
+  function: only the keyboard itself can confirm them.
 
 ## QMK/VIA keyboards (K717-PRO, K715-PRO, K742, K754, K751)
 - Only the VIA definition .json ships. `fleet/gen_via.py` -> emu/via_kbd.json (+ drawn photo):
