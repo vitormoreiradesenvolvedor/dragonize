@@ -672,8 +672,12 @@ mod tests {
         // duilib keyboards gen_duilib_kb.py could not see while it filtered on the old
         // download layout: K774-WL, K711GBP-WL and the S164W / S163 combo's keyboard, and
         // the mouse that ships in the K654-RGB / K670-RGB / K771BGP / K774-WL combos,
-        // whose 320f:221c and 221d were in no entry (du_mouse_entry.py)
-        assert_eq!(MODELS.len(), 398);
+        // whose 320f:221c and 221d were in no entry (du_mouse_entry.py), and the K598P, whose
+        // Cfg has no PSD (its driver then skips the password: an all-zero `psd`)
+        assert_eq!(MODELS.len(), 399);
+        let k598p = by_key("k598p").and_then(|m| m.kb).unwrap();
+        assert_eq!(k598p.psd, [0; 6]);
+        assert!(k598p.mbuf_left && k598p.gaoshou_planes == [2, 1, 0] && k598p.gaoshou_custom_only);
         let cobra = identify(VID, 0xfc30, 0x0100).unwrap();
         assert_eq!(cobra.key, "m711");
         assert_eq!(cobra.slot_count(), 10);

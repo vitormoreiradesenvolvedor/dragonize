@@ -1310,6 +1310,19 @@ which is the same thing the K630-RGB does:
 - **K631RGB-PRO** (package `645-CASTOR_PRO_K631RGB-PRO-P`) is the `k631-rgb` entry: 68 keys on
   both sides, 66 shared slots, built from a 628x210 drawing while this package draws 674x229.
 
+### The K598P, which has no password (2026-12-15)
+
+Its Cfg.ini (package `772-K598P-KBS-M`, OemDrv build 1c1026da, 258a:0049) has `;PSD=...`
+commented out, and gen_kbd.py left `psd` empty, so gen_models.py skipped it as incomplete. The
+drivers read an absent PSD as six zeros and then skip the check: KeyboardDrv compares the
+answer to `05 81` only when the first word of its PSD is non-zero (0x445101), and the 1c1026da
+build has no GetPassword at all; it only sends `05 01 p0..p3 00 00 00` (SET feature 9 bytes,
+three tries 200 ms apart, then 20 ms, FUN_00443e50) before a write when its PSD is non-zero,
+which it never is here. So any keyboard of the id is taken. gen_kbd.py now gives an absent PSD
+as zeros; the entry (`k598p`) carries `[0; 6]`, which no keyboard answers, so it is listed with
+the other candidates whenever the password names none of them. K539 and K631RGB-PRO also have no
+PSD and come out the same, but they are the `k607p-kbs` and `k631-rgb` entries (above).
+
 ### The mouse in four keyboard combos (2026-12-11)
 
 `320f:221c` and `320f:221d` are in no entry, and they are the mouse that ships with the
