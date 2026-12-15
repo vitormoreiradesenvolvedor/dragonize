@@ -568,6 +568,9 @@ pub struct State {
     kdev: Option<(crate::device::Device, crate::kbd::KbConfig)>,
     /// When the mouse was last asked what its own buttons did (`poll_device_live`).
     live: Instant,
+    /// A write to the M998-ULT's screen running in the background (tft.rs): its progress in
+    /// percent, then None when done or the error ("" when there is no screen interface).
+    screen: Option<std::sync::mpsc::Receiver<Result<Option<u8>, String>>>,
     /// Live window: follows devices being plugged in and out (None for screenshots and --no-device).
     hotplug: Option<Hotplug>,
 }
@@ -641,6 +644,7 @@ impl State {
             kprof: None,
             ksaved: None,
             kdev: None,
+            screen: None,
             hotplug: None,
         };
         st.load_kbd();
@@ -2609,6 +2613,23 @@ impl State {
             }
             p.text_in(Rect::new(c.x, y, c.w, 16), &t, &T_INFO);
         }
+        // the M998-ULT's screen (addition: the dock software's "Write to Screen", its
+        // animation / system switch and its time correction; tft.rs)
+        if crate::tft::has(crate::models::current()) {
+            let labels = [2, 3, 4, 5].map(|k| s.s("SCREEN", k));
+            let enabled = self.device.is_some() && self.screen.is_none();
+            let (w, gap) = (120, 10);
+            let x0 = c.x + (c.w - 4 * w - 3 * gap) / 2;
+            for (i, l) in labels.iter().enumerate() {
+                let r = Rect::new(x0 + i as i32 * (w + gap), 306, w, 24);
+                p.img_w("bottom_btn", r.x - 2, r.y - 2, r.w + 4);
+                p.label_fit(r, l, &T_BOTTOM, r.x + r.w - 5);
+                self.btn_fx(p, 0, r, enabled, false);
+                if enabled && self.clicked(0, r) {
+                    self.screen_action(i);
+                }
+            }
+        }
         // tribute to the author of the Linux port (addition)
         p.img("vortron", c.x + c.w / 2 - 32, 412);
         p.text_in(Rect::new(c.x, 482, c.w, 16), &s.s("General", 92), &T_INFO);
@@ -2622,6 +2643,42 @@ impl State {
                 self.lang_changed = true;
             }
         }
+    }
+
+    /// One of the screen buttons of `draw_info`: 0 an image or GIF as the animation, 1 / 2 show
+    /// the animation / the system information, 3 set the clock. The write runs in a thread:
+    /// an animation is over a thousand reports per frame.
+    fn screen_action(&mut self, i: usize) {
+        let Some((d, _)) = &self.device else { return };
+        let found = d.found.clone();
+        let path = match i {
+            0 => match rfd::FileDialog::new().add_filter("GIF, PNG, BMP", &["gif", "png", "bmp", "ico"]).pick_file() {
+                Some(p) => Some(p),
+                None => return,
+            },
+            _ => None,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let run = || -> Result<(), String> {
+                let reports = match (i, path) {
+                    (0, Some(p)) => crate::tft::animation(&crate::tft::load(&p)?, crate::tft::DEFAULT_DELAY),
+                    (1 | 2, _) => vec![crate::tft::mode(i == 2)],
+                    _ => vec![crate::tft::clock(crate::tft::now())],
+                };
+                let f = crate::tft::find(&found).ok_or_else(String::new)?;
+                let d = crate::device::Device::open(&f).map_err(|e| format!("{}: {e}", f.hidraw.display()))?;
+                let n = reports.len();
+                crate::tft::send(&d, &reports, |k| {
+                    if k % 200 == 0 {
+                        let _ = tx.send(Ok(Some((k * 100 / n) as u8)));
+                    }
+                })
+                .map_err(|e| format!("{}: {e}", f.hidraw.display()))
+            };
+            let _ = tx.send(run().map(|()| None));
+        });
+        self.screen = Some(rx);
     }
 
     /// Fallback screen: no supported device is plugged. Plugging one in opens it
@@ -3539,6 +3596,28 @@ impl State {
     }
 
     fn draw_status(&mut self, p: &mut P) {
+        if let Some(rx) = &self.screen {
+            let s = &p.r.strs;
+            let (mut msg, mut done) = (None, false);
+            loop {
+                match rx.try_recv() {
+                    Ok(Ok(Some(pct))) => msg = Some(format!("{} {pct}%", s.s("SCREEN", 6))),
+                    Ok(Ok(None)) => (msg, done) = (Some(s.s("SCREEN", 7)), true),
+                    Ok(Err(e)) => (msg, done) = (Some(if e.is_empty() { s.s("SCREEN", 8) } else { e }), true),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        done = true;
+                        break;
+                    }
+                }
+            }
+            if done {
+                self.screen = None;
+            }
+            if let Some(m) = msg {
+                self.flash(m);
+            }
+        }
         if let Some((msg, at)) = &self.status {
             if at.elapsed().as_secs() < 4 {
                 let w = p.width(msg, &T_BUBBLE) + 12;

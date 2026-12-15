@@ -7,7 +7,7 @@ license = "AGPL-3.0-only"
 [dependencies]
 eframe = { version = "0.31", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
 egui = "0.31"
-image = { version = "0.25", default-features = false, features = ["png", "ico", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["png", "ico", "bmp", "gif"] }
 ab_glyph = "0.2"
 clap = "4.5"
 libc = "0.2"
