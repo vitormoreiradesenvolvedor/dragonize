@@ -373,8 +373,8 @@ M901P-KS (5710f22a) joined BUILDS 2026-11-06 (8 functions hash-identical to 6707
   echoes CMD at [3], status [7] (0xff/0xfe = error); FUN_00483d20 = transfer. Chunked commands:
   5 read / 6 write (profile data, e.g. 0x2d bytes at profile*0x19), 7/0x1b/10 read, 9/0x15/0x17/
   0xb/0x12 write, 1/2/0x1c/4/0x1a control. Decoded: section "duilib mice and keyboards" below.
-- Mouse block layout and button codes: see src/sino.rs header. Lighting: see the sino lighting
-  notes further down (gen_sino_lights.py -> src/sino_lights.in).
+- Mouse block layout and button codes: see src/sino.rs header. Lighting: see "Sinowealth mouse
+  lighting" below (gen_sino_lights.py -> src/sino_lights.in).
 
 ## CompX (families mdb + hidusb; 3554:xxxx, wired + dongle)
 - "Mouse Drive Beta.exe" is .NET: `ilspycmd -p` (podman mcr.microsoft.com/dotnet/sdk:8.0,
