@@ -461,6 +461,8 @@ impl Model {
         match self.led {
             3 if self.key != "2850" => Some(&[0, 1, 2, 3, 4, 5, 6, 7]),
             0..=2 if self.key != "2850" => Some(&[0, 1, 2, 3, 6, 7]),
+            // breathing, static, off (device::light10_block)
+            10 => Some(&[0, 2, 7]),
             _ => None,
         }
     }

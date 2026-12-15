@@ -1050,11 +1050,51 @@ fn led_modes() -> &'static [(u8, u8); 8] {
 }
 
 fn led_decode(led: &[u8; 7]) -> Option<(usize, u32, u8, u8)> {
+    if models::current().led == 10 {
+        // these bytes are fixed slots of the light block (`light10_block`)
+        return None;
+    }
     let six = models::current().led != 3;
     let mode = led_modes().iter().position(|&(m, v)| m == led[3] && (if six { m == 0 || v == led[5] } else { m != 1 || v == led[5] }))?;
     let color = (led[0] as u32) << 16 | (led[1] as u32) << 8 | led[2] as u32;
     let speed = match led[4] { 7.. => 0, 4..=6 => 1, _ => 2 };
     Some((mode, color, led[6].clamp(1, 3) - 1, speed))
+}
+
+// Lighting variant 10 (M728-AIR, RDCfg build 5194b908 FUN_00449730): one effect for the whole
+// mouse, the driver's profile 1 settings, written as 0x32 bytes at 0x446 and committed with
+// 02 f1 02 04. Byte 0 picks the effect: breathing 1, static 2, off 3 (the only three the
+// driver's menu offers, FUN_0042c3b0). Then come fixed slots in the layout of `LED` that only
+// take the effect's speed (first slot) and brightness (second slot); no colour.
+
+const LIGHT10: u16 = 0x446;
+const LIGHT10_LEN: usize = 0x32;
+/// UI tab of effect byte 1, 2, 3.
+const LIGHT10_MODES: [usize; 3] = [0, 2, 7];
+
+/// The light block a variant-10 mouse gets for `p`'s lighting.
+pub fn light10_block(p: &Profile) -> Vec<u8> {
+    let mode = p.light_mode.min(7);
+    let l = &p.lights[mode];
+    let mut b = vec![0u8; LIGHT10_LEN];
+    b[0] = LIGHT10_MODES.iter().position(|&m| m == mode).map_or(1, |i| i as u8 + 1);
+    b[2..10].copy_from_slice(&[0x80, 0xff, 0, 0, 2, LED_SPEED[l.speed.min(2) as usize], 1, 3]);
+    b[10..18].copy_from_slice(&[0x80, 0, 0, 0xff, 1, 5, 1, l.brightness.min(2) + 1]);
+    b[18] = 0x80;
+    b
+}
+
+/// Sets the lighting of `p` from the light block a variant-10 mouse holds.
+pub fn apply_light10(cfg: &DeviceConfig, p: &mut Profile) {
+    if models::current().led != 10 {
+        return;
+    }
+    let Some((_, b)) = cfg.blocks.iter().find(|b| b.0 == LIGHT10 && b.1.len() == LIGHT10_LEN) else { return };
+    let Some(&mode) = (b[0] as usize).checked_sub(1).and_then(|i| LIGHT10_MODES.get(i)) else { return };
+    p.light_mode = mode;
+    let l = &mut p.lights[mode];
+    l.speed = match b[7] { 7.. => 0, 4..=6 => 1, _ => 2 };
+    l.brightness = b[17].clamp(1, 3) - 1;
 }
 
 // ------------------------------------------------------------------ macros
@@ -1249,7 +1289,8 @@ pub fn read_config(d: &Device) -> std::io::Result<DeviceConfig> {
             m.copy_from_slice(&d.read(MACRO_BASE + (MACRO_SLOT * s) as u16, MACRO_SLOT)?);
             macros.push(m);
         }
-        Ok(DeviceConfig { active, profiles, macros, blocks: Vec::new() })
+        let blocks = if model.led == 10 { vec![(LIGHT10, d.read(LIGHT10, LIGHT10_LEN)?)] } else { Vec::new() };
+        Ok(DeviceConfig { active, profiles, macros, blocks })
     })();
     d.session(false)?;
     r
@@ -1438,7 +1479,8 @@ pub fn profile_to_device_with(p: &Profile, current: &DeviceProfile, macros: &[Ma
     let mode = p.light_mode.min(7);
     let l = &p.lights[mode];
     let want = (mode, l.color, l.brightness.min(2), l.speed.min(2));
-    let supported = models::current().light_modes().is_some_and(|ms| ms.contains(&mode));
+    // variant 10 keeps its lighting in a block of its own (`light10_block`)
+    let supported = models::current().led != 10 && models::current().light_modes().is_some_and(|ms| ms.contains(&mode));
     // keep the device bytes when the UI shows exactly what they mean
     if supported && led_decode(&current.led) != Some(want) {
         let (m, v) = led_modes()[mode];
@@ -1447,7 +1489,8 @@ pub fn profile_to_device_with(p: &Profile, current: &DeviceProfile, macros: &[Ma
     d
 }
 
-/// What a protocol writes for the macros of `p` outside its settings (`DeviceConfig::blocks`).
+/// What a protocol writes for the macros of `p` outside its settings (`DeviceConfig::blocks`),
+/// and the light block of a lighting-variant-10 mouse.
 pub fn macro_blocks(profiles: &[Profile], macros: &[Macro]) -> Vec<(u16, Vec<u8>)> {
     let model = models::current();
     if matches!(model.proto, models::Proto::Sino | models::Proto::SinoBy24g | models::Proto::Sino8832 | models::Proto::Sino8801) {
@@ -1497,6 +1540,10 @@ pub fn macro_blocks(profiles: &[Profile], macros: &[Macro]) -> Vec<(u16, Vec<u8>
             }
         }
         return v;
+    }
+    if model.led == 10 {
+        // not a macro: the light block, from profile 1 as the driver keeps it
+        return profiles.first().map_or(Vec::new(), |p| vec![(LIGHT10, light10_block(p))]);
     }
     if model.is_xy() {
         // one block a macro key, sent for the UI's current profile (xy::write_config)
@@ -1638,6 +1685,16 @@ pub fn live_image(model: &Model, new: &DeviceConfig) -> DeviceConfig {
     if model.single_live_profile() && new.active != 0 {
         new.profiles[0] = new.profiles[new.active as usize].clone();
     }
+    if model.led == 10 {
+        // the light block covers the lighting bytes of all five profiles
+        if let Some((_, b)) = new.blocks.iter().find(|b| b.0 == LIGHT10 && b.1.len() == LIGHT10_LEN) {
+            let b = b.clone();
+            for (p, dp) in new.profiles.iter_mut().enumerate() {
+                let o = (LED + 8 * p as u16 - LIGHT10) as usize;
+                dp.led.copy_from_slice(&b[o..o + 7]);
+            }
+        }
+    }
     new
 }
 
@@ -1721,7 +1778,14 @@ pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> s
     if model.is_px() {
         return crate::pxi::write_config(d, new, current);
     }
-    let mut new = live_image(model, new);
+    let mut new = new.clone();
+    // blocks left out are kept as the device holds them
+    for b in &current.blocks {
+        if new.blocks.iter().all(|n| n.0 != b.0) {
+            new.blocks.push(b.clone());
+        }
+    }
+    let mut new = live_image(model, &new);
     if model.is_bulk() {
         for n in new.profiles.iter_mut() {
             n.image = n.bulk_image(model);
@@ -1759,7 +1823,8 @@ pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> s
                     mask |= 0x04;
                 }
             }
-            if n.led != c.led {
+            // variant 10 writes these bytes with its light block
+            if model.led != 10 && n.led != c.led {
                 d.write(LED + 8 * p as u16, &n.led)?;
                 mask |= 0x04 | 0x02;
             }
@@ -1772,6 +1837,12 @@ pub fn write_config(d: &Device, new: &DeviceConfig, current: &DeviceConfig) -> s
                     d.write(MACRO_BASE + (MACRO_SLOT * s) as u16, img)?;
                 }
                 mask |= 0x08;
+            }
+        }
+        for b in &new.blocks {
+            if !current.blocks.contains(b) {
+                d.write(b.0, &b.1)?;
+                mask |= 0x04;
             }
         }
         if new.active != current.active {
@@ -1899,6 +1970,38 @@ mod tests {
         }
         // the user's profile 4 button 4 (`99 01 90 00`) stays raw
         assert_eq!(decode_func([0x99, 0x01, 0x90, 0]), None);
+    }
+
+    /// The M728-AIR's light block is the 0x32 bytes RDCfg build 5194b908 sends at 0x446
+    /// (FUN_00449730), and reads back into the same effect.
+    #[test]
+    fn light10_follows_the_driver() {
+        models::set_current(models::by_key("m728-air").unwrap());
+        let mut p = Profile::default();
+        p.light_mode = 2; // static
+        p.lights[2].speed = 1;
+        p.lights[2].brightness = 1;
+        let b = light10_block(&p);
+        let mut want = vec![0u8; 0x32];
+        want[..19].copy_from_slice(&[2, 0, 0x80, 0xff, 0, 0, 2, 5, 1, 3, 0x80, 0, 0, 0xff, 1, 5, 1, 2, 0x80]);
+        assert_eq!(b, want);
+        p.light_mode = 7;
+        assert_eq!(light10_block(&p)[0], 3);
+        p.light_mode = 0;
+        assert_eq!(light10_block(&p)[0], 1);
+        p.light_mode = 2;
+        // read back
+        let cur = DeviceProfile { stage: 0, stages: [[0; 5]; 5], polling_ms: 1, buttons: vec![[0; 4]; 9], led: [0; 7], image: Vec::new() };
+        let cfg = DeviceConfig { active: 0, profiles: vec![cur.clone(); 5], macros: Vec::new(), blocks: macro_blocks(std::slice::from_ref(&p), &[]) };
+        let mut q = Profile::default();
+        apply_light10(&cfg, &mut q);
+        assert_eq!((q.light_mode, q.lights[2].speed, q.lights[2].brightness), (2, 1, 1));
+        // the profiles' lighting bytes are slots of the block, and the profile path leaves them
+        let live = live_image(models::current(), &cfg);
+        assert_eq!(live.profiles[0].led, [0xff, 0, 0, 2, 5, 1, 3]);
+        assert_eq!(live.profiles[1].led, [0, 0, 0xff, 1, 5, 1, 2]);
+        assert_eq!(live.profiles[2].led, [0; 7]);
+        assert_eq!(profile_to_device_with(&p, &cur, &[]).led, [0; 7]);
     }
 
     #[test]

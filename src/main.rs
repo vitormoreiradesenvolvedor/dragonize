@@ -620,6 +620,7 @@ fn main() {
                     let mut pr = model::Profile::default();
                     device::apply_to_profile_with(p, &mut pr, &macros);
                     device::name_held_macros(&c, &mut pr);
+                    device::apply_light10(&c, &mut pr);
                     let l = &pr.lights[pr.light_mode];
                     println!("profile {} lighting: mode {} color #{:06x} brightness {}", i + 1, pr.light_mode, l.color, l.brightness + 1);
                     println!("profile {}: stage {} polling {} Hz", i + 1, pr.dpi_stage + 1, model::POLLING_HZ_LIST[pr.polling]);
@@ -648,6 +649,7 @@ fn main() {
             for (i, p) in cur.profiles.iter().enumerate() {
                 device::apply_to_profile_with(p, &mut profiles[i], &macros);
                 device::name_held_macros(&cur, &mut profiles[i]);
+                device::apply_light10(&cur, &mut profiles[i]);
             }
             let new = device::DeviceConfig {
                 active: cur.active,
