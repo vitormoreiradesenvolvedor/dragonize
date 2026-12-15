@@ -941,10 +941,12 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   FUN_00514a50; rate 4 positions -> 1 2 4 8, FUN_00514ae0), and the dead-zone table once one
   is set (`jl_dz_packets`): read first (`01 26 00 00 00 01`, five answers [4] = 0..4 from [6];
   FUN_004ab0a0 lays them over the keys row by row, 22 a row), the keys set here laid over,
-  sliders 0-10, 0 without an answer (FUN_004421b0's start). The axial types answer the same
-  way (`01 25 ..`, three packets 0x3a 0x3a 0x10, FUN_00487c30); their names, colours and
-  travels come from a table the app fills elsewhere (FUN_004184d0). Axial type, SnapTap, DKS
-  not yet.
+  sliders 0-10, 0 without an answer (FUN_004421b0's start). The switch (axial) types the same
+  way (`jl_axial_packets`): `01 25 00 00 00 01` answers the types the board takes ([7] count,
+  ids from [8]), then the app asks `01 25 02 00 00 01`, three packets 0x3a 0x3a 0x10, one id a
+  place; written `01 25 01 00 n len` (FUN_0049e190). The 17 types (id, travel 0.1 mm, colour,
+  name) are built in, FUN_0040daf0: 1 HM1 .. 17 CS1, 3.4 mm but FZ1 / GW1 3.9 and JY1 3.6. A
+  new type wants a key calibration (the app says so). SnapTap, DKS not yet.
 - Integrated: kbd.rs `jl_name`, `jl_light`, `jl_custom`, `jl_side_light`, `jl_code` / `jl_func`, `jl_tables` (key table and
   macros, both layers, slot clearing), Kbd.jl (firmware names), gen_jieli.py -> emu/jl_kbd.json
   (LedOpt.hw = ledType + 1; keys placed through the frame above, `Key::matrix` = position, default

@@ -2497,10 +2497,10 @@ impl State {
         let s = &p.r.strs;
         let Some(&first) = self.ksel.first() else { return };
         let Some((top, bottom)) = self.kprof.as_ref().and_then(|pr| crate::kbd::jl_dead_zone(kb, &pr.cfg, first)) else { return };
-        p.text_in(Rect::new(180, 510, 110, 18), &s.s("KBD", 47), &T_INFO);
+        p.text_in(Rect::new(62, 510, 104, 18), &s.s("KBD", 47), &T_INFO);
         let mut want = (top, bottom);
         for (n, (lbl, v)) in [(s.s("KBD", 48), top), (s.s("KBD", 49), bottom)].into_iter().enumerate() {
-            let x = 300 + 160 * n as i32;
+            let x = 170 + 150 * n as i32;
             p.text_in(Rect::new(x, 510, 60, 18), &lbl, &T_INFO);
             for (dx, step) in [(62, -1i32), (112, 1)] {
                 let r = Rect::new(x + dx, 510, 20, 18);
@@ -2513,6 +2513,26 @@ impl State {
                 }
             }
             p.text_in(Rect::new(x + 82, 510, 30, 18), &v.to_string(), st);
+        }
+        // the switch type (FUN_0040daf0's list), stepped through; "-" = as the keyboard has it
+        let ty = self.kprof.as_ref().and_then(|pr| crate::kbd::jl_axial(kb, &pr.cfg, first)).unwrap_or(0);
+        p.text_in(Rect::new(470, 510, 60, 18), &s.s("KBD", 50), &T_INFO);
+        let name = crate::kbd::JL_AXIALS.iter().find(|a| a.0 == ty).map_or("-".to_string(), |a| format!("{} {:.1} mm", a.2, a.1 as f32 / 10.0));
+        p.text_in(Rect::new(554, 510, 96, 18), &name, st);
+        let mut want_ty = None;
+        for (dx, step) in [(62, -1i32), (182, 1)] {
+            let r = Rect::new(470 + dx, 510, 20, 18);
+            p.fill(r, rgb(if self.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
+            p.cv.frame(r, 1, rgb(0x6e6e6e));
+            p.text_in(r, if step < 0 { "<" } else { ">" }, st);
+            if self.pressed(0, r) {
+                want_ty = Some((ty as i32 + step).clamp(1, crate::kbd::JL_AXIALS.len() as i32) as u8);
+            }
+        }
+        if let (Some(v), Some(pr)) = (want_ty, &mut self.kprof) {
+            for &k in &self.ksel {
+                crate::kbd::jl_set_axial(kb, &mut pr.cfg, k, v);
+            }
         }
         if want != (top, bottom) {
             let sel = self.ksel.clone();

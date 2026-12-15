@@ -2533,8 +2533,10 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
             jl_write_tables(d, kb, new)?;
         }
         let zones = jl_dz_packets(new, None);
-        let zones = if zones.is_empty() { zones } else { jl_dz_packets(new, jl_ask_dead_zones(d).as_deref()) };
-        for p in jl_perf_packets(kb, new).into_iter().chain(zones).chain(jl_kbd_packets(new)) {
+        let zones = if zones.is_empty() { zones } else { jl_dz_packets(new, jl_ask_table(d, 0x26, 0, 2 * JL_ROWS * JL_COLS).as_deref()) };
+        let axials = jl_axial_packets(new, None);
+        let axials = if axials.is_empty() { axials } else { jl_axial_packets(new, jl_ask_table(d, 0x25, 2, JL_ROWS * JL_COLS).as_deref()) };
+        for p in jl_perf_packets(kb, new).into_iter().chain(zones).chain(axials).chain(jl_kbd_packets(new)) {
             d.write_report(&p)?;
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -3609,13 +3611,24 @@ pub fn jl_identify(d: &Device) -> Option<String> {
 /// Per key of the 6 x 22 table (`Key::matrix`): [set][mode][travel][press][release], the
 /// distances little-endian in the keyboard's steps; `set` 0 = never given, not sent. Then the
 /// report rate and the debounce (`JL_KBD`), the dead zones (`JL_DZ`).
-pub const JL_PERF: usize = JL_DZ + 2 * JL_ROWS * JL_COLS;
+pub const JL_PERF: usize = JL_AX + JL_ROWS * JL_COLS;
 /// The dead zones set here, top and bottom of each place of the table, each value + 1 (0 = not
 /// set; values 0-10, the driver's sliders, FUN_00512260). The driver reads the table when it
 /// opens a keyboard (`01 26 00 00 00 01`, app 0x92, answered in five packets, row by row 22 a
 /// row, FUN_004ab0a0 / FUN_00487cc0) and sends it whole for its keys (FUN_0049e780): `01 26 01
 /// 00 n len`, 4 x 0x3a bytes and 0x20.
 const JL_DZ: usize = JL_KBD + 2;
+/// The switch (axial) type set here for each place of the table, 0 = not set (`JL_AXIALS`).
+/// Read and sent as the dead zones: `01 25 02 00 00 01` answered in three packets (0x3a, 0x3a,
+/// 0x10 bytes, FUN_00487cc0), `01 25 01 00 n len` (app 0x91, FUN_0049e190).
+const JL_AX: usize = JL_DZ + 2 * JL_ROWS * JL_COLS;
+
+/// The switch types the driver knows (FUN_0040daf0): id, travel in 0.1 mm, its short name.
+pub const JL_AXIALS: [(u8, u8, &str); 17] = [
+    (1, 34, "HM1"), (2, 34, "HH1"), (3, 34, "CY1"), (4, 34, "TW1"), (5, 34, "TC1"), (6, 34, "SL1"),
+    (7, 39, "FZ1"), (8, 34, "GJP"), (9, 34, "HMZ"), (10, 39, "GW1"), (11, 34, "VA1"), (12, 34, "OTK"),
+    (13, 34, "CN1"), (14, 34, "RY1"), (15, 34, "WCG"), (16, 36, "JY1"), (17, 34, "CS1"),
+];
 /// Where the keyboard-wide settings start in `KbConfig::perf`: the report rate (0-3 = 1, 2, 4,
 /// 8 kHz, onBackCurrentPositionNum_RateOfReturn FUN_00514ae0) and the debounce (0-7, the
 /// driver's control has 8 positions and sends the position, FUN_00514a50), each value + 1 (0 =
@@ -3776,38 +3789,75 @@ pub fn jl_set_dead_zone(kb: &Kbd, c: &mut KbConfig, k: usize, top: u8, bottom: u
     c.perf[JL_DZ + 2 * m + 1] = bottom.min(10) + 1;
 }
 
-/// The dead-zone table as the keyboard answers it (264 bytes), None without a whole answer.
-fn jl_ask_dead_zones(d: &Device) -> Option<Vec<u8>> {
+/// A table the keyboard answers in packets of 0x3a bytes from [6], [4] = the packet (the dead
+/// zones: wire 0x26, 264 bytes; the switch types: 0x25, 132), None without a whole answer.
+fn jl_ask_table(d: &Device, wire: u8, ask: u8, len: usize) -> Option<Vec<u8>> {
     let mut pkt = [0u8; 64];
-    pkt[..6].copy_from_slice(&[1, 0x26, 0, 0, 0, 1]);
+    pkt[..6].copy_from_slice(&[1, wire, ask, 0, 0, 1]);
     while d.read_report(0).ok()?.is_some() {}
     d.write_report(&pkt).ok()?;
-    let mut t = vec![0u8; 2 * JL_ROWS * JL_COLS];
-    let mut got = 0u8;
-    for _ in 0..12 {
+    let mut t = vec![0u8; len];
+    let n_all = len.div_ceil(0x3a);
+    let mut got = 0u32;
+    for _ in 0..3 * n_all {
         let Some(r) = d.read_report(300).ok()? else { break };
-        if r.len() < 6 || r[1] != 0x26 || r[2] != 0 || r[4] > 4 {
+        if r.len() < 6 || r[1] != wire || r[2] != ask || r[4] as usize >= n_all {
             continue;
         }
         let n = r[4] as usize;
-        let len = if n == 4 { 0x20 } else { 0x3a };
-        t[n * 0x3a..n * 0x3a + len].copy_from_slice(r.get(6..6 + len)?);
+        let k = (len - n * 0x3a).min(0x3a);
+        t[n * 0x3a..n * 0x3a + k].copy_from_slice(r.get(6..6 + k)?);
         got |= 1 << n;
-        if got == 0x1f {
+        if got == (1 << n_all) - 1 {
             return Some(t);
         }
     }
     None
 }
 
+/// Key `k`'s switch type as set here (0 = not set).
+pub fn jl_axial(kb: &Kbd, c: &KbConfig, k: usize) -> Option<u8> {
+    let m = kb.keys.get(k)?.matrix as usize;
+    c.perf.get(JL_AX + m).copied().filter(|_| c.perf.len() == JL_PERF && m < JL_ROWS * JL_COLS)
+}
+
+pub fn jl_set_axial(kb: &Kbd, c: &mut KbConfig, k: usize, ty: u8) {
+    if let Some(m) = kb.keys.get(k).map(|k| k.matrix as usize).filter(|&m| m < JL_ROWS * JL_COLS && c.perf.len() == JL_PERF) {
+        c.perf[JL_AX + m] = ty;
+    }
+}
+
+/// The switch-type table's three packets once a type was set here, over `current` as the
+/// keyboard answered it (type 1, the driver's start, without one).
+pub fn jl_axial_packets(c: &KbConfig, current: Option<&[u8]>) -> Vec<[u8; 64]> {
+    if c.perf.len() != JL_PERF || c.perf[JL_AX..].iter().all(|&b| b == 0) {
+        return Vec::new();
+    }
+    let mut t = current.filter(|t| t.len() == JL_ROWS * JL_COLS).map_or_else(|| vec![1u8; JL_ROWS * JL_COLS], |t| t.to_vec());
+    for (i, &v) in c.perf[JL_AX..].iter().enumerate() {
+        if v > 0 {
+            t[i] = v;
+        }
+    }
+    t.chunks(0x3a)
+        .enumerate()
+        .map(|(n, d)| {
+            let mut p = [0u8; 64];
+            p[..6].copy_from_slice(&[1, 0x25, 1, 0, n as u8, d.len() as u8]);
+            p[6..6 + d.len()].copy_from_slice(d);
+            p
+        })
+        .collect()
+}
+
 /// The dead-zone table's five packets once a dead zone was set here: the table `current` (as the
 /// keyboard answered it; zeros, the driver's start, without one) with the keys set here laid over.
 pub fn jl_dz_packets(c: &KbConfig, current: Option<&[u8]>) -> Vec<[u8; 64]> {
-    if c.perf.len() != JL_PERF || c.perf[JL_DZ..].iter().all(|&b| b == 0) {
+    if c.perf.len() != JL_PERF || c.perf[JL_DZ..JL_AX].iter().all(|&b| b == 0) {
         return Vec::new();
     }
     let mut t = current.filter(|t| t.len() == 2 * JL_ROWS * JL_COLS).map_or_else(|| vec![0u8; 2 * JL_ROWS * JL_COLS], |t| t.to_vec());
-    for (i, &v) in c.perf[JL_DZ..].iter().enumerate() {
+    for (i, &v) in c.perf[JL_DZ..JL_AX].iter().enumerate() {
         if v > 0 {
             t[i] = v - 1;
         }
@@ -4564,6 +4614,17 @@ mod tests {
         let at = 2 * kb.keys[1].matrix as usize;
         assert_eq!(z[at / 0x3a][6 + at % 0x3a..][..2], [3, 10]);
         assert_eq!(z.iter().map(|p| p[6..].iter().map(|&b| b as u32).sum::<u32>()).sum::<u32>(), 13);
+        // the switch types: three packets over what the keyboard answered
+        assert!(jl_axial_packets(&c, None).is_empty());
+        jl_set_axial(kb, &mut c, 1, 7);
+        let mut types = vec![2u8; 132];
+        types[0] = 3;
+        let a = jl_axial_packets(&c, Some(&types));
+        assert_eq!(a.iter().map(|p| p[..6].to_vec()).collect::<Vec<_>>(), (0..3u8).map(|n| vec![1, 0x25, 1, 0, n, if n == 2 { 0x10 } else { 0x3a }]).collect::<Vec<_>>());
+        let m1 = kb.keys[1].matrix as usize;
+        assert_eq!(a[m1 / 0x3a][6 + m1 % 0x3a], 7);
+        assert_eq!(a[0][6], if m1 == 0 { 7 } else { 3 });
+        assert_eq!(jl_axial_packets(&c, None)[0][6 + 1], if m1 == 1 { 7 } else { 1 });
         // debounce, then the report rate (8 kHz), each once
         jl_set_rate_debounce(&mut c, Some(3), Some(2));
         let k = jl_kbd_packets(&c);
