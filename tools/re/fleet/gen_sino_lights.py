@@ -25,6 +25,14 @@ mode number: the mode byte is the effect's place in the list + 1, the off effect
 OFFIndex (-1 = the last) is off, brightness = LightHW[step] over LightUI's steps, speed = SpeedHW
 [step] over SpeedUI's, SubFw = 1 gives Steady a palette (0x5e, chosen colour in the low nibble),
 not edited here.
+
+The "CDrv8948" build 66995128 (the S101-4 combo's M601RGB) is older: its table (0x622f84, filled
+by the Cfg reader FUN_0046b500) has 10 effects of 14 dwords, speed, brightness, direction, a
+check box, colour count, 8 colours, with no mode or label; LedOpt<n> gives those five and the
+colours. Effect i is mode i + 1 and the last is off (encoder FUN_00415180, the same slots as
+86e99000's FUN_004159a0); the list (FUN_00436c70) is the ten whose LedMask bit is clear; names
+(FUN_00438060) tc_ms_led<i + 1>, the eighth tc_ms3_led8 when MsFw & 0xf = 3; LedOffVal defaults
+to 3 here.
 """
 import hashlib
 import pathlib
@@ -98,6 +106,26 @@ def table(ms, fw):
     return out
 
 
+def table8948(ms, fw):
+    if fw != 3:
+        raise SystemExit(f'MsFw {fw:#x}: the 66995128 light table is decoded for 3 only')
+    # [speed, brightness, direction, check, colours] (FUN_0046b500, MsFw >> 8 = 0)
+    t = [[1, 0, 1, 0, 0], [0, 1, 0, 0, 1], [1, 0, 0, 0, 7], [1, 0, 0, 0, 0], [1, 0, 0, 0, 0],
+         [0, 0, 0, 0, 8], [0, 0, 0, 0, 2], [1, 0, 0, 0, 0], [1, 0, 0, 0, 0], [0, 0, 0, 0, 0]]
+    for i in range(len(t)):
+        v = ms.get(f'LedOpt{i + 1}')
+        if v:
+            t[i] = ([num(x) & 0xff for x in v.split(',') if x.strip()] + [0] * 5)[:5]
+    mask = num(ms.get('LedMask'))
+    out = []
+    for i, (speed, bright, _, _, colours) in enumerate(t):
+        if mask & (1 << i):
+            continue
+        mode = 0 if i == len(t) - 1 else i + 1
+        out.append((mode, NAMES[mode], mode == 2 and colours >= 1, bool(speed), bool(bright)))
+    return out
+
+
 def nums(v, d):
     out = [num(x) & 0xff for x in (v or '').split(',') if x.strip()]
     return out or d
@@ -148,7 +176,7 @@ for line in open(R / 'inventory.tsv', errors='surrogateescape'):
             rows[BY24G_KEYS[pkg]] = (m, [0, 1, 2], None, 0x10, light, speed)
             print(BY24G_KEYS[pkg], '<-', r[0], build, [x[1] for x in m])
             continue
-        if build not in VERIFIED:
+        if build not in VERIFIED and build != '66995128':
             continue
         c = ini(cfgp)
         opt, ms = c.get('OPT', {}), c.get('MS', {})
@@ -160,7 +188,11 @@ for line in open(R / 'inventory.tsv', errors='surrogateescape'):
         if not key or key in rows:
             continue
         rgb = [num(x) for x in ms.get('RGBIndex', '0,1,2').split(',')][:3]
-        rows[key] = (table(ms, num(opt.get('MsFw'))), rgb if len(rgb) == 3 and max(rgb) <= 2 else [0, 1, 2], num(ms.get('LedOffVal')) & 0xff, 0, [1, 2, 3, 4], [1, 2, 3])
+        if build == '66995128':
+            m, off = table8948(ms, num(opt.get('MsFw'))), num(ms.get('LedOffVal'), 3) & 0xff
+        else:
+            m, off = table(ms, num(opt.get('MsFw'))), num(ms.get('LedOffVal')) & 0xff
+        rows[key] = (m, rgb if len(rgb) == 3 and max(rgb) <= 2 else [0, 1, 2], off, 0, [1, 2, 3, 4], [1, 2, 3])
         print(key, '<-', r[0], [m[1] for m in rows[key][0]])
 missing = sorted((set(reg.values()) | set(BY24G_KEYS.values())) - set(rows))
 print('no package for', missing)

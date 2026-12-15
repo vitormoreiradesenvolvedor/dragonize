@@ -1682,9 +1682,18 @@ mode: N times. tools/re/emu/pxi_macro_fixture.py runs the compiler on 120 random
   match_funcs: encoder and page identical (mnemonic hash) in the other verified builds but
   1e0b64f3 (M601RGBV1), whose encoder inlines both branches with the same slots.
 - Names: text.xml tc_ms_led<mode> (FUN_0043db30: 0 -> tc_ms_led10, 8 -> tc_ms3_led8, 10 ->
-  tc_ms2_led13, 11 -> tc_ms_led11). gen_sino_lights.py -> src/sino_lights.in (16 mice; M601RGB =
-  the S101-4 combo's CDrv8948 build 66995128, not decoded). Only Steady's one colour is edited;
+  tc_ms2_led13, 11 -> tc_ms_led11). gen_sino_lights.py -> src/sino_lights.in (17 mice; M601RGB =
+  the S101-4 combo's CDrv8948 build 66995128, below). Only Steady's one colour is edited;
   the multi-colour modes keep theirs, direction stays as read.
+- CDrv8948 66995128 (M601RGB, 2026-12-15): older table at 0x622f84 (Cfg reader FUN_0046b500),
+  10 effects of 14 dwords: speed, brightness, direction, check box, colour count, 8 colours; no
+  mode or label. Built-in for MsFw >> 8 = 0: speed on 1 3 4 5 8 9, brightness on 2, direction on
+  1, colours 2:1 3:7 6:8 7:2; LedOpt<n> = those five values then colours. Encoder FUN_00415180
+  (= 86e99000's FUN_004159a0 by match_funcs): effect i is mode i + 1, the tenth is 0 (off);
+  [0x7a] = LedOffVal, default 3 in this build. List FUN_00436c70: the ten effects whose LedMask
+  bit is clear; names FUN_00438060: tc_ms_led<i + 1>, tc_ms3_led8 for the eighth when MsFw & 0xf
+  = 3. Page FUN_00437ac0: sliders 0x3d8 (speed, 3) / 0xce8 (brightness, 4), direction buttons,
+  colour buttons by count. The M601RGB's Cfg sets LedOpt6 = 0,0,0,0,5 (Colorful Steady: 5).
 - BY24G (2026-12-12): same slots 0x10 further on (mode 0x3d .. 10 at 0x85), [0x90] = 0xa5, no
   0x7a. LedOpt<n> = speed, brightness, direction, ?, colour count, colours (no mode number); the
   list is text.xml tc_led_mode<n>; mode byte = place in the list + 1, the off effect 0, every
