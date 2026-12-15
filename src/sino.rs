@@ -558,6 +558,96 @@ pub fn feature_size(rd: &[u8], id: u8) -> Option<usize> {
     crate::hid::Desc::of(rd).len_of(id, crate::hid::Kind::Feat)
 }
 
+// ------------------------------------------------------------------ CDrv8832 lighting
+//
+// Apply (FUN_0040f310) always rewrites general [0x14..0x2b] from the profile's current effect
+// (0x7614 index, 0x38 bytes an effect from 0x7618: speed, brightness, direction 3 up / 4 down,
+// a check box, 7 colours, their mask; FUN_0042eae0 from the window):
+//   [0x14] (effect + 1) << 4 | level, effect 11 ("None") = 0; level = the speed (slider 1..3),
+//          for Steady the brightness (05 15 .. 75 -> 1..8, 85 / 100 % -> 9)
+//   [0x15] Breathing: the number of colours; Colorful Streaming / Streaming: 0x80 for "up";
+//          Response: 0x80 with its check box, else the number of colours; others 0
+//   [0x16..0x2b] the enabled colours, R G B each, packed
+// Which settings each effect shows: [MS] LedOpt1..12 (speed, brightness, direction, check box,
+// colour count; built-in defaults at DAT_0060de90, LedOpt6 = 5 colours in the M712's Cfg).
+// Default colours DAT_0060dea4: ff0000 0000ff 00ff00 8000ff fac603 fa036a fa00fa.
+
+const LED8832: usize = 0x14;
+const PALETTE8832: [u32; 7] = [0xff0000, 0x0000ff, 0x00ff00, 0x8000ff, 0xfac603, 0xfa036a, 0xfa00fa];
+
+pub static LIGHT8832: crate::models::MouseLight = crate::models::MouseLight {
+    modes: &[
+        crate::compx::led_mode(1, "Colorful Streaming", false, true, false),
+        crate::compx::led_mode(2, "Steady", true, false, true),
+        crate::compx::led_mode(3, "Breathing", true, true, false),
+        crate::compx::led_mode(4, "Tail", false, true, false),
+        crate::compx::led_mode(5, "Neon", false, true, false),
+        crate::compx::led_mode(6, "Colorful Steady", false, false, false),
+        crate::compx::led_mode(7, "Flicker", false, false, false),
+        crate::compx::led_mode(8, "Response", true, true, false),
+        crate::compx::led_mode(9, "Streaming", false, true, false),
+        crate::compx::led_mode(10, "Wave", false, true, false),
+        crate::compx::led_mode(11, "Trailing", false, true, false),
+        crate::compx::led_mode(0, "None", false, false, false),
+    ],
+    light: &[1, 2, 3, 4, 5, 6, 7, 8, 9],
+    speed: &[1, 2, 3],
+};
+
+/// Colours an effect without a colour choice here sends: the driver's defaults, as many as its
+/// LedOpt shows (Colorful Steady 5 in the M712's Cfg, Flicker 2).
+fn palette8832(hw: u8) -> usize {
+    match hw {
+        6 => 5,
+        7 => 2,
+        _ => 0,
+    }
+}
+
+pub fn lights8832_to_profile(img: &[u8], p: &mut crate::model::Profile) {
+    let Some(b) = img.get(LED8832..LED8832 + 5) else { return };
+    let (hw, level) = (b[0] >> 4, b[0] & 0xf);
+    let Some(i) = LIGHT8832.modes.iter().position(|m| m.hw == hw) else { return };
+    p.lights_known = true;
+    p.light_mode = i;
+    let m = &LIGHT8832.modes[i];
+    let mut l = p.lights.get(i).cloned().unwrap_or(crate::model::LightMode { color: 0xff0000, brightness: 0, speed: 0 });
+    if m.color {
+        l.color = (b[2] as u32) << 16 | (b[3] as u32) << 8 | b[4] as u32;
+    }
+    if m.light {
+        l.brightness = crate::compx::place(LIGHT8832.light, level).min(LIGHT8832.light.len() as u8 - 1);
+    }
+    if m.speed {
+        l.speed = crate::compx::place(LIGHT8832.speed, level).min(LIGHT8832.speed.len() as u8 - 1);
+    }
+    if p.lights.len() <= i {
+        p.lights.resize(i + 1, l.clone());
+    }
+    p.lights[i] = l;
+}
+
+pub fn lights8832_from_profile(p: &crate::model::Profile, img: &mut [u8]) {
+    if !p.lights_known || img.len() < LED8832 + 0x17 {
+        return;
+    }
+    let Some(m) = LIGHT8832.modes.get(p.light_mode) else { return };
+    let l = p.lights.get(p.light_mode).cloned().unwrap_or(crate::model::LightMode { color: 0xff0000, brightness: 0, speed: 0 });
+    let pick = |t: &[u8], i: u8| t.get(i as usize).or(t.last()).copied().unwrap_or(1);
+    let level = if m.light { pick(LIGHT8832.light, l.brightness) } else if m.speed { pick(LIGHT8832.speed, l.speed) } else { 2 };
+    let colours: Vec<u32> = if m.color { vec![l.color] } else { PALETTE8832[..palette8832(m.hw)].to_vec() };
+    let b = &mut img[LED8832..LED8832 + 0x17];
+    b.fill(0);
+    b[0] = m.hw << 4 | if m.hw == 0 { 0 } else { level };
+    b[1] = match m.hw {
+        3 | 8 => colours.len() as u8,
+        _ => 0,
+    };
+    for (k, c) in colours.iter().enumerate() {
+        b[2 + 3 * k..5 + 3 * k].copy_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, *c as u8]);
+    }
+}
+
 fn s8832_decode(model: &Model, g: &[u8], mode: &[u8], m: usize, matrix: &[u8]) -> DeviceProfile {
     let xy = g[2] & 0xf != 0;
     let mut stages = [[0u8; 5]; 5];
@@ -619,6 +709,9 @@ fn s8832_write(d: &Device, new: &DeviceConfig) -> std::io::Result<DeviceConfig> 
         }
     }
     g[1] = g[1] & 0xf0 | on.max(1);
+    if let (Some(src), Some(dst)) = (p.image.get(LED8832..LED8832 + 0x17), g.get_mut(LED8832..LED8832 + 0x17)) {
+        dst.copy_from_slice(src);
+    }
     d.set_feature(&g, gl)?;
     std::thread::sleep(std::time::Duration::from_millis(20));
     // mode: current mode, its report rate, the current stage
@@ -879,6 +972,74 @@ fn s8801_matrix(model: &Model, buttons: &[[u8; 4]]) -> Vec<u8> {
     m
 }
 
+// ------------------------------------------------------------------ BY8801 lighting
+//
+// Apply (FUN_00408e50) puts profile +0x740..0x747 in general [0x5c..0x60] (after the id):
+//   [0x5c] TYPE << 4 | A   [0x5d] B   [0x5e] C   [0x5f] D | E << 4
+// from the four panels of the window (FUN_00404980; each radio resets its panel to the
+// defaults): "平穏" with brightness (TYPE 2, A 8, D 2, E = 1..10 = 5..100 %, default 9),
+// "呼吸" breathing (TYPE 2, A 2, D 2, E = 1..5 = 4..8 s, default 1), "明滅" flicker (TYPE 4,
+// B = 1..10 Hz (default 1), C = count 1..10 (3), effect A / D, E = 1..5 (1)) and a second
+// "平穏" with a time (TYPE 8, B = 1..10 = 0.5..5 s (2), effect A / D, E (1), C 0). Effects
+// (tc_adv_str16..23): breathing 2/2, steady 8/2, neon 4/0, colourful flash 2/4, seven-colour
+// steady 8/4, single breathing 2/1, single steady 8/1. Here the effect, count and E of the last
+// two panels stay as the mouse has them (the defaults when switching to them).
+
+const LED8801: usize = 0x5c;
+
+pub static LIGHT8801: crate::models::MouseLight = crate::models::MouseLight {
+    modes: &[
+        crate::compx::led_mode(0x28, "Steady", false, false, true),
+        crate::compx::led_mode(0x22, "Breathing", false, true, false),
+        crate::compx::led_mode(0x40, "Flicker", false, true, false),
+        crate::compx::led_mode(0x80, "Timed", false, true, false),
+    ],
+    light: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    speed: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+};
+
+/// The window's mode for general [0x5c] (after the id).
+fn mode8801(b: u8) -> Option<usize> {
+    LIGHT8801.modes.iter().position(|m| m.hw == b || b >> 4 != 2 && m.hw == b & 0xf0)
+}
+
+pub fn lights8801_to_profile(img: &[u8], p: &mut crate::model::Profile) {
+    let Some(x) = img.get(1 + LED8801..1 + LED8801 + 4) else { return };
+    let Some(i) = mode8801(x[0]) else { return };
+    p.lights_known = true;
+    p.light_mode = i;
+    let mut l = p.lights.get(i).cloned().unwrap_or(crate::model::LightMode { color: 0xff0000, brightness: 0, speed: 0 });
+    let v = match i {
+        0 | 1 => x[3] >> 4,
+        _ => x[1],
+    };
+    let at = (v.max(1) - 1).min(9);
+    if i == 0 { l.brightness = at } else { l.speed = at.min(if i == 1 { 4 } else { 9 }) }
+    if p.lights.len() <= i {
+        p.lights.resize(i + 1, l.clone());
+    }
+    p.lights[i] = l;
+}
+
+pub fn lights8801_from_profile(p: &crate::model::Profile, img: &mut [u8]) {
+    if !p.lights_known || img.len() < 1 + LED8801 + 4 {
+        return;
+    }
+    let Some(m) = LIGHT8801.modes.get(p.light_mode) else { return };
+    let l = p.lights.get(p.light_mode).cloned().unwrap_or(crate::model::LightMode { color: 0xff0000, brightness: 0, speed: 0 });
+    let x = &mut img[1 + LED8801..1 + LED8801 + 4];
+    let same = mode8801(x[0]) == Some(p.light_mode);
+    let v = match m.hw {
+        0x28 => [0x28, 0, 0, 0x02 | (l.brightness.min(9) + 1) << 4],
+        0x22 => [0x22, 0, 0, 0x02 | (l.speed.min(4) + 1) << 4],
+        0x40 if same => [x[0], l.speed.min(9) + 1, x[2], x[3]],
+        0x40 => [0x42, l.speed.min(9) + 1, 3, 0x12],
+        _ if same => [x[0], l.speed.min(9) + 1, 0, x[3]],
+        _ => [0x82, l.speed.min(9) + 1, 0, 0x12],
+    };
+    x.copy_from_slice(&v);
+}
+
 fn s8801_decode(g: &[u8], buttons: Vec<[u8; 4]>) -> DeviceProfile {
     let d = &g[1..];
     let xy = d[0x47] & 1 != 0;
@@ -931,6 +1092,9 @@ fn s8801_write(d: &Device, new: &DeviceConfig) -> std::io::Result<DeviceConfig> 
             }
         }
         x[0x46] = x[0x46] & 0xf0 | (on.max(1) & 0xf);
+        if let Some(src) = p.image.get(1 + LED8801..1 + LED8801 + 4) {
+            x[LED8801..LED8801 + 4].copy_from_slice(src);
+        }
     }
     d.set_feature(&g, gl)?;
     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1369,6 +1533,59 @@ mod tests {
         let mode = [8, 1, 3, 3, 3, 2, 3, 1, 0];
         let p = s8832_decode(m, &g, &mode, 0, &vec![0u8; 3 * KEYS8832 * 4]);
         assert_eq!((p.stage, p.polling_ms, p.stages[1], p.stages[4][0]), (1, 2, [1, 9, 0, 9, 0], 0));
+    }
+
+    /// BY8801: the four panels' bytes at general [0x5c..0x60]; flicker keeps its effect and count.
+    #[test]
+    fn s8801_lighting_is_the_apply_bytes() {
+        let mut img = vec![0u8; G8801];
+        let mut pr = crate::model::Profile::default();
+        pr.lights_known = true;
+        pr.light_mode = 0;
+        pr.lights[0].brightness = 8; // 85 %, the driver's default
+        lights8801_from_profile(&pr, &mut img);
+        assert_eq!(img[0x5d..0x61], [0x28, 0, 0, 0x92]);
+        pr.light_mode = 2;
+        pr.lights[2].speed = 4; // 5 Hz
+        lights8801_from_profile(&pr, &mut img);
+        assert_eq!(img[0x5d..0x61], [0x42, 5, 3, 0x12]);
+        img[0x5d..0x61].copy_from_slice(&[0x44, 5, 7, 0x30]); // neon, 7 times, 4.0 s... as set on Windows
+        pr.lights[2].speed = 9;
+        lights8801_from_profile(&pr, &mut img);
+        assert_eq!(img[0x5d..0x61], [0x44, 10, 7, 0x30]);
+        let mut back = crate::model::Profile::default();
+        lights8801_to_profile(&img, &mut back);
+        assert_eq!((back.light_mode, back.lights[2].speed), (2, 9));
+        img[0x5d..0x61].copy_from_slice(&[0x22, 0, 0, 0x32]);
+        lights8801_to_profile(&img, &mut back);
+        assert_eq!((back.light_mode, back.lights[1].speed), (1, 2));
+    }
+
+    /// The LED block Apply builds: effect << 4 | level, the count / direction byte, the colours.
+    #[test]
+    fn s8832_lighting_is_the_apply_block() {
+        let mut img = vec![0u8; G8832];
+        let mut pr = crate::model::Profile::default();
+        pr.lights_known = true;
+        pr.light_mode = 1; // Steady, brightness level 9 (85 / 100 %)
+        pr.lights[1] = crate::model::LightMode { color: 0x102030, brightness: 8, speed: 0 };
+        lights8832_from_profile(&pr, &mut img);
+        assert_eq!(img[0x14..0x1a], [0x29, 0, 0x10, 0x20, 0x30, 0]);
+        pr.light_mode = 2; // Breathing, speed 3, one colour
+        pr.lights[2] = crate::model::LightMode { color: 0xff8000, brightness: 0, speed: 2 };
+        lights8832_from_profile(&pr, &mut img);
+        assert_eq!(img[0x14..0x1a], [0x33, 1, 0xff, 0x80, 0, 0]);
+        pr.light_mode = 5; // Colorful Steady: the driver's five default colours
+        lights8832_from_profile(&pr, &mut img);
+        assert_eq!(img[0x14..0x25], [0x62, 0, 0xff, 0, 0, 0, 0, 0xff, 0, 0xff, 0, 0x80, 0, 0xff, 0xfa, 0xc6, 3]);
+        pr.light_mode = 11; // None
+        lights8832_from_profile(&pr, &mut img);
+        assert!(img[0x14..0x2b].iter().all(|&b| b == 0));
+        let mut back = crate::model::Profile::default();
+        img[0x14] = 0x33;
+        img[0x16..0x19].copy_from_slice(&[1, 2, 3]);
+        lights8832_to_profile(&img, &mut back);
+        assert_eq!((back.light_mode, back.lights[2].speed, back.lights[2].color), (2, 2, 0x010203));
     }
 
     #[test]

@@ -15,7 +15,8 @@
 //! at 0x300 + 0x100 p, values at odd addresses (FUN_1001bce0 / FUN_1001ae70):
 //!   DPI i = (hi << 4 | lo) * 100 + 100, lo = the low nibble of 0x73 + 2 i, hi 3 bits (see `HI`),
 //!   its colour index in the high nibble; [0x7f] >> 6 = DPI count - 3; [0xa3] & 7 default
-//!   DPI (also at 0xc3); [0xad] bits 3-4 = report rate ^ 3 (also at 0xcd).
+//!   DPI (also at 0xc3); [0xad] bits 3-4 = report rate ^ 3 (also at 0xcd); [0xab] & 7 the DPI
+//!   LED mode (also at 0xcb; JSON BreathingMode, FUN_1001bce0 / FUN_1001ae70).
 //!   Buttons 3..10: 13-bit codes, LSB first, in the values of 0x33, 0x35 .. 0x45, 0x4b, 0x4d,
 //!   0x4f; button 11 in 0x47 and 0x49 (buttons 0-2 are fixed). Code (the driver's maps
 //!   DAT_100cc0d0..e8): mods << 8 | HID usage, 0x1000 | consumer usage, 0x18xx mouse functions;
@@ -175,6 +176,38 @@ fn rate_ms(r: u8) -> u8 {
     [8, 4, 2, 1][r as usize & 3]
 }
 
+/// The DPI LED modes: BreathingMode = the index in the exe's QML combo (DPILedSet:
+/// iListLED_effect[profile], written as is by the setter at 0x4397d0; default 1).
+pub static LIGHT: crate::models::MouseLight = crate::models::MouseLight {
+    modes: &[
+        crate::compx::led_mode(0, "DPI Breathing+Segment Colors Cycler", false, false, false),
+        crate::compx::led_mode(1, "Current DPI LED Breathing", false, false, false),
+        crate::compx::led_mode(2, "Rainbow", false, false, false),
+        crate::compx::led_mode(3, "DPI LED Always ON", false, false, false),
+        crate::compx::led_mode(4, "LED OFF", false, false, false),
+    ],
+    light: &[],
+    speed: &[],
+};
+
+/// Device bytes [mode, 1] (`decode`) -> the window's lighting.
+pub fn lights_to_profile(led: &[u8; 7], p: &mut crate::model::Profile) {
+    if led[1] == 0 {
+        return;
+    }
+    if let Some(i) = LIGHT.modes.iter().position(|m| m.hw == led[0]) {
+        p.lights_known = true;
+        p.light_mode = i;
+    }
+}
+
+pub fn lights_from_profile(p: &crate::model::Profile, led: &mut [u8; 7]) {
+    if let (true, Some(m)) = (p.lights_known, LIGHT.modes.get(p.light_mode)) {
+        led[0] = m.hw;
+        led[1] = 1;
+    }
+}
+
 /// The UI profile of profile `p` of the EEPROM image `e`.
 pub fn decode(model: &crate::models::Model, e: &[u8], p: usize) -> DeviceProfile {
     let b = block(p);
@@ -200,7 +233,7 @@ pub fn decode(model: &crate::models::Model, e: &[u8], p: usize) -> DeviceProfile
         stages,
         polling_ms: rate_ms(!(e[b + 0xad] >> 3) & 3),
         buttons,
-        led: [0; 7],
+        led: [e[b + 0xab] & 7, 1, 0, 0, 0, 0, 0],
         image: Vec::new(),
     }
 }
@@ -214,6 +247,11 @@ pub fn encode(model: &crate::models::Model, e: &[u8], p: usize, q: &DeviceProfil
         let r = [8, 4, 2, 1].iter().position(|&m| m == q.polling_ms).unwrap_or(3) as u8;
         for o in [0xad, 0xcd] {
             e[b + o] = e[b + o] & 0xe7 | (r ^ 3) << 3;
+        }
+    }
+    if q.led[1] != 0 && q.led[0] != cur.led[0] {
+        for o in [0xab, 0xcb] {
+            e[b + o] = e[b + o] & 0xf8 | q.led[0] & 7;
         }
     }
     if q.stages != cur.stages || q.stage != cur.stage {
@@ -679,6 +717,26 @@ mod tests {
         }
         assert!((3..12).all(|n| code(&e, b, n) == 0x1000 + n as u16));
         assert_eq!(e[b + 0x46], 0x7a);
+    }
+
+    /// The DPI LED mode is BreathingMode in [0xab] and [0xcb], the rest of both bytes kept.
+    #[test]
+    fn dpi_led_mode_is_breathing_mode() {
+        let m = crate::models::MODELS.iter().find(|m| m.proto == crate::models::Proto::Pixart).unwrap();
+        let mut e = image();
+        let b = block(1);
+        e[b + 0xab] = 0xa9;
+        e[b + 0xcb] = 0x51;
+        let mut q = decode(m, &e, 1);
+        assert_eq!(q.led[..2], [1, 1]);
+        let mut pr = crate::model::Profile::default();
+        crate::pxi::lights_to_profile(&q.led, &mut pr);
+        assert_eq!((pr.lights_known, pr.light_mode), (true, 1));
+        pr.light_mode = 4;
+        lights_from_profile(&pr, &mut q.led);
+        let e2 = encode(m, &e, 1, &q);
+        assert_eq!((e2[b + 0xab], e2[b + 0xcb]), (0xac, 0x54));
+        assert_eq!(e2.iter().zip(&e).filter(|(a, b)| a != b).count(), 2);
     }
 
     #[test]

@@ -412,6 +412,23 @@ impl Model {
             let has = |keys: &[&str]| keys.contains(&self.key);
             return (has(crate::compx::BAR_KEYS).then_some(&crate::compx::BAR), has(crate::compx::DPI_LIGHT_KEYS).then_some(&crate::compx::DPI_LIGHT));
         }
+        if self.proto == Proto::CompxFeature {
+            let has = |keys: &[&str]| keys.contains(&self.key);
+            if has(crate::compx::DEV_DPI_KEYS) {
+                return (has(crate::compx::DEV_MAIN_KEYS).then_some(&crate::compx::DEV_MAIN), Some(&crate::compx::DEV_DPI));
+            }
+            let bar = if has(crate::compx::OLD_MAIN_KEYS) {
+                Some(&crate::compx::OLD_MAIN)
+            } else {
+                has(crate::compx::OLD_LOGO_KEYS).then_some(&crate::compx::OLD_LOGO)
+            };
+            let second = if has(crate::compx::OLD_DPI_KEYS) {
+                Some(&crate::compx::OLD_DPI)
+            } else {
+                has(crate::compx::OLD_MAIN_LOGO_KEYS).then_some(&crate::compx::OLD_LOGO)
+            };
+            return (bar, second);
+        }
         if self.is_du() {
             return (crate::du::light(self.key), None);
         }
@@ -420,6 +437,21 @@ impl Model {
         }
         if self.proto == Proto::Xyui {
             return (crate::xy::light(self.key), None);
+        }
+        if self.proto == Proto::Libdc {
+            return (Some(&crate::dc::LIGHT), None);
+        }
+        if self.proto == Proto::Sino8801 {
+            return (Some(&crate::sino::LIGHT8801), None);
+        }
+        if self.proto == Proto::Sino8832 {
+            return (Some(&crate::sino::LIGHT8832), None);
+        }
+        if self.proto == Proto::Pixart {
+            return (Some(&crate::pxi::LIGHT), None);
+        }
+        if self.proto == Proto::Mosart {
+            return (crate::mo::LIGHT_KEYS.contains(&self.key).then_some(&crate::mo::LIGHTS), None);
         }
         (None, None)
     }

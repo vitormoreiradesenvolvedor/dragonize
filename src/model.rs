@@ -239,7 +239,7 @@ impl Default for Profile {
             buttons: default_buttons(),
             light_mode: 0,
             lights: (0..LIGHT_MODES).map(|_| LightMode { color: 0xff0000, brightness: 0, speed: 0 }).collect(),
-            dpi_light: (0, LightMode { color: 0, brightness: 0, speed: 0 }),
+            dpi_light: (0, LightMode { color: 0xff0000, brightness: 0, speed: 0 }),
             lights_known: false,
         }
     }
@@ -414,7 +414,7 @@ impl Profile {
         }
         let (m, l) = &self.dpi_light;
         if self.lights_known {
-            g.push(("DpiLight".into(), format!("{m},{},{}", l.brightness, l.speed)));
+            g.push(("DpiLight".into(), format!("{m},{},{},{}", l.brightness, l.speed, l.color)));
         }
         let mut secs = vec![(format!("GROUP{group}"), g)];
         for (i, f) in self.buttons.iter().enumerate() {
@@ -435,7 +435,12 @@ impl Profile {
         p.scroll_speed = num("WheelScrollLines", 1).clamp(SCROLL_RANGE.0, SCROLL_RANGE.1);
         p.double_click = num("DoubleClickSpeed", 5).clamp(DOUBLE_CLICK_RANGE.0, DOUBLE_CLICK_RANGE.1);
         p.dpi_stage = (num("DPI", 0) as usize).min(4);
-        p.light_mode = (num("LedMode", 0) as usize).min(LIGHT_MODES - 1);
+        // saved with every mode the window had (more than LIGHT_MODES for some mice)
+        let saved = (1..=64).take_while(|i| g.contains_key(&format!("LedColor{i}"))).count();
+        if saved > p.lights.len() {
+            p.lights.resize(saved, LightMode { color: 0xff0000, brightness: 0, speed: 0 });
+        }
+        p.light_mode = (num("LedMode", 0) as usize).min(p.lights.len() - 1);
         if let Some(hex) = g.get("DPIStageValue") {
             let words: Vec<u32> = (0..hex.len() / 8)
                 .filter_map(|i| u32::from_str_radix(&hex[i * 8..i * 8 + 8], 16).ok().map(u32::swap_bytes))
@@ -454,9 +459,11 @@ impl Profile {
             l.speed = num(&format!("LedSpeed{}", i + 1), 0).min(15) as u8;
         }
         if let Some(v) = g.get("DpiLight") {
-            let n: Vec<u8> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            if let [m, b, s] = n[..] {
-                p.dpi_light = (m as usize, LightMode { color: 0, brightness: b.min(15), speed: s.min(15) });
+            // mode, brightness, speed and (the M801P-RGB's logo) colour
+            let n: Vec<u32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if let [m, b, s, ..] = n[..] {
+                let color = n.get(3).copied().unwrap_or(p.dpi_light.1.color) & 0xffffff;
+                p.dpi_light = (m as usize, LightMode { color, brightness: b.min(15) as u8, speed: s.min(15) as u8 });
                 p.lights_known = true;
             }
         }
@@ -576,6 +583,11 @@ mod tests {
         p.buttons[4] = Func::Macro("Combo A".into());
         p.buttons[3] = Func::FireKey(FireKey { target: 3, key: "F".into(), times: 7, delay_ms: 33 });
         let f = dir.join("p.pfd");
+        p.save(&f, 0).unwrap();
+        assert_eq!(Profile::load(&f).unwrap(), p);
+        // a mouse with more light modes than LIGHT_MODES (the M712's twelve)
+        p.lights.resize(12, LightMode { color: 0x123456, brightness: 3, speed: 1 });
+        p.light_mode = 11;
         p.save(&f, 0).unwrap();
         assert_eq!(Profile::load(&f).unwrap(), p);
         let mut m = Macro::new("x");

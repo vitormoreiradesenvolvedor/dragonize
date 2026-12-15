@@ -12,6 +12,10 @@
 //! events go to one of 30 slots of 200 bytes at 0xC00 + 200 * slot with dcWrite (FUN_00500c0c:
 //! the same report as a property with 04 for 06 and the address for the id), then the button
 //! gets `04 00 slot length play-type count delay`.
+//! Lighting (context.js setLight, driver.xml pLights1 = property 42, of the current mode):
+//!   R G B MODE 0 INTENSITY SPEED 0 0 0
+//! MODE 1 constant, 2 breathing, 3 colour shift, 0 off; INTENSITY 1 / 2 / 3 dim / medium /
+//! bright; SPEED 5 / 3 / 1 slow / medium / fast (index.html #mode / #intensity / #speed).
 
 use crate::device::{Device, DeviceConfig, DeviceProfile, MACRO_SLOT, MACRO_SLOTS};
 use crate::model::Func;
@@ -23,6 +27,31 @@ const DPI_COUNT: u16 = 49;
 const DPI_CURRENT: u16 = 50;
 const DPI: u16 = 52;
 const BUTTON: u16 = 62;
+const LIGHTS: u16 = 42;
+
+/// The UI's lighting choices (index.html, the same in the M805 and M906 packages).
+pub static LIGHT: crate::models::MouseLight = crate::models::MouseLight {
+    modes: &[
+        crate::compx::led_mode(1, "Constant", true, false, true),
+        crate::compx::led_mode(2, "Breathing", true, true, true),
+        crate::compx::led_mode(3, "Color shift", false, true, true),
+        crate::compx::led_mode(0, "Off", false, false, false),
+    ],
+    light: &[1, 2, 3],
+    speed: &[5, 3, 1],
+};
+
+/// The pLights1 bytes for the profile's lighting, kept in the profile image (write-only: empty
+/// until the lighting is set).
+pub fn lights_from_profile(p: &crate::model::Profile, img: &mut Vec<u8>) {
+    let (Some(m), Some(l)) = (LIGHT.modes.get(p.light_mode), p.lights.get(p.light_mode)) else { return };
+    if !p.lights_known {
+        return;
+    }
+    let level = |t: &[u8], i: u8| t.get(i as usize).or(t.last()).copied().unwrap_or(0);
+    let c = l.color;
+    *img = vec![(c >> 16) as u8, (c >> 8) as u8, c as u8, m.hw, 0, level(LIGHT.light, l.brightness), level(LIGHT.speed, l.speed), 0, 0, 0];
+}
 
 /// driver.xml function codes.
 const MOUSE: [(Func, [u8; 2]); 9] = [
@@ -123,6 +152,9 @@ pub fn packets(model: &crate::models::Model, mode: u8, n: &DeviceProfile, c: &De
     }
     if n.stages != c.stages || n.stage != c.stage {
         out.push(prop(DPI_CURRENT, &[(n.stage as usize).min(STAGES - 1) as u8]));
+    }
+    if !n.image.is_empty() && n.image != c.image {
+        out.push(prop(LIGHTS, &n.image));
     }
     let mut order: Vec<u8> = Vec::new();
     for (i, (a, b)) in n.buttons.iter().zip(&c.buttons).enumerate() {
@@ -317,6 +349,24 @@ mod tests {
         assert_eq!(out[2], prop(BUTTON + m.slot(1).off, &[4, 0, 12, rec.len() as u8, 2, 1, 50, 0]));
         assert_eq!(out[1][..8], [4, 4, 0xbb, 0xaa, 0x60, 0x15, 200, 0], "report 4 (up to 0x100 bytes), dcWrite, 0x1560");
         assert_eq!(packets(m, 2, &q, &q, &[block.clone()], &[block]).len(), 1, "sent already: only the mode");
+    }
+
+    /// The lighting goes out as setLight's pLights1, only once it is set and when it changes.
+    #[test]
+    fn lighting_is_set_lights() {
+        let m = crate::models::MODELS.iter().find(|m| matches!(m.proto, crate::models::Proto::Libdc)).unwrap();
+        let p = prof(m.defaults.iter().map(|&c| c.to_le_bytes()).collect());
+        let mut prof_ = crate::model::Profile::default();
+        prof_.lights_known = true;
+        prof_.light_mode = 1;
+        prof_.lights[1] = crate::model::LightMode { color: 0xffff00, brightness: 1, speed: 2 };
+        let mut q = p.clone();
+        lights_from_profile(&prof_, &mut q.image);
+        assert_eq!(q.image, [0xff, 0xff, 0, 2, 0, 2, 1, 0, 0, 0]);
+        let out = packets(m, 0, &q, &p, &[], &[]);
+        assert_eq!(out[1], prop(LIGHTS, &q.image));
+        assert_eq!(&out[1][..7], &[3, 6, 0xbb, 0xaa, 42, 0, 10]);
+        assert_eq!(packets(m, 0, &q, &q, &[], &[]).len(), 1);
     }
 
     #[test]

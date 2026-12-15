@@ -1359,6 +1359,15 @@ pub fn apply_to_profile(dp: &DeviceProfile, p: &mut Profile) {
     if matches!(m.proto, crate::models::Proto::Sino | crate::models::Proto::SinoBy24g) {
         crate::sino::lights_to_profile(m, &dp.image, p);
     }
+    if m.proto == crate::models::Proto::Pixart {
+        crate::pxi::lights_to_profile(&dp.led, p);
+    }
+    if m.proto == crate::models::Proto::Sino8832 {
+        crate::sino::lights8832_to_profile(&dp.image, p);
+    }
+    if m.proto == crate::models::Proto::Sino8801 {
+        crate::sino::lights8801_to_profile(&dp.image, p);
+    }
 }
 
 /// Like `profile_to_device`, also encoding macro buttons and lighting.
@@ -1573,6 +1582,21 @@ pub fn profile_to_device(p: &Profile, current: &DeviceProfile) -> DeviceProfile 
     }
     if model.is_xy() {
         crate::xy::lights_from_profile(model, p, &mut d.image);
+    }
+    if model.is_dc() {
+        crate::dc::lights_from_profile(p, &mut d.image);
+    }
+    if model.is_mo() {
+        crate::mo::lights_from_profile(model, p, &mut d.image);
+    }
+    if model.proto == crate::models::Proto::Pixart {
+        crate::pxi::lights_from_profile(p, &mut d.led);
+    }
+    if model.proto == crate::models::Proto::Sino8832 {
+        crate::sino::lights8832_from_profile(p, &mut d.image);
+    }
+    if model.proto == crate::models::Proto::Sino8801 {
+        crate::sino::lights8801_from_profile(p, &mut d.image);
     }
     d
 }
