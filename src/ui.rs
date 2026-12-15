@@ -1957,7 +1957,9 @@ impl State {
         p.fill(Rect::ltrb(100, 190, 699, 508), rgb(0x272727));
         let mut y = 195;
         if let (Some(_), Some(_)) = (bar, dpi) {
-            for (z, label) in [(0, s.s("KBD", 29)), (1, s.s("KBD", 30))] {
+            // the second light is the DPI effect's, or the logo's on the M801P-RGB
+            let second = if dpi.is_some_and(|d| std::ptr::eq(d, &crate::compx::OLD_LOGO)) { 31 } else { 30 };
+            for (z, label) in [(0, s.s("KBD", 29)), (1, s.s("KBD", second))] {
                 let r = Rect::new(105 + 150 * z as i32, y, 146, 23);
                 let on = self.light_zone == z;
                 p.fill(r, if on { RED } else if self.hover(0, r) { rgb(0x3a3a3a) } else { rgb(0x262626) });

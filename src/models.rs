@@ -422,7 +422,12 @@ impl Model {
             } else {
                 has(crate::compx::OLD_LOGO_KEYS).then_some(&crate::compx::OLD_LOGO)
             };
-            return (bar, has(crate::compx::OLD_DPI_KEYS).then_some(&crate::compx::OLD_DPI));
+            let second = if has(crate::compx::OLD_DPI_KEYS) {
+                Some(&crate::compx::OLD_DPI)
+            } else {
+                has(crate::compx::OLD_MAIN_LOGO_KEYS).then_some(&crate::compx::OLD_LOGO)
+            };
+            return (bar, second);
         }
         if self.is_du() {
             return (crate::du::light(self.key), None);

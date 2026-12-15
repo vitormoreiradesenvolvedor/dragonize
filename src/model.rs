@@ -239,7 +239,7 @@ impl Default for Profile {
             buttons: default_buttons(),
             light_mode: 0,
             lights: (0..LIGHT_MODES).map(|_| LightMode { color: 0xff0000, brightness: 0, speed: 0 }).collect(),
-            dpi_light: (0, LightMode { color: 0, brightness: 0, speed: 0 }),
+            dpi_light: (0, LightMode { color: 0xff0000, brightness: 0, speed: 0 }),
             lights_known: false,
         }
     }
@@ -414,7 +414,7 @@ impl Profile {
         }
         let (m, l) = &self.dpi_light;
         if self.lights_known {
-            g.push(("DpiLight".into(), format!("{m},{},{}", l.brightness, l.speed)));
+            g.push(("DpiLight".into(), format!("{m},{},{},{}", l.brightness, l.speed, l.color)));
         }
         let mut secs = vec![(format!("GROUP{group}"), g)];
         for (i, f) in self.buttons.iter().enumerate() {
@@ -459,9 +459,11 @@ impl Profile {
             l.speed = num(&format!("LedSpeed{}", i + 1), 0).min(15) as u8;
         }
         if let Some(v) = g.get("DpiLight") {
-            let n: Vec<u8> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            if let [m, b, s] = n[..] {
-                p.dpi_light = (m as usize, LightMode { color: 0, brightness: b.min(15), speed: s.min(15) });
+            // mode, brightness, speed and (the M801P-RGB's logo) colour
+            let n: Vec<u32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if let [m, b, s, ..] = n[..] {
+                let color = n.get(3).copied().unwrap_or(p.dpi_light.1.color) & 0xffffff;
+                p.dpi_light = (m as usize, LightMode { color, brightness: b.min(15) as u8, speed: s.min(15) as u8 });
                 p.lights_known = true;
             }
         }

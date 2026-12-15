@@ -550,10 +550,11 @@ pub const DEV_MAIN_KEYS: &[&str] = &["m693-rgb-b", "m806rgb-pro", "m914"];
 pub const DEV_DPI_KEYS: &[&str] = &["m693-rgb-b", "m806rgb-pro", "m914", "m917-pro-b", "m994", "m995-pro"];
 
 /// The old builds' packages showing the main / logo / DPI effect (Cfg ShowMainEffect,
-/// ShowLogoEffect, ShowDpiEffect, each 1 when absent). The M801P-RGB shows the logo too: only its
-/// main effect is offered.
+/// ShowLogoEffect, ShowDpiEffect, each 1 when absent). The M801P-RGB shows main and logo: its
+/// logo takes the second light's place (it has no DPI effect).
 pub const OLD_MAIN_KEYS: &[&str] = &["m686-rgb", "m719rgb-pro", "m801p-rgb", "m808-ks", "m810rgb-pro", "m901p-ks", "m915rgb-wl"];
 pub const OLD_LOGO_KEYS: &[&str] = &["m913"];
+pub const OLD_MAIN_LOGO_KEYS: &[&str] = &["m801p-rgb"];
 pub const OLD_DPI_KEYS: &[&str] = &["m686-rgb", "m719rgb-pro", "m808-ks", "m810rgb-pro"];
 
 /// The old builds' writes for the window's lighting (nothing read: the image keeps the rest).
@@ -561,6 +562,18 @@ fn old_lights_from_profile(model: &Model, p: &crate::model::Profile, f: &mut [u8
     let (bar, dpi) = model.mouse_lights();
     let rgb = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8];
     let step = |t: &[u8], i: u8| t.get(i as usize).or(t.last()).copied().unwrap_or(0);
+    let logo = |f: &mut [u8], ml: &crate::models::MouseLight, m: &crate::kbd::LedOpt, l: &crate::model::LightMode| {
+        if m.hw == 0 {
+            f[0x58..0x5a].copy_from_slice(&[0, 0x55]);
+        } else {
+            let (c, v) = (rgb(l.color), step(ml.light, l.brightness));
+            f[0x54..0x5c].copy_from_slice(&[c[0], c[1], c[2], chk(&c), m.hw, chk(&[m.hw]), v, chk(&[v])]);
+            if m.hw != 1 {
+                let s = step(ml.speed, l.speed);
+                f[0x5c..0x5e].copy_from_slice(&[s, chk(&[s])]);
+            }
+        }
+    };
     if let Some((ml, m)) = bar.and_then(|ml| ml.modes.get(p.light_mode).map(|m| (ml, m))) {
         let l = p.lights.get(p.light_mode).cloned().unwrap_or(crate::model::LightMode { color: 0, brightness: 0, speed: 0 });
         if std::ptr::eq(ml, &DEV_MAIN) {
@@ -587,18 +600,14 @@ fn old_lights_from_profile(model: &Model, p: &crate::model::Profile, f: &mut [u8
             }
             f[BAR_AT..BAR_AT + 6].copy_from_slice(&b);
             f[BAR_AT + 6] = chk(&b);
-        } else if m.hw == 0 {
-            f[0x58..0x5a].copy_from_slice(&[0, 0x55]);
         } else {
-            let (c, v) = (rgb(l.color), step(ml.light, l.brightness));
-            f[0x54..0x5c].copy_from_slice(&[c[0], c[1], c[2], chk(&c), m.hw, chk(&[m.hw]), v, chk(&[v])]);
-            if m.hw != 1 {
-                let s = step(ml.speed, l.speed);
-                f[0x5c..0x5e].copy_from_slice(&[s, chk(&[s])]);
-            }
+            logo(f, ml, m, &l);
         }
     }
     if let Some((ml, m, l)) = dpi.and_then(|ml| ml.modes.get(p.dpi_light.0).map(|m| (ml, m, &p.dpi_light.1))) {
+        if std::ptr::eq(ml, &OLD_LOGO) {
+            return logo(f, ml, m, l);
+        }
         let b = if m.hw == 0 {
             [0, 0x55, 0, 0, 0, 0]
         } else {
@@ -1009,6 +1018,15 @@ mod tests {
         lights_from_profile(m, &p, &mut f);
         assert_eq!(f[0x54..0x5e], [0x10, 0x20, 0x30, chk(&[0x10, 0x20, 0x30]), 3, 0x52, 0xff, 0x56, 5, 0x50]);
         assert_eq!(f[0x4c..0x52], [0; 6], "no DPI effect on the M913");
+        // M801P-RGB: main at 0xa0, its logo from the second light (Respiration, colour 0x405060)
+        let m = crate::models::by_key("m801p-rgb").unwrap();
+        p.light_mode = 1;
+        p.dpi_light = (1, crate::model::LightMode { color: 0x405060, brightness: 2, speed: 4 });
+        let mut f = vec![0u8; FLASH];
+        lights_from_profile(m, &p, &mut f);
+        assert_eq!(f[0xa0], 1, "Respiration");
+        assert_eq!(f[0x54..0x5e], [0x40, 0x50, 0x60, chk(&[0x40, 0x50, 0x60]), 2, chk(&[2]), 0x3c, chk(&[0x3c]), 5, chk(&[5])]);
+        assert_eq!(f[0x4c..0x52], [0; 6], "no DPI effect on the M801P-RGB");
         // DEV_n: Streaming = hw 0 with its own tables, DPI brightness from 0x10
         let m = crate::models::by_key("m806rgb-pro").unwrap();
         p.light_mode = 2;

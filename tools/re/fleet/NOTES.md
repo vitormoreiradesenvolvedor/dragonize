@@ -328,7 +328,8 @@ M901P-KS (5710f22a) joined BUILDS 2026-11-06 (8 functions hash-identical to 6707
   colour, Respiration speed + colour, Neon none; DPI (FUN_00405540) Steady brightness,
   Respiration speed. Same addresses, lengths and tables in all seven Lowerdev builds (28bab71d
   passes the length on the stack). Integrated: compx.rs OLD_MAIN / OLD_LOGO / OLD_DPI,
-  `old_lights_from_profile` (write-only, as the driver).
+  `old_lights_from_profile` (write-only, as the driver). The M801P-RGB (main + logo, no DPI
+  effect) gets its logo in the second light's place (Profile.dpi_light, colour kept in DpiLight).
 - DEV_n builds' lighting (43d56b1f, bede2dce, 6124669c: same tables, addresses and lengths, EDX
   = length): main 0xa0 7 bytes with seven effects (list at 0x4187cd: values 1..6, OFF 0, names
   tc_led_mode1..7 = Steady, Breathing, Streaming, Neon, Single color flow, Colorful breathing,
