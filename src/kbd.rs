@@ -3275,12 +3275,13 @@ fn mg_read(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
             let t = mg_table_read(d, p as u16 * 4 + n)?;
             mg_add_layer(kb, &mut c, &t);
         }
-        // FUN_0042afe0: the switch settings, 0x13 reads of 0x38 and the last 0x10
-        let mut perf = Vec::with_capacity(MG_PERF);
-        for i in 0..0x13u16 {
-            perf.extend(mg_cmd(d, 0xa0, p as u16 * MG_PERF as u16 + i * 0x38, &[], if i == 0x12 { 0x10 } else { 0x38 }, true)?);
-        }
-        c.perf = perf;
+        // FUN_0042afe0: the switch settings, 0x13 reads of 0x38 and the last 0x10. A keyboard
+        // that does not answer them keeps the rest: no Travel view, and nothing of it written
+        let perf: std::io::Result<Vec<u8>> = (0..0x13u16)
+            .map(|i| mg_cmd(d, 0xa0, p as u16 * MG_PERF as u16 + i * 0x38, &[], if i == 0x12 { 0x10 } else { 0x38 }, true))
+            .collect::<std::io::Result<Vec<_>>>()
+            .map(|v| v.concat());
+        c.perf = perf.ok().filter(|v| v.len() == MG_PERF).unwrap_or_default();
         if kb.paints_keys() {
             let mut kc = Vec::with_capacity(MG_COLOURS);
             for i in 0..7u16 {
