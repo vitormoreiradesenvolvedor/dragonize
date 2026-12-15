@@ -7,12 +7,35 @@ layouts/<layout>.xml (<light> modes, <key code rect>), skins/theme1/keyboard/<im
 language/1033.lan (UTF-16 INI, first occurrence of an id wins, as GetPrivateProfileString).
 Protocol and the meaning of the fields: NOTES.md "xyui keyboards", kbd.rs `xy_*`.
 """
+import hashlib
 import json
 import pathlib
 import re
 import sys
 
 R = pathlib.Path.home() / '.cache/redragon-all/x'
+
+# The colour buttons of the light page (CColorButton controls, made at 0x429d00.. in the S155
+# build; NOTES.md "xyui keyboards"): rows of 8 shown for attribute 0x40, 0x80, 0x1000 (ids from
+# 0x54, 0x5d, 0x66), a click storing colorindex = id - the row's first id. RGB, 'C' for a button
+# showing one of the btn_colorful*.png. Most builds have the S155's rows; three have others (by
+# sha1), the K521-PRO family its own (by its handlers, below).
+C = 'C'
+R_, G_, B_, Y_, M_, Cy, W_ = 0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0xff00ff, 0x00ffff, 0xffffff
+ROWS = {
+    'std': [[C, R_, G_, B_, Y_, M_, Cy, W_], [0, R_, G_, B_, Y_, M_, Cy, W_], [C, R_, G_, B_, Y_, M_, Cy, W_]],
+    'k526wl': [[C, R_, G_, B_, Y_, M_, Cy, W_], [0, R_, G_, B_, M_, Y_, Cy, W_], [C, R_, G_, B_, Y_, M_, Cy, W_]],
+    'k517': [[C, R_, G_, B_, Y_, M_, Cy, W_], [0, R_, G_, B_, Y_, M_, Cy, W_], [C, R_, G_, B_, M_, Y_, Cy, W_]],
+    'k521': [[C, C, C, B_, Y_, M_, Cy, W_], [R_, Y_, B_, Cy, G_, M_, W_, R_], [C, Y_, B_, Cy, G_, M_, W_, R_]],
+    # K521-PRO / K527-PRO / K525RGB-MAX (FUN_0041ff00, FUN_00421950 / 421ac0 in K521-PRO's):
+    # ids from 0x59 (0x40) and 0x62 (0x80), btn_colorful1..8 the second row, no 0x1000 row
+    'pro': [[R_, G_, B_, Y_, M_, Cy, W_, C], [C] * 8, [0] * 8],
+}
+BUILD_ROWS = {
+    '3940446c2ecd8c98bee19d5c9e39fb95cb6519e7': 'k526wl',
+    'c15e88dda51dc426725f78d50287eb76ea03047d': 'k517',
+    'ffc95f89c04f36b2d34ce775c8af15a1798929ec': 'k521',
+}
 
 
 def lan(path):
@@ -59,14 +82,24 @@ def entry(cfg):
     light = re.search(r'<light\s[^>]*>', L)
     bmax = int(attr(light.group(0), 'brightness_max') or 4) if light else 4
     smax = int(attr(light.group(0), 'speed_max') or 4) if light else 4
+    exe = (app / 'DeviceDriver.exe').read_bytes()
+    build = hashlib.sha1(exe).hexdigest()
+    # the click dispatch (0x424bd0 in the S155 build) takes a row's ids with `lea eax,[edx-FIRST];
+    # cmp eax,7`: a build without the 0x66 one has no third row (its loader no 0x1000 branch
+    # either), one with 0x59 instead of 0x54 is the K521-PRO family
+    music = bytes.fromhex('8d429a83f807') in exe
+    variant = BUILD_ROWS.get(build, 'pro' if bytes.fromhex('8d42a783f807') in exe and bytes.fromhex('8d42ac83f807') not in exe else 'std')
     leds = []
     for info in re.findall(r'<info\s[^>]*>', L):
         mode, a = int(attr(info, 'mode')), int(attr(info, 'attribute') or 0)
         nm = names.get(int(attr(info, 'name') or 0), f'Mode {mode}')
-        # attribute (FUN_0041dcf0 control visibility): 1 brightness, 2 speed, 4 colours +
-        # colourful, 8 colours, 0x10 / 0x80 one RGB colour, 0x40 direction, 0x800 per-key, 0x1000 music
+        # attribute (FUN_0041d920, what the light page shows): 1 brightness, 2 speed, 4 / 8 the
+        # two direction radio pairs, 0x10 the RGB sliders (color_value), 0x20 one colour button +
+        # colourful box, 0x40 / 0x80 / 0x1000 a row of colour buttons (ROWS), 0x100 a combo
+        row = 1 if a & 0x40 else 2 if a & 0x80 else 3 if a & 0x1000 and music else 0
         leds.append(dict(n=len(leds) + 1, hw=mode, effect=a, light=bool(a & 1), speed=bool(a & 2),
-                         color=bool(a & 0x9c), random=bool(a & 4), rgb=bool(a & 0x90), direct=False, name=nm))
+                         color=bool(row or a & 0x10), random=False, rgb=bool(a & 0x10), direct=False, name=nm,
+                         row=row))
     kbtag = re.search(r'<Keyboard\s[^>]*>', L)
     image = attr(kbtag.group(0), 'image') if kbtag else None
     photo = app / 'skins' / 'theme1' / 'keyboard' / image if image else None
@@ -86,7 +119,10 @@ def entry(cfg):
                 glen=8 + 0x16 + 2 * len(leds), pro=0, key=0, rgb=0, rgb_read=False, led_off=4,
                 keys=keys, leds=leds, light=list(range(bmax)), speed=list(range(smax)), rgbi=[0, 1, 2],
                 random=7, photo=str(photo) if photo and photo.exists() else None, exe=str(app / 'DeviceDriver.exe'),
-                proto='xy', package=str(cfg.relative_to(R).parts[1])), None
+                proto='xy', package=str(cfg.relative_to(R).parts[1]),
+                # kbd.rs XyLight: colourful buttons as XY_COLOURFUL
+                xy_rows=[[0x1000000 if c == C else c for c in r] for r in ROWS[variant]],
+                xy_leds=[l['row'] for l in leds], xy_plain=variant == 'pro'), None
 
 
 def main():

@@ -329,6 +329,13 @@ def hs(e):
     return 'None' if not h else f'Some(Hs {{ stride: {h["stride"]:#x} }})'
 
 
+def xyl(e):
+    if 'xy_rows' not in e:
+        return 'None'
+    rows = ', '.join('[' + ', '.join(f'{c:#08x}' for c in r) + ']' for r in e['xy_rows'])
+    return f'Some(XyLight {{ rows: [{rows}], leds: &[{", ".join(map(str, e["xy_leds"]))}], plain: {str(e["xy_plain"]).lower()} }})'
+
+
 kbds = []
 KB_MAX = (650, 300)  # keyboard photo box of the keys page
 if KBD:
@@ -357,7 +364,7 @@ if KBD:
                        f'light: {str(l["light"]).lower()}, color: {str(l["color"]).lower()}, random: {str(l["random"]).lower()}, rgb: {str(l.get("rgb", False)).lower()} }}'
                        for l in e['leds'])
         kbds.append(f'static KB{n}: Kbd = Kbd {{ glen: {e["glen"]:#x}, pro: {e["pro"]:#x}, key: {e["key"]:#x}, rgb: {e["rgb"]:#x}, '
-                    f'led_off: {e["led_off"]}, byk: {str(e.get("proto") == "byk").lower()}, xy: {str(e.get("proto") == "xy").lower()}, via: {via(e)}, hs: {hs(e)}, jl: {jl(e)}, du: {str(e.get("proto") == "du").lower()}, st: {str(bool(e.get("st"))).lower()}, mk: {str(e.get("proto") == "mk").lower()}, mg: {str(e.get("proto") == "mg").lower()}, mbuf: {e.get("mbuf", 0)}, mbuf_left: {str(bool(e.get("mbuf_left"))).lower()}, gaoshou: {e.get("gaoshou", 0)}, gaoshou_keys: &[{", ".join("&[" + ", ".join(f"{x:#04x}" for x in g) + "]" for g in e.get("gaoshou_keys", []))}], gaoshou_colour: {e.get("gaoshou_colour", 0):#08x}, gaoshou_planes: [{", ".join(str(x) for x in e.get("gaoshou_planes", [0, 1, 2]))}], gaoshou_custom_only: {str(bool(e.get("gaoshou_custom_only"))).lower()}, paint_groups: {e.get("paint_groups", 0):#06x}, psd: [{", ".join(f"{b:#04x}" for b in e["psd"])}], '
+                    f'led_off: {e["led_off"]}, byk: {str(e.get("proto") == "byk").lower()}, xy: {str(e.get("proto") == "xy").lower()}, via: {via(e)}, hs: {hs(e)}, jl: {jl(e)}, du: {str(e.get("proto") == "du").lower()}, st: {str(bool(e.get("st"))).lower()}, mk: {str(e.get("proto") == "mk").lower()}, mg: {str(e.get("proto") == "mg").lower()}, mbuf: {e.get("mbuf", 0)}, mbuf_left: {str(bool(e.get("mbuf_left"))).lower()}, gaoshou: {e.get("gaoshou", 0)}, gaoshou_keys: &[{", ".join("&[" + ", ".join(f"{x:#04x}" for x in g) + "]" for g in e.get("gaoshou_keys", []))}], gaoshou_colour: {e.get("gaoshou_colour", 0):#08x}, gaoshou_planes: [{", ".join(str(x) for x in e.get("gaoshou_planes", [0, 1, 2]))}], gaoshou_custom_only: {str(bool(e.get("gaoshou_custom_only"))).lower()}, paint_groups: {e.get("paint_groups", 0):#06x}, xy_light: {xyl(e)}, psd: [{", ".join(f"{b:#04x}" for b in e["psd"])}], '
                     f'light: &[{", ".join(map(str, e["light"]))}], speed: &[{", ".join(map(str, e["speed"]))}], '
                     f'rgbi: [{", ".join(map(str, e["rgbi"]))}], random: {e["random"]}, photo_w: {im.width}, photo_h: {im.height},\n'
                     f'    keys: &[{ks}],\n    leds: &[{ls}] }};')
@@ -378,6 +385,6 @@ rs.append('];')
 rs.append('')
 rs += kbds
 if kbds:
-    rs[rs.index('use crate::models::{Btn, Model, Proto::*};')] = 'use crate::kbd::{Hs, Kbd, Key, LedOpt, Via};\nuse crate::models::{Btn, Model, Proto::*};'
+    rs[rs.index('use crate::models::{Btn, Model, Proto::*};')] = 'use crate::kbd::{Hs, Kbd, Key, LedOpt, Via, XyLight};\nuse crate::models::{Btn, Model, Proto::*};'
 open(OUT_RS, 'w').write('\n'.join(rs) + '\n')
 print(len(entries), 'models,', len(top_index), 'sensors ->', OUT_RS)
