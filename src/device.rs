@@ -1362,6 +1362,9 @@ pub fn apply_to_profile(dp: &DeviceProfile, p: &mut Profile) {
     if m.proto == crate::models::Proto::Pixart {
         crate::pxi::lights_to_profile(&dp.led, p);
     }
+    if m.proto == crate::models::Proto::Sino8832 {
+        crate::sino::lights8832_to_profile(&dp.image, p);
+    }
 }
 
 /// Like `profile_to_device`, also encoding macro buttons and lighting.
@@ -1585,6 +1588,9 @@ pub fn profile_to_device(p: &Profile, current: &DeviceProfile) -> DeviceProfile 
     }
     if model.proto == crate::models::Proto::Pixart {
         crate::pxi::lights_from_profile(p, &mut d.led);
+    }
+    if model.proto == crate::models::Proto::Sino8832 {
+        crate::sino::lights8832_from_profile(p, &mut d.image);
     }
     d
 }

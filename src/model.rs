@@ -435,7 +435,12 @@ impl Profile {
         p.scroll_speed = num("WheelScrollLines", 1).clamp(SCROLL_RANGE.0, SCROLL_RANGE.1);
         p.double_click = num("DoubleClickSpeed", 5).clamp(DOUBLE_CLICK_RANGE.0, DOUBLE_CLICK_RANGE.1);
         p.dpi_stage = (num("DPI", 0) as usize).min(4);
-        p.light_mode = (num("LedMode", 0) as usize).min(LIGHT_MODES - 1);
+        // saved with every mode the window had (more than LIGHT_MODES for some mice)
+        let saved = (1..=64).take_while(|i| g.contains_key(&format!("LedColor{i}"))).count();
+        if saved > p.lights.len() {
+            p.lights.resize(saved, LightMode { color: 0xff0000, brightness: 0, speed: 0 });
+        }
+        p.light_mode = (num("LedMode", 0) as usize).min(p.lights.len() - 1);
         if let Some(hex) = g.get("DPIStageValue") {
             let words: Vec<u32> = (0..hex.len() / 8)
                 .filter_map(|i| u32::from_str_radix(&hex[i * 8..i * 8 + 8], 16).ok().map(u32::swap_bytes))
@@ -576,6 +581,11 @@ mod tests {
         p.buttons[4] = Func::Macro("Combo A".into());
         p.buttons[3] = Func::FireKey(FireKey { target: 3, key: "F".into(), times: 7, delay_ms: 33 });
         let f = dir.join("p.pfd");
+        p.save(&f, 0).unwrap();
+        assert_eq!(Profile::load(&f).unwrap(), p);
+        // a mouse with more light modes than LIGHT_MODES (the M712's twelve)
+        p.lights.resize(12, LightMode { color: 0x123456, brightness: 3, speed: 1 });
+        p.light_mode = 11;
         p.save(&f, 0).unwrap();
         assert_eq!(Profile::load(&f).unwrap(), p);
         let mut m = Macro::new("x");

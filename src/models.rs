@@ -436,6 +436,9 @@ impl Model {
         if self.proto == Proto::Libdc {
             return (Some(&crate::dc::LIGHT), None);
         }
+        if self.proto == Proto::Sino8832 {
+            return (Some(&crate::sino::LIGHT8832), None);
+        }
         if self.proto == Proto::Pixart {
             return (Some(&crate::pxi::LIGHT), None);
         }

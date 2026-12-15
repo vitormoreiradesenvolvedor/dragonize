@@ -911,6 +911,18 @@ matrix at 0. DPI codes = 86e99000's built-in table (3325: cpi/100-1).
   right-hand modifiers as left, Win e3, f0..f2 mouse buttons; an unknown key is written as usage 0.
   Emulated (tools/re/emu/s8832_macro_fixture.py, 300 random macros -> src/s8832_driver_macros.in).
   The other vtable (0x5c704c) holds the KeyboardDrv-style FUN_0040a600 with the same table.
+- Lighting (sino.rs `lights8832_*`): Apply always rewrites general [0x14..0x2b] from the current
+  effect (index at profile +0x7614, 0x38 bytes an effect from +0x7618: speed 1..3 (slider
+  5d4..5dc), brightness 05 15 .. 85 / 0x100 shown "%x %%", direction 3 up / 4 down, check box,
+  7 colours, mask; FUN_0042eae0 from the window, FUN_0042e690 to it). [0x14] = (effect + 1) << 4
+  | level (speed; Steady: brightness 05..75 -> 1..8, else 9), None = 0; [0x15] Breathing = colour
+  count, Colorful Streaming / Streaming = 0x80 for up, Response = 0x80 with the check box else
+  the count; [0x16..] enabled colours R G B packed. Shown settings: [MS] LedOpt1..12 (speed,
+  brightness, direction, check box, colour count; defaults DAT_0060de90, palette DAT_0060dea4
+  ff0000 0000ff 00ff00 8000ff fac603 fa036a fa00fa). Effects tc_ms_led1..12. [MS] ShowEffect
+  only animates a preview ([PAD] ShowEffect is the mouse pad's). Here: one colour for Steady /
+  Breathing / Response, the driver's palette for Colorful Steady (5) / Flicker (2), direction
+  down, check box off.
 sino.rs s8832_*: reads 4 + 8, writes 4, 8, 6. Not on hardware.
 
 ## CDrv8948 (OemDrv 66995128, S101-4-DE combo mouse "M601RGB", 258a:1007, MsFw=3) -> Proto::Sino
