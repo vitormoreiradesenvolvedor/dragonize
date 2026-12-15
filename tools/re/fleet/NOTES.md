@@ -803,8 +803,13 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   table equals K580's, so gen_hidserv.py fills the gaps from it. Keys placed by matching Main.ini
   KEY_<set-1 scan code, 0x80 = E0> to the scan code of the entry (FUN_00443400). Right numpad
   column (9 6 3 * + Enter) is outside the 0x7e entries: not remappable (driver neither).
-- Per-mode controls (FUN_0041e010, assumed for all builds): speed 1-5, 7-15; colour 1-3, 5-10,
-  13-16; colourful 1-3, 5, 7-9, 13-15; mode 20 (per-key colours) skipped. Mode names: Lang0409.ini
+- Per-mode controls (K580 FUN_0041e010): speed 1-5, 7-15; colour 1-3, 5-10, 13-16; colourful
+  1-3, 5, 7-9, 13-15 (the modes that write +4); direction 1-3, 12, 18; mode 20 (per-key colours)
+  skipped. Checked 2026-12-15 in all 44 UI builds (the function found by its push of
+  L"CONTROL_BLFXStatic3", 27 variants decompiled, case -> flag -> ShowWindow sets compared):
+  speed, colourful and direction the same everywhere; the colour buttons skip mode 10 in the
+  K550 / K551 / K551-N / K556-RGB TKL / K556-RK / K570 / K571 builds and add 11 and 12 in K567's
+  (gen_hidserv.py BUILD_COLOUR). The K585 and K630 builds have a mode 21 with brightness only. Mode names: Lang0409.ini
   [MODE] or (newer "Mechanical Gaming Keyboard.exe" builds) Main.ini [Mode].
 - No model id on the wire: one USB device is listed once per candidate HidServ model of its id,
   the device selection dialog picks it (device.rs scan, ui.rs prefers the current model).

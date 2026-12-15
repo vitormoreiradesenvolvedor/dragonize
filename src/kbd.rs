@@ -4351,6 +4351,20 @@ mod tests {
     }
 
     #[test]
+    fn hs_colour_buttons_follow_each_build() {
+        let colour = |key: &str, hw: u8| {
+            let kb = crate::models::by_key(key).and_then(|m| m.kb).expect(key);
+            kb.leds.iter().find(|l| l.hw == hw).map(|l| l.color)
+        };
+        // K580's function: mode 10 shows them, 11 and 12 not
+        assert_eq!(colour("k580-rgb", 10), Some(true));
+        for key in ["k550-rgb", "k551-n-k551rgb", "k556-rgb-tkl-k556-rk", "k570-rgb", "k571-rgb"] {
+            assert_eq!(colour(key, 10), Some(false), "{key}");
+        }
+        assert_eq!((colour("k567-rgb", 11), colour("k567-rgb", 12)), (Some(true), Some(true)));
+    }
+
+    #[test]
     fn hs_packets_follow_the_driver() {
         static LEDS: [LedOpt; 2] = [
             LedOpt { hw: 5, name: "Breathing", speed: true, light: true, color: true, random: true, rgb: false },

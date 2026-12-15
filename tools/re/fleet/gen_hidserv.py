@@ -51,6 +51,17 @@ SPEED = {1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15}
 COLOUR = {1, 2, 3, 5, 6, 7, 8, 9, 10, 13, 14, 15, 16}
 COLOURFUL = {1, 2, 3, 5, 7, 8, 9, 13, 14, 15}
 SKIP_MODES = {20}  # per-key colour mode (own colour table, not decoded)
+# The same function in all 44 UI builds (27 variants decompiled 2026-12-15): speed, colourful and
+# direction as K580's everywhere; the colour buttons differ in these builds (exe sha1)
+NO_MODE_10 = COLOUR - {10}
+BUILD_COLOUR = {
+    '9a749cc6a1bda71ac716ce22ba6a0afde7daf775': NO_MODE_10,  # K551-RGB, K551-N
+    'f56f644ec71c40a9ea58212ad30d83cadcf753a2': NO_MODE_10,  # K556-RGB TKL, K556-RK
+    '238ca30e8a89228da1b7ec6bb266872b6e11addd': NO_MODE_10,  # K550-RGB
+    '33ef0d18106579c1879da6b3a8cd248249048c0a': NO_MODE_10,  # K570-RGB
+    'aa83f7295cef58f916515ceed2c51dfa72387bcc': NO_MODE_10,  # K571-RGB
+    '08db5a74578d163a65aa5e2589bcd6e34574dbde': COLOUR | {11, 12},  # K567-RGB
+}
 
 
 def ini(path):
@@ -147,7 +158,8 @@ def package(d):
             n = int(m.group(1))
             if 0 < n < 0x20 and n not in SKIP_MODES:
                 modes.append((n, m.group(2).replace('　', ' ').strip()))
-    leds = [dict(n=i + 1, hw=n, effect=0, light=True, speed=n in SPEED, color=n in COLOUR, random=n in COLOURFUL,
+    colour = BUILD_COLOUR.get(hashlib.sha1(b).hexdigest(), COLOUR)
+    leds = [dict(n=i + 1, hw=n, effect=0, light=True, speed=n in SPEED, color=n in colour, random=n in COLOURFUL,
                  rgb=False, direct=False, name=nm) for i, (n, nm) in enumerate(modes)]
     return dict(exe=exe, ids=idl, stride=stride, keys=keys, leds=leds, photo=photo), None
 
