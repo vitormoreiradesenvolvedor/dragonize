@@ -386,8 +386,14 @@ M901P-KS (5710f22a) joined BUILDS 2026-11-06 (8 functions hash-identical to 6707
 - DPI: mdb DPIControl.ValueToDPI/UpdateValue (x = cpi/(50*mul)-1, DPIex flags 0x11/0x22/0x33
   per DPIRange segment, sensors 3395/3950 put x>>8 in DPIex bits 2-3 and 6-7; "discrete"
   sensors use the SENSOR_<s>_DPI_<cpi> table of driver_sensor.h). Qt drivers (hidusb):
-  Buttoninterface::HexToDpi (from the shipped .obj with symbols, M923-WL) = same table/formula;
-  multi-segment ranges assumed as mdb (unverified there) and capped where x > 0xff.
+  Buttoninterface::HexToDpi (from the shipped .obj with symbols, M923-WL) = same table/formula.
+  Writing (checked 2026-12-15, sensor.obj Sensor::WriteDPI): flags 0x33 take the highest
+  StepMin segment the DPI reaches, 3 -> 0x33 x4, 2 -> 0x11 x2, 1 -> 0x22 x2; 0x11 / 0x22 apply
+  above StepMax[0] with x2; then SENSOR_<s>_DPI_<dpi / mul> from driver_sensor.h (the table
+  is that header's #define lines), else dpi / (50 * mul) - 1 with the 3395 / 3950 high bits =
+  the mdb rules. FunctionSet::SetDPI keeps the low byte of x: where x > 0xff (OM76 above 12800
+  per segment, 8980) the driver sends it truncated, and Dragonize leaves those steps out instead.
+  Which of the two the firmware wants needs the mouse.
 - Buttons: KeyFunMap [type, p1, p2] at 0x60+4k; shortcut keys at 0x100+0x20k (ShortcutKeyToBuffer).
 - Config.ini (base64 "Redragon"+text): gen_compx.py. Many products share 3554:f55e/f5d5 (24
   entries on f55e); the firmware tells them apart by CID/MID, the reply to command 1 at bytes
