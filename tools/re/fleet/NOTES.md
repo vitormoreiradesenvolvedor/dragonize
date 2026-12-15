@@ -851,9 +851,22 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   Static 0, Neon 3, Breath 1, Wave 2, Twinkle 9, Snake 5, Radar 4, Auto Ripple 0xe, Striation 0xf,
   Aurora 7, Ripple 8, Reactive 6, Cross 0xb, Fireworks 0x10, Speed Respond 0xc. Brightness/speed
   ranges guessed 1-5; ON sent 1, UPDATE 0 (meaning not found).
-- Not decoded: trigger / rapid-trigger / DKS (0x29, 0x91, 0x92, 0x2a), side LEDs (7), custom
-  per-key LEDs (8).
-- Integrated: kbd.rs `jl_name`, `jl_light`, `jl_code` / `jl_func`, `jl_tables` (key table and
+- Per-key colours (FUN_004e1cd0 -> FUN_004e2380, app command 8 = wire 9): the custom scheme's
+  colours by key table position (row * 22 + col, the same positions as the key table), R G B
+  each, 18 positions a packet `01 09 SLOT 00 N LEN RGB..` (N 0..7, LEN 0x36, the eighth 0x12 with
+  the last 6), no answer waited for; then Sleep(5) and the lighting packet above built from the
+  stored item, with no time in bytes 62-63. SLOT = the XML customLed index (5 schemes a profile:
+  0 "Alphabets", 1 "WASD+Arrows", 2-4 "Custom n"). The custom mode is ledType 10 (FUN_004e5db0's
+  keyboard list: ... Speed Respond 0xc, Musical Rhythm 100 (the PC's audio, streamed), Custom 10).
+- Side LEDs (FUN_004e3e50, app command 7 = wire 8): the lighting packet with LEN 0x0d,
+  `01 08 00 00 00 0d TYPE BRIGHT-1 SPEED-1 R G B DIR MODETYPE ON UPDATE COLOURFUL X`, COLOURFUL
+  forced 0 for type 0, bytes 62-63 = msecs. Side types: Static 0, Neon 4, Breath 1, Wave 2,
+  Collision 3, Close 5. Only the layouts with an EveryKeyInfo_Row00 (the side strip, 45 entries)
+  have them: 7259DUSXYXRECPHERGB and 7554KUSHEXYXHJARGB.
+  Dragonize keeps the side settings in 4 bytes past the light pairs (glen + 4: mode + 1, colour,
+  brightness, speed; `jl_side_light`), sent after the keyboard's lighting once set.
+- Not decoded: trigger / rapid-trigger / DKS (0x29, 0x91, 0x92, 0x2a).
+- Integrated: kbd.rs `jl_name`, `jl_light`, `jl_custom`, `jl_side_light`, `jl_code` / `jl_func`, `jl_tables` (key table and
   macros, both layers, slot clearing), Kbd.jl (firmware names), gen_jieli.py -> emu/jl_kbd.json
   (LedOpt.hw = ledType + 1; keys placed through the frame above, `Key::matrix` = position, default
   = the entry with nothing bound). Write-only like xyui: every Apply sends lighting, the table and
