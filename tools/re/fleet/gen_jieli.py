@@ -24,7 +24,8 @@ R = pathlib.Path.home() / '.cache/redragon-all'
 # ledType codes and names of the lighting page (FUN_004e5880 "LightsConfig->NextItem"), UI order
 MODES = [(0, 'Static'), (3, 'Neon'), (1, 'Breath'), (2, 'Wave'), (9, 'Twinkle'), (5, 'Snake'), (4, 'Radar'),
          (0xe, 'Auto Ripple'), (0xf, 'Striation'), (7, 'Aurora'), (8, 'Ripple'), (6, 'Reactive'), (0xb, 'Cross'),
-         (0x10, 'Fireworks'), (0xc, 'Speed Respond')]
+         (0x10, 'Fireworks'), (0xc, 'Speed Respond'), (0xa, 'Custom')]
+# per-key colours, written by kbd.rs jl_custom; Musical Rhythm (100) is driven by the PC's audio
 
 
 # the frame of the firmwares hidInfoList leaves at 0 x 0 (FUN_005732d0, K617RGB-MP 2.06.01)
@@ -124,7 +125,7 @@ def main():
                      code=default_entry(dec), kind=0, vk=0)
                 for x, y, w, h, dec, pos in keyinfo(cfg) if default_entry(dec) is not None]
         # hw = ledType + 1 (hw 0 is "Off" in the app; kbd.rs jl_light sends hw - 1)
-        leds = [dict(n=i + 1, hw=c + 1, effect=0, light=True, speed=c != 0, color=True, random=c != 0,
+        leds = [dict(n=i + 1, hw=c + 1, effect=0, light=True, speed=c not in (0, 0xa), color=c != 0xa, random=c not in (0, 0xa),
                      rgb=False, direct=False, name=nm) for i, (c, nm) in enumerate(MODES)]
         e = dict(name=model_name(pkg), psd=[0] * 6, family='jieli', build='', vid=0x4a4c, pid=0xe987, alt_pids=[0xe989],
                  glen=8 + 0x16 + 2 * len(leds), pro=0, key=0, rgb=0, rgb_read=False, led_off=4,

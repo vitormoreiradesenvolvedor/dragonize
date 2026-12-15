@@ -311,7 +311,8 @@ impl Kbd {
     /// The mode that lights every key on its own, which is 21 where the app met it first and
     /// 20 ("Coastal") on the HidServ keyboards.
     pub fn custom_hw(&self) -> Option<u8> {
-        let want = if self.hs.is_some() { 20 } else if self.mg { 0 } else if self.gaoshou != 0 { self.gaoshou } else { 21 };
+        // Jieli: ledType 10 ("Custom", FUN_004e5880), hw = ledType + 1
+        let want = if self.hs.is_some() { 20 } else if self.mg { 0 } else if self.gaoshou != 0 { self.gaoshou } else if self.jl.is_some() { 11 } else { 21 };
         self.leds.iter().any(|l| l.hw == want).then_some(want)
     }
 
@@ -320,11 +321,11 @@ impl Kbd {
     }
 
     /// Can the colour of one key be read and written? The HidServ keyboards, whose table
-    /// `hs_colour` finds, and the K729RGB-M (`mg_colours`). The others list a mode that lights
+    /// `hs_colour` finds, the K729RGB-M (`mg_colours`) and the Jieli ones (`jl_custom`). The others list a mode that lights
     /// every key on its own, so `custom_index` is Some for them too, but nothing here can edit
     /// what it shows.
     pub fn paints_keys(&self) -> bool {
-        (self.hs.is_some() || self.mg || !self.gaoshou_keys.is_empty()) && self.custom_index().is_some()
+        (self.hs.is_some() || self.mg || self.jl.is_some() || !self.gaoshou_keys.is_empty()) && self.custom_index().is_some()
     }
 
     /// The mode byte that turns the lights off: 0, except on the K729RGB-M, whose 0 is its
@@ -2418,7 +2419,16 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
         return mg_write(d, kb, new, current);
     }
     if kb.jl.is_some() {
-        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u16);
+        let mut ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u16);
+        // the per-key mode (FUN_004e1cd0): the colours, 5 ms, then the lighting without the time
+        if kb.custom_index() == Some(new.mode(kb)) {
+            for p in jl_custom(new) {
+                d.write_report(&p)?;
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            ms = 0;
+        }
         if let Some(p) = jl_light(kb, new, palettes, ms) {
             d.write_report(&p)?;
             std::thread::sleep(std::time::Duration::from_millis(30));
@@ -3436,6 +3446,27 @@ pub fn jl_light(kb: &Kbd, c: &KbConfig, palettes: &[[u32; COLORS]], ms: u16) -> 
     Some(p)
 }
 
+/// The per-key colours (FUN_004e1cd0 -> FUN_004e2380, app command 8 = wire 9): the 6 x 22 key
+/// table's positions in order, R G B each, 18 a packet `01 09 SLOT 00 N LEN`, the eighth with the
+/// last 6. SLOT is the driver's custom scheme (0-4, its XML customLed index); this sends 0.
+pub fn jl_custom(c: &KbConfig) -> Vec<[u8; 64]> {
+    let rgb: Vec<u8> = (0..JL_ROWS * JL_COLS)
+        .flat_map(|i| {
+            let v = c.colours.get(i).copied().filter(|&v| v != u32::MAX).unwrap_or(0);
+            [(v >> 16) as u8, (v >> 8) as u8, v as u8]
+        })
+        .collect();
+    rgb.chunks(18 * 3)
+        .enumerate()
+        .map(|(n, d)| {
+            let mut p = [0u8; 64];
+            p[..6].copy_from_slice(&[1, 9, 0, 0, n as u8, d.len() as u8]);
+            p[6..6 + d.len()].copy_from_slice(d);
+            p
+        })
+        .collect()
+}
+
 /// Everything an xyui keyboard is sent on Apply: the lighting of the active mode, then the
 /// 10 key slots (changed keys first, the rest emptied).
 /// Shinetek: the colour radio (1-based) as FUN_00420520 sends it in modes 0 and 4.
@@ -4334,6 +4365,24 @@ mod tests {
     }
 
     /// The K714 / K721 knob, off the layout, holds fixed entries at 0x10-0x15.
+    #[test]
+    fn jl_custom_follows_the_driver() {
+        let kb = crate::models::by_key("k721wrb-rgb-m").unwrap().kb.unwrap();
+        assert!(kb.paints_keys());
+        assert_eq!(kb.leds[kb.custom_index().unwrap()].hw, 11);
+        let mut c = KbConfig::blank(kb);
+        c.colours = vec![u32::MAX; MATRIX];
+        c.colours[0] = 0x123456;
+        c.colours[131] = 0xabcdef;
+        let p = jl_custom(&c);
+        assert_eq!(p.len(), 8);
+        assert_eq!(&p[0][..9], &[1, 9, 0, 0, 0, 54, 0x12, 0x34, 0x56]);
+        assert!(p[0][9..].iter().all(|&b| b == 0));
+        assert_eq!(&p[7][..6], &[1, 9, 0, 0, 7, 18]);
+        assert_eq!(&p[7][21..24], &[0xab, 0xcd, 0xef]);
+        assert!(p[7][24..].iter().all(|&b| b == 0));
+    }
+
     #[test]
     fn jl_knob_entries_are_the_drivers() {
         let kb = crate::models::MODELS.iter().find(|m| m.key == "k714wob-rgb-m").and_then(|m| m.kb).expect("K714WOB-RGB-M");
