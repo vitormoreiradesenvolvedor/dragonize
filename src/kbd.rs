@@ -2532,7 +2532,7 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
         if !kb.keys.is_empty() {
             jl_write_tables(d, kb, new)?;
         }
-        for p in jl_perf_packets(kb, new).into_iter().chain(jl_kbd_packets(new)) {
+        for p in jl_perf_packets(kb, new).into_iter().chain(jl_dz_packets(new)).chain(jl_kbd_packets(new)) {
             d.write_report(&p)?;
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -3606,8 +3606,13 @@ pub fn jl_identify(d: &Device) -> Option<String> {
 
 /// Per key of the 6 x 22 table (`Key::matrix`): [set][mode][travel][press][release], the
 /// distances little-endian in the keyboard's steps; `set` 0 = never given, not sent. Then the
-/// report rate and the debounce (`JL_KBD`).
-pub const JL_PERF: usize = JL_KBD + 2;
+/// report rate and the debounce (`JL_KBD`), the dead zones (`JL_DZ`).
+pub const JL_PERF: usize = JL_DZ + 2 * JL_ROWS * JL_COLS + 1;
+/// The dead zones, top and bottom of each place of the table (0-10, the driver's sliders,
+/// FUN_00512260; 0 for a key never given any, FUN_004421b0), then 1 once any was set. The
+/// driver sends them for its key list (FUN_0049e780), its keys made in the layout's order, 22
+/// a row: the table's order. `01 92 01 00 n len` (wire 0x26), 4 x 0x3a bytes and 0x20.
+const JL_DZ: usize = JL_KBD + 2;
 /// Where the keyboard-wide settings start in `KbConfig::perf`: the report rate (0-3 = 1, 2, 4,
 /// 8 kHz, onBackCurrentPositionNum_RateOfReturn FUN_00514ae0) and the debounce (0-7, the
 /// driver's control has 8 positions and sends the position, FUN_00514a50), each value + 1 (0 =
@@ -3750,6 +3755,37 @@ pub fn jl_kbd_packets(c: &KbConfig) -> Vec<[u8; 64]> {
             let v = (c.perf[JL_KBD + i] & !JL_SEND) - 1;
             let mut p = [0u8; 64];
             p[..9].copy_from_slice(&[1, 0x21, 0, 0, 0, 0x18, sub, 1, if sub == 9 { 1 << v } else { v }]);
+            p
+        })
+        .collect()
+}
+
+/// Key `k`'s dead zones (top, bottom).
+pub fn jl_dead_zone(kb: &Kbd, c: &KbConfig, k: usize) -> Option<(u8, u8)> {
+    let m = kb.keys.get(k)?.matrix as usize;
+    let e = c.perf.get(JL_DZ + 2 * m..JL_DZ + 2 * m + 2).filter(|_| c.perf.len() == JL_PERF && m < JL_ROWS * JL_COLS)?;
+    Some((e[0], e[1]))
+}
+
+pub fn jl_set_dead_zone(kb: &Kbd, c: &mut KbConfig, k: usize, top: u8, bottom: u8) {
+    let Some(m) = kb.keys.get(k).map(|k| k.matrix as usize).filter(|&m| m < JL_ROWS * JL_COLS && c.perf.len() == JL_PERF) else { return };
+    c.perf[JL_DZ + 2 * m] = top.min(10);
+    c.perf[JL_DZ + 2 * m + 1] = bottom.min(10);
+    c.perf[JL_PERF - 1] = 1;
+}
+
+/// The dead-zone table's five packets, once any dead zone was set.
+pub fn jl_dz_packets(c: &KbConfig) -> Vec<[u8; 64]> {
+    if c.perf.len() != JL_PERF || c.perf[JL_PERF - 1] == 0 {
+        return Vec::new();
+    }
+    c.perf[JL_DZ..JL_PERF - 1]
+        .chunks(0x3a)
+        .enumerate()
+        .map(|(n, d)| {
+            let mut p = [0u8; 64];
+            p[..6].copy_from_slice(&[1, 0x26, 1, 0, n as u8, d.len() as u8]);
+            p[6..6 + d.len()].copy_from_slice(d);
             p
         })
         .collect()
@@ -4481,6 +4517,15 @@ mod tests {
         assert_eq!(p[1][7..29], mask(&[2]));
         assert_eq!(p[1][29..37], [20, 20, 3, 3, 0, 0, 0, 0]);
         assert!(p.iter().all(|p| p[37..].iter().all(|&b| b == 0)));
+        // the dead zones: all 132 places, once one is set
+        assert!(jl_dz_packets(&c).is_empty());
+        jl_set_dead_zone(kb, &mut c, 1, 3, 12);
+        assert_eq!(jl_dead_zone(kb, &c, 1), Some((3, 10)));
+        let z = jl_dz_packets(&c);
+        assert_eq!(z.iter().map(|p| p[..6].to_vec()).collect::<Vec<_>>(), (0..5u8).map(|n| vec![1, 0x26, 1, 0, n, if n == 4 { 0x20 } else { 0x3a }]).collect::<Vec<_>>());
+        let at = 2 * kb.keys[1].matrix as usize;
+        assert_eq!(z[at / 0x3a][6 + at % 0x3a..][..2], [3, 10]);
+        assert_eq!(z.iter().map(|p| p[6..].iter().map(|&b| b as u32).sum::<u32>()).sum::<u32>(), 13);
         // debounce, then the report rate (8 kHz), each once
         jl_set_rate_debounce(&mut c, Some(3), Some(2));
         let k = jl_kbd_packets(&c);

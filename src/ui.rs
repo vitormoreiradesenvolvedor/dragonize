@@ -2418,7 +2418,9 @@ impl State {
             None if kb.keys.is_empty() => s.s("KBD", 18),
             None => s.s("KBD", 9),
         };
-        p.text_in(Rect::new(62, 512, 675, 16), &line, &T_INFO);
+        // under a Jieli keyboard's dead zones when keys are picked
+        let ly = if travel && kb.jl_he() && !self.ksel.is_empty() { 532 } else { 512 };
+        p.text_in(Rect::new(62, ly, 675, 16), &line, &T_INFO);
     }
 
     /// The switch settings of the picked keys (K729RGB-M): normal or rapid trigger, the
@@ -2471,6 +2473,9 @@ impl State {
             let unit = perf_range(kb, field).2;
             p.text_in(Rect::new(x + 44, 486, 60, 18), &format!("{:.2} mm", (v * unit) as f32 / 100.0), &st);
         }
+        if kb.jl_he() {
+            self.draw_jl_dead_zone(p, kb, &st);
+        }
         if want != cur {
             let sel = self.ksel.clone();
             if let Some(pr) = &mut self.kprof {
@@ -2482,6 +2487,42 @@ impl State {
                     if want.press != cur.press { f.press = want.press; }
                     if want.release != cur.release { f.release = want.release; }
                     mg_set_perf(kb, &mut pr.cfg, k, f);
+                }
+            }
+        }
+    }
+
+    /// The picked keys' dead zones on a Jieli magnetic keyboard, under the switch settings.
+    fn draw_jl_dead_zone(&mut self, p: &mut P, kb: &crate::kbd::Kbd, st: &TextStyle) {
+        let s = &p.r.strs;
+        let Some(&first) = self.ksel.first() else { return };
+        let Some((top, bottom)) = self.kprof.as_ref().and_then(|pr| crate::kbd::jl_dead_zone(kb, &pr.cfg, first)) else { return };
+        p.text_in(Rect::new(180, 510, 110, 18), &s.s("KBD", 47), &T_INFO);
+        let mut want = (top, bottom);
+        for (n, (lbl, v)) in [(s.s("KBD", 48), top), (s.s("KBD", 49), bottom)].into_iter().enumerate() {
+            let x = 300 + 160 * n as i32;
+            p.text_in(Rect::new(x, 510, 60, 18), &lbl, &T_INFO);
+            for (dx, step) in [(62, -1i32), (112, 1)] {
+                let r = Rect::new(x + dx, 510, 20, 18);
+                p.fill(r, rgb(if self.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
+                p.cv.frame(r, 1, rgb(0x6e6e6e));
+                p.text_in(r, if step < 0 { "-" } else { "+" }, st);
+                if self.pressed(0, r) {
+                    let nv = (v as i32 + step).clamp(0, 10) as u8;
+                    if n == 0 { want.0 = nv } else { want.1 = nv }
+                }
+            }
+            p.text_in(Rect::new(x + 82, 510, 30, 18), &v.to_string(), st);
+        }
+        if want != (top, bottom) {
+            let sel = self.ksel.clone();
+            if let Some(pr) = &mut self.kprof {
+                for k in sel {
+                    // each picked key keeps the side that was not changed
+                    let Some((t0, b0)) = crate::kbd::jl_dead_zone(kb, &pr.cfg, k) else { continue };
+                    let t1 = if want.0 != top { want.0 } else { t0 };
+                    let b1 = if want.1 != bottom { want.1 } else { b0 };
+                    crate::kbd::jl_set_dead_zone(kb, &mut pr.cfg, k, t1, b1);
                 }
             }
         }
