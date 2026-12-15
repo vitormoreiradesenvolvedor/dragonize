@@ -2491,11 +2491,30 @@ impl State {
             }
             return;
         }
+        // a Jieli keyboard with a side strip: its lighting on a tab of its own
+        let mut top = 195;
+        if kb.jl_side() {
+            for (z, label) in [(0, s.s("KBD", 29)), (1, s.s("KBD", 43))] {
+                let r = Rect::new(105 + 150 * z as i32, top, 146, 23);
+                let on = self.light_zone == z;
+                p.fill(r, if on { RED } else if self.hover(0, r) { rgb(0x3a3a3a) } else { rgb(0x262626) });
+                p.cv.frame(r, 1, if on { rgb(0xff4d5a) } else { rgb(0x444444) });
+                p.text_in(r, &label, &T_LROW);
+                if self.pressed(0, r) {
+                    self.light_zone = z;
+                }
+            }
+            top += 32;
+            if self.light_zone == 1 {
+                self.draw_jl_side(p, kb, top);
+                return;
+            }
+        }
         let mut mode = pr.cfg.mode(kb);
         // many modes (VIA keyboards: up to 46): a denser grid
         let (cols, cw, rh) = if kb.leds.len() > 24 { (6, 99, 20) } else { (4, 148, 26) };
         for (i, l) in kb.leds.iter().enumerate() {
-            let r = Rect::new(105 + cw * (i % cols) as i32, 195 + rh * (i / cols) as i32, cw - 4, rh - 3);
+            let r = Rect::new(105 + cw * (i % cols) as i32, top + rh * (i / cols) as i32, cw - 4, rh - 3);
             let on = mode == i;
             p.fill(r, if on { RED } else if self.hover(0, r) { rgb(0x3a3a3a) } else { rgb(0x262626) });
             p.cv.frame(r, 1, if on { rgb(0xff4d5a) } else { rgb(0x444444) });
@@ -2505,7 +2524,7 @@ impl State {
                 mode = i;
             }
         }
-        let y0 = 195 + rh * kb.leds.len().div_ceil(cols) as i32 + 8;
+        let y0 = top + rh * kb.leds.len().div_ceil(cols) as i32 + 8;
         let panel = Rect::ltrb(100, y0, 699, (y0 + 150).min(508));
         p.fill(panel, rgb(0x272727));
         let l = &kb.leds[mode];
@@ -2679,6 +2698,76 @@ impl State {
             let _ = tx.send(run().map(|()| None));
         });
         self.screen = Some(rx);
+    }
+
+    /// The side strip of a Jieli keyboard (`kbd::jl_side_light`): its six modes, then the
+    /// colour, brightness and speed. Nothing is sent for it until one of them is picked.
+    fn draw_jl_side(&mut self, p: &mut P, kb: &'static crate::kbd::Kbd, top: i32) {
+        use crate::kbd::{Light, COLORS, DEFAULT_PALETTE, JL_SIDE_MODES};
+        let s = &p.r.strs;
+        let Some(cur) = self.kprof.as_ref().map(|pr| pr.cfg.jl_side(kb)) else { return };
+        let (mut mode, mut nl) = cur.unwrap_or((0, Light { color: 0, bright: kb.light.len() as u8 - 1, speed: 2 }));
+        let mut touched = false;
+        for (i, &(_, name)) in JL_SIDE_MODES.iter().enumerate() {
+            let r = Rect::new(105 + 148 * (i % 4) as i32, top + 26 * (i / 4) as i32, 144, 23);
+            let on = cur.is_some() && mode == i;
+            p.fill(r, if on { RED } else if self.hover(0, r) { rgb(0x3a3a3a) } else { rgb(0x262626) });
+            p.cv.frame(r, 1, if on { rgb(0xff4d5a) } else { rgb(0x444444) });
+            p.text_in(r, &if name == "Close" { s.s("KBD", 6) } else { name.to_string() }, &T_LROW);
+            if self.pressed(0, r) {
+                (mode, touched) = (i, true);
+            }
+        }
+        let y0 = top + 26 * JL_SIDE_MODES.len().div_ceil(4) as i32 + 8;
+        p.fill(Rect::ltrb(100, y0, 699, (y0 + 150).min(508)), rgb(0x272727));
+        let t = JL_SIDE_MODES[mode].0;
+        if t == 5 {
+            p.text(110, y0 + 10, &s.s("General", 88), &T_LLABEL);
+        } else {
+            p.text(110, y0 + 8, &s.s("General", 23), &T_LLABEL);
+            let n = if t != 0 { COLORS + 1 } else { COLORS };
+            for j in 0..n {
+                let r = Rect::new(110 + 26 * j as i32, y0 + 30, 24, 24);
+                if j < COLORS {
+                    p.tint("swatch_mask", r.x, r.y, rgb(DEFAULT_PALETTE[j]));
+                } else {
+                    for (k, c) in [0xff0000, 0xffa000, 0xfff000, 0x00e000, 0x0080ff, 0x8000ff].iter().enumerate() {
+                        p.fill(Rect::new(r.x + 4 * k as i32, r.y, 4, r.h), rgb(*c));
+                    }
+                }
+                if nl.color as usize == j {
+                    p.tint("check_mask", r.x + 4, r.y + 4, WHITE);
+                }
+                if self.pressed(0, r) {
+                    (nl.color, touched) = (j as u8, true);
+                }
+            }
+            let cols = [(true, 485, 25, kb.light.len()), (t != 0, 595, 29, kb.speed.len())];
+            for (k, &(shown, x, title, levels)) in cols.iter().enumerate() {
+                if !shown {
+                    continue;
+                }
+                p.text(x, y0 + 8, &s.s("General", title), &T_LLABEL);
+                for lv in 0..levels {
+                    let ry = y0 + 30 + 20 * lv as i32;
+                    let v = if k == 0 { nl.bright } else { nl.speed };
+                    p.img(if v as usize == lv { "lrow_on" } else { "lrow_off" }, x, ry - 1);
+                    p.text_in(Rect::new(x + 20, ry + 1, 70, 14), &(lv + 1).to_string(), &T_LROW);
+                    if self.pressed(0, Rect::new(x, ry - 1, 91, 18)) {
+                        if k == 0 { nl.bright = lv as u8 } else { nl.speed = lv as u8 }
+                        touched = true;
+                    }
+                }
+            }
+        }
+        if t == 0 && nl.color as usize >= COLORS {
+            nl.color = 0;
+        }
+        if let Some(pr) = &mut self.kprof {
+            if touched {
+                pr.cfg.set_jl_side(kb, mode, nl);
+            }
+        }
     }
 
     /// Fallback screen: no supported device is plugged. Plugging one in opens it
@@ -3637,6 +3726,10 @@ impl State {
             match name {
                 "main" => self.tab = 0,
                 "light" => self.tab = 1,
+                "kside" => {
+                    self.tab = 1;
+                    self.light_zone = 1;
+                }
                 "info" => self.tab = 2,
                 "keymenu" | "keymedia" => {
                     let items = self.key_menu(s, 20);

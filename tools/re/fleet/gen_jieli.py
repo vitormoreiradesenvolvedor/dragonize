@@ -128,7 +128,8 @@ def main():
         leds = [dict(n=i + 1, hw=c + 1, effect=0, light=True, speed=c not in (0, 0xa), color=c != 0xa, random=c not in (0, 0xa),
                      rgb=False, direct=False, name=nm) for i, (c, nm) in enumerate(MODES)]
         e = dict(name=model_name(pkg), psd=[0] * 6, family='jieli', build='', vid=0x4a4c, pid=0xe987, alt_pids=[0xe989],
-                 glen=8 + 0x16 + 2 * len(leds), pro=0, key=0, rgb=0, rgb_read=False, led_off=4,
+                 # a side strip (EveryKeyInfo_Row00): 4 more bytes for its settings (kbd.rs JL_SIDE)
+                 glen=8 + 0x16 + 2 * len(leds) + 4 * ('"EveryKeyInfo_Row00"' in cfg.read_text(errors='replace')), pro=0, key=0, rgb=0, rgb_read=False, led_off=4,
                  keys=keys, leds=leds, light=[0, 1, 2, 3, 4], speed=[0, 1, 2, 3, 4], rgbi=[0, 1, 2], random=7,
                  photo=str(photo), exe='', proto='jl', jl=g['names'], package=pkg, drawn_keys=True)
         seen[sig] = e

@@ -278,6 +278,11 @@ impl Kbd {
     }
 
     /// Nothing to read back: the app keeps the settings and sends them (xyui, Jieli).
+    /// A Jieli keyboard with a side strip (`jl_side_light`).
+    pub fn jl_side(&self) -> bool {
+        self.jl.is_some_and(|n| n.iter().any(|n| JL_SIDE.contains(n)))
+    }
+
     pub fn write_only(&self) -> bool {
         self.xy || self.jl.is_some()
     }
@@ -822,6 +827,21 @@ impl KbConfig {
         }
     }
 
+    /// The side strip's mode (in `JL_SIDE_MODES`) and settings, once set: the last
+    /// `JL_SIDE_LEN` bytes of the general block, mode + 1 (0 = never set), colour, brightness and
+    /// speed as `Light` has them.
+    pub fn jl_side(&self, kb: &Kbd) -> Option<(usize, Light)> {
+        let b = self.general.get((kb.glen as usize).checked_sub(JL_SIDE_LEN)?..kb.glen as usize).filter(|_| kb.jl_side())?;
+        (b[0] != 0).then(|| (b[0] as usize - 1, Light { color: b[1], bright: b[2], speed: b[3] }))
+    }
+
+    pub fn set_jl_side(&mut self, kb: &Kbd, mode: usize, l: Light) {
+        let at = kb.glen as usize - JL_SIDE_LEN;
+        if kb.jl_side() && self.general.len() == kb.glen as usize {
+            self.general[at..].copy_from_slice(&[mode as u8 + 1, l.color, l.bright, l.speed]);
+        }
+    }
+
     pub fn light(&self, kb: &Kbd, i: usize) -> Light {
         let (a, b) = (self.p(PAIRS + 2 * i), self.p(PAIRS + 2 * i + 1));
         let color = if a & 0xf == kb.random { COLORS as u8 } else { (a & 0xf).min(COLORS as u8 - 1) };
@@ -934,7 +954,10 @@ pub fn same_settings(kb: &Kbd, a: &KbConfig, b: &KbConfig) -> bool {
             && a.mode(kb) == b.mode(kb)
             && (la.speed, la.bright, colourful(la)) == (lb.speed, lb.bright, colourful(lb));
     }
-    a.matrix == b.matrix && a.mode(kb) == b.mode(kb) && (0..kb.leds.len()).all(|i| a.light(kb, i) == b.light(kb, i))
+    a.matrix == b.matrix
+        && a.mode(kb) == b.mode(kb)
+        && (0..kb.leds.len()).all(|i| a.light(kb, i) == b.light(kb, i))
+        && a.jl_side(kb) == b.jl_side(kb)
 }
 
 /// Where a HidServ layout's key sits in the table the keyboard answers with.
@@ -1079,7 +1102,12 @@ impl KbProfile {
         let unhex = |s: &str| -> Option<Vec<u8>> {
             (0..s.len() / 2).map(|i| u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()).collect()
         };
-        let general = unhex(sec.get("General")?)?;
+        let mut general = unhex(sec.get("General")?)?;
+        // the Jieli block grew with the Custom mode and the side strip: an older one is the
+        // same bytes with the new ones never set
+        if kb.jl.is_some() && general.len() < kb.glen as usize {
+            general.resize(kb.glen as usize, 0);
+        }
         let m = unhex(sec.get("Matrix")?)?;
         if general.len() != kb.glen as usize || m.is_empty() || m.len() % (MATRIX * 4) != 0 {
             return None;
@@ -2433,6 +2461,10 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
             d.write_report(&p)?;
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
+        if let Some(p) = jl_side_light(kb, new, ms) {
+            d.write_report(&p)?;
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
         if !kb.keys.is_empty() {
             jl_write_tables(d, kb, new)?;
         }
@@ -3467,6 +3499,37 @@ pub fn jl_custom(c: &KbConfig) -> Vec<[u8; 64]> {
         .collect()
 }
 
+/// The Jieli layouts with a side strip (their KeyInfo has an EveryKeyInfo_Row00).
+const JL_SIDE: [&str; 2] = ["7259DUSXYXRECPHERGB", "7554KUSHEXYXHJARGB"];
+pub const JL_SIDE_LEN: usize = 4;
+/// The side strip's modes as the driver lists them (FUN_004e5db0): ledType, name.
+pub const JL_SIDE_MODES: [(u8, &str); 6] = [(0, "Static"), (4, "Neon"), (1, "Breath"), (2, "Wave"), (3, "Collision"), (5, "Close")];
+
+/// The side strip's lighting packet (FUN_004e3e50, app command 7 = wire 8): the keyboard's with
+/// LEN 0x0d, colourful forced off for Static. None until the side was set.
+pub fn jl_side_light(kb: &Kbd, c: &KbConfig, ms: u16) -> Option<[u8; 64]> {
+    let (m, l) = c.jl_side(kb)?;
+    let t = JL_SIDE_MODES.get(m)?.0;
+    let rgb = DEFAULT_PALETTE[(l.color as usize).min(COLORS - 1)];
+    let mut p = [0u8; 64];
+    p[..6].copy_from_slice(&[1, 8, 0, 0, 0, 0x0d]);
+    p[6..17].copy_from_slice(&[
+        t,
+        kb.light.get(l.bright as usize).copied().unwrap_or(0),
+        kb.speed.get(l.speed as usize).copied().unwrap_or(0),
+        (rgb >> 16) as u8,
+        (rgb >> 8) as u8,
+        rgb as u8,
+        0,
+        0,
+        1,
+        0,
+        (l.color as usize >= COLORS && t != 0) as u8,
+    ]);
+    p[62..].copy_from_slice(&ms.to_be_bytes());
+    Some(p)
+}
+
 /// Everything an xyui keyboard is sent on Apply: the lighting of the active mode, then the
 /// 10 key slots (changed keys first, the rest emptied).
 /// Shinetek: the colour radio (1-based) as FUN_00420520 sends it in modes 0 and 4.
@@ -4365,6 +4428,24 @@ mod tests {
     }
 
     /// The K714 / K721 knob, off the layout, holds fixed entries at 0x10-0x15.
+    #[test]
+    fn jl_side_follows_the_driver() {
+        let kb = crate::models::by_key("k687sp-rgb-m").unwrap().kb.unwrap();
+        assert!(kb.jl_side());
+        assert!(!crate::models::by_key("k721wrb-rgb-m").unwrap().kb.unwrap().jl_side());
+        let mut c = KbConfig::blank(kb);
+        assert_eq!(c.general.len(), kb.glen as usize);
+        assert!(jl_side_light(kb, &c, 0).is_none());
+        c.set_jl_side(kb, 1, Light { color: COLORS as u8, bright: 4, speed: 2 });
+        let p = jl_side_light(kb, &c, 0x1234).unwrap();
+        assert_eq!(&p[..17], &[1, 8, 0, 0, 0, 0x0d, 4, 4, 2, 0xfa, 0, 0xfa, 0, 0, 1, 0, 1]);
+        assert_eq!(&p[62..], &[0x12, 0x34]);
+        c.set_jl_side(kb, 0, Light { color: COLORS as u8, bright: 0, speed: 0 });
+        assert_eq!(jl_side_light(kb, &c, 0).unwrap()[16], 0);
+        // the light pairs end where the side bytes start
+        assert_eq!(PROFILE + PAIRS + 2 * kb.leds.len() + JL_SIDE_LEN, kb.glen as usize);
+    }
+
     #[test]
     fn jl_custom_follows_the_driver() {
         let kb = crate::models::by_key("k721wrb-rgb-m").unwrap().kb.unwrap();

@@ -863,8 +863,10 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   forced 0 for type 0, bytes 62-63 = msecs. Side types: Static 0, Neon 4, Breath 1, Wave 2,
   Collision 3, Close 5. Only the layouts with an EveryKeyInfo_Row00 (the side strip, 45 entries)
   have them: 7259DUSXYXRECPHERGB and 7554KUSHEXYXHJARGB.
+  Dragonize keeps the side settings in 4 bytes past the light pairs (glen + 4: mode + 1, colour,
+  brightness, speed; `jl_side_light`), sent after the keyboard's lighting once set.
 - Not decoded: trigger / rapid-trigger / DKS (0x29, 0x91, 0x92, 0x2a).
-- Integrated: kbd.rs `jl_name`, `jl_light`, `jl_custom`, `jl_code` / `jl_func`, `jl_tables` (key table and
+- Integrated: kbd.rs `jl_name`, `jl_light`, `jl_custom`, `jl_side_light`, `jl_code` / `jl_func`, `jl_tables` (key table and
   macros, both layers, slot clearing), Kbd.jl (firmware names), gen_jieli.py -> emu/jl_kbd.json
   (LedOpt.hw = ledType + 1; keys placed through the frame above, `Key::matrix` = position, default
   = the entry with nothing bound). Write-only like xyui: every Apply sends lighting, the table and
