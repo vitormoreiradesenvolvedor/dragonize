@@ -497,21 +497,20 @@ pub fn write_cfg(d: &Device, b: &[u8]) -> std::io::Result<()> {
     }
 }
 
-/// A colour group of the Game block (the keys' colours, `game_colours`), by cable (command 6) or
-/// over the dongle (command 2, `CDev3632`'s number for the same block).
+/// A colour group of the Game block (the keys' colours, `game_colours`), by cable only: the
+/// dongle's class (CDev3632) has no SetGame and its ApplySetting sends no colour group, so the
+/// driver never writes them that way and neither does this.
 pub fn read_game(d: &Device, group: u8) -> std::io::Result<Vec<u8>> {
     match (d.found.dongle(), of(&d.found)) {
-        (Some(k), _) => crate::dg::read_block(d, k, crate::dg::Cmd::Game, group, 0x200),
         (None, Some(id)) => read_block(d, id, Cmd::Game, group, 0x200),
-        _ => Err(std::io::Error::other("this device has no interface of this protocol")),
+        _ => Err(std::io::Error::other("the key colours are read by cable only")),
     }
 }
 
 pub fn write_game(d: &Device, group: u8, b: &[u8]) -> std::io::Result<()> {
     match (d.found.dongle(), of(&d.found)) {
-        (Some(k), _) => crate::dg::write_block(d, k, crate::dg::Cmd::Game, group, b),
         (None, Some(id)) => write_block(d, id, Cmd::Game, group, b),
-        _ => Err(std::io::Error::other("this device has no interface of this protocol")),
+        _ => Err(std::io::Error::other("the key colours are written by cable only")),
     }
 }
 

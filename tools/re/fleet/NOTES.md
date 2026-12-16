@@ -1425,7 +1425,9 @@ GaoshouGroupNum=1, GameRGBIndex=0,1,2, GaoshouIndex=18 (LedOpt19 = hw 21).
 
 Written since then: `g5_read` reads group 0 into the window's per-key colours (`g5::game_colours`,
 `KbConfig::game`), the Keys tab paints them, and `g5_write_colours` reads the group again, lays the
-painted keys over it (`g5::game_block`), sends it and reads it back, by cable (command 6) or over the 2.4 GHz dongle (command 2, `g5::read_game` / `write_game`). The macros were
+painted keys over it (`g5::game_block`), sends it and reads it back, by cable (command 6, `g5::read_game` / `write_game`). Not over the dongle: CDev3632 has no SetGame
+and its ApplySetting sends no colour group (the `ColorGroup[%d]` string has two callers, the 916KB
+and G5 ApplySettings), so the driver never writes them that way. The macros were
 in the same place until 2026-12-11; they are written now (section "G5 macros written" below).
 
 ### ScreenParam -- what it is for

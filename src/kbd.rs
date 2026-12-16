@@ -2126,7 +2126,7 @@ fn g5_read(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
     Ok(c)
 }
 
-/// The keys' colours, group 0 of the Game block, by cable or over the dongle.
+/// The keys' colours, group 0 of the Game block (by cable: `g5::read_game`).
 fn g5_read_colours(d: &Device, kb: &Kbd, c: &mut KbConfig) {
     if let Ok(game) = crate::g5::read_game(d, 0) {
         c.colours = crate::g5::game_colours(kb, &game);
@@ -2193,7 +2193,6 @@ fn dg_read(d: &Device, kb: &Kbd, kind: crate::dg::Dongle) -> std::io::Result<KbC
     if let Ok(cfg) = crate::dg::read_block(d, kind, crate::dg::Cmd::Cfg, 0, crate::g5::LED_BLOCK) {
         crate::g5::into_config(kb, &cfg, &mut c);
     }
-    g5_read_colours(d, kb, &mut c);
     Ok(c)
 }
 
@@ -2486,8 +2485,8 @@ fn g5_write(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io
 }
 
 /// The per-key colours of a CDevG5KB keyboard: SetGame with colour group 0 and the group's three
-/// planes, as `CDevG5KB::ApplySetting` sends a group whose dirty bit is set (by cable command 6,
-/// over the dongle 2). The group is read first and only the keys the window holds a colour for
+/// planes, as `CDevG5KB::ApplySetting` sends a group whose dirty bit is set (command 6, by cable;
+/// the dongle's CDev3632 sends none). The group is read first and only the keys the window holds a colour for
 /// are laid over it, then read back.
 fn g5_write_colours(d: &Device, kb: &Kbd, new: &KbConfig) -> std::io::Result<()> {
     let was = crate::g5::read_game(d, 0)?;
