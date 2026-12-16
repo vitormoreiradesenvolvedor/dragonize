@@ -1426,6 +1426,14 @@ when flag 0x10 and the mode is the custom one, or flag 0x20. The LED index (key 
 key's `[KEY]` slot, the last number of `Kn=`, so `Key::matrix`. That build's KB.ini: Fw=26,
 GaoshouGroupNum=1, GameRGBIndex=0,1,2, GaoshouIndex=18 (LedOpt19 = hw 21).
 
+The length across builds: every CDevG5KB package in the fleet (115 Fw=24, 19 Fw=26 KB.ini) has
+GaoshouGroupNum=1 and GameRGBIndex=0,1,2, so group 0 with planes 0,1,2 is all of them. The newer
+OemDrv builds send the group as 0x17a bytes, a literal (K762-RGB-PRO 20251111, K786-WL 20261202,
+which is Fw=24). Older ones send `nMatrixLen * 3` from the same buffer (K688-RGB-PRO 20240715,
+FUN_0048ece0: SetGame is vtable 0x68 there, `(group, buf, dev[0xa6] * 3)`, dev[0xa6] the config's
+byte at +0x2ff4); the planes are 0x7e apart in both. Dragonize sends 0x17a, as the current driver
+does to the same keyboards.
+
 Written since then: `g5_read` reads group 0 into the window's per-key colours (`g5::game_colours`,
 `KbConfig::game`), the Keys tab paints them, and `g5_write_colours` reads the group again, lays the
 painted keys over it (`g5::game_block`), sends it and reads it back, by cable (command 6, `g5::read_game` / `write_game`). Not over the dongle: CDev3632 has no SetGame
