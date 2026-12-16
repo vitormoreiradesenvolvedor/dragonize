@@ -2439,9 +2439,21 @@ fn g5_write(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io
     if new.matrix != current.matrix || new.matrix.iter().any(|&c| macro_index(c).is_some()) {
         g5_write_keys(d, kb, new, current)?;
     }
+    g5_write_light(d, kb, new)?;
+    // the key colours go last and stop nothing. They went before the lighting in 1.1.46 and a
+    // failure there returned early, so the lighting was never written; and since the window kept
+    // the painted colours, every apply after it failed the same way, which left a keyboard nothing
+    // could be changed on (issue #2). The driver writes the colour group before the lighting, but
+    // it does not read it back either.
     if new.game && new.colours != current.colours {
-        g5_write_colours(d, kb, new)?;
+        g5_write_colours(d, kb, new).map_err(|e| std::io::Error::other(format!("everything else was written, but not the key colours: {e}")))?;
     }
+    Ok(())
+}
+
+/// The lighting block of a CDevG5KB keyboard: read, kept for `--kbd-undo`, the window's lighting
+/// laid over it, written and read back.
+fn g5_write_light(d: &Device, kb: &Kbd, new: &KbConfig) -> std::io::Result<()> {
     if !new.light_read {
         return Err(std::io::Error::other(
             "the lighting of this keyboard was never read, so it will not be written. The \
