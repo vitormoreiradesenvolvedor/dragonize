@@ -760,6 +760,10 @@ pub struct KbConfig {
     /// it wrote that (issue #2, over Bluetooth). Nothing writes the lighting while this is
     /// false.
     pub light_read: bool,
+    /// Whether `colours` are the game-mode colours of a CDevG5KB keyboard, read off its Game
+    /// block (`g5::game_colours`): those keyboards' per-key colours, painted and written back
+    /// although the registry lists no Gaoshou groups for them.
+    pub game: bool,
     /// The macros `KFunc::Macro` points into, in the order the keyboard numbers them once
     /// `order_macros` has run: the order their keys are first met in, as the driver numbers them.
     pub macros: Vec<crate::model::Macro>,
@@ -770,7 +774,7 @@ pub struct KbConfig {
 
 impl KbConfig {
     pub fn new(general: Vec<u8>, matrix: Vec<u32>) -> KbConfig {
-        KbConfig { general, matrix, colours: Vec::new(), light_read: false, macros: Vec::new(), perf: Vec::new() }
+        KbConfig { general, matrix, colours: Vec::new(), light_read: false, game: false, macros: Vec::new(), perf: Vec::new() }
     }
 
     /// Bind `key` (a matrix slot) to the macro `m`, keeping one copy of each macro by name.
@@ -1198,7 +1202,7 @@ impl KbProfile {
             .map(|n| crate::model::Macro::new(n))
             .collect();
         let perf = sec.get("Perf").and_then(|v| unhex(v)).filter(|p| p.len() == MG_PERF || p.len() == JL_PERF).unwrap_or_default();
-        Some(KbProfile { cfg: KbConfig { general, matrix, colours, light_read: false, macros, perf }, palettes })
+        Some(KbProfile { cfg: KbConfig { general, matrix, colours, light_read: false, game: false, macros, perf }, palettes })
     }
 }
 
@@ -2116,7 +2120,18 @@ fn g5_read(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
     if let Ok(led) = crate::g5::read_block(d, id, crate::g5::Cmd::Led, 0, crate::g5::LED_BLOCK) {
         crate::g5::into_config(kb, &led, &mut c);
     }
+    // the per-key colours: the first colour group of the Game block, the one every package's
+    // KB.ini that was read has (GaoshouGroupNum=1, K762-RGB-PRO)
+    g5_read_colours(d, kb, &mut c);
     Ok(c)
+}
+
+/// The keys' colours, group 0 of the Game block (by cable: `g5::read_game`).
+fn g5_read_colours(d: &Device, kb: &Kbd, c: &mut KbConfig) {
+    if let Ok(game) = crate::g5::read_game(d, 0) {
+        c.colours = crate::g5::game_colours(kb, &game);
+        c.game = true;
+    }
 }
 
 /// How much of the Macro block is asked for: the driver never reads it back (GetMacro has no
@@ -2424,6 +2439,9 @@ fn g5_write(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io
     if new.matrix != current.matrix || new.matrix.iter().any(|&c| macro_index(c).is_some()) {
         g5_write_keys(d, kb, new, current)?;
     }
+    if new.game && new.colours != current.colours {
+        g5_write_colours(d, kb, new)?;
+    }
     if !new.light_read {
         return Err(std::io::Error::other(
             "the lighting of this keyboard was never read, so it will not be written. The \
@@ -2464,6 +2482,24 @@ fn g5_write(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io
             keep.display()
         ))),
     }
+}
+
+/// The per-key colours of a CDevG5KB keyboard: SetGame with colour group 0 and the group's three
+/// planes, as `CDevG5KB::ApplySetting` sends a group whose dirty bit is set (command 6, by cable;
+/// the dongle's CDev3632 sends none). The group is read first and only the keys the window holds a colour for
+/// are laid over it, then read back.
+fn g5_write_colours(d: &Device, kb: &Kbd, new: &KbConfig) -> std::io::Result<()> {
+    let was = crate::g5::read_game(d, 0)?;
+    let now = crate::g5::game_block(kb, &new.colours, &was);
+    if was.len() >= now.len() && now[..] == was[..now.len()] {
+        return Ok(());
+    }
+    crate::g5::write_game(d, 0, &now)?;
+    let back = crate::g5::read_game(d, 0)?;
+    if back.get(..now.len()) != Some(&now[..]) {
+        return Err(std::io::Error::other("the keyboard holds other key colours than were written"));
+    }
+    Ok(())
 }
 
 pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, palettes: &[[u32; COLORS]]) -> std::io::Result<()> {
@@ -3632,7 +3668,7 @@ pub const JL_SNAP_PAIRS: usize = 20;
 pub const JL_SNAP_MODES: u8 = 4;
 /// The advanced key of each place of the table (the driver's "senior keys", DSeniorKeysPage),
 /// what its slot packet carries from [6] (`JlAdv::bytes`, type 0 = none), then 1 once any was
-/// set here. On Apply each key given one takes the next of 40 slots, `01 2a SLOT 00 00 32` and
+/// set here. On Apply each key given one takes the next of 40 slots, `01 22 SLOT 00 00 32` (app 0x2a) and
 /// its bytes (FUN_004b2880), and its table entry is [17 SLOT 00 00]; the slots left are emptied
 /// after the macros (FUN_004a0120).
 const JL_ADV: usize = JL_SNAP + 2 + 4 * JL_SNAP_PAIRS;
@@ -3744,9 +3780,29 @@ pub fn jl_set_adv(kb: &Kbd, c: &mut KbConfig, k: usize, a: Option<JlAdv>) {
     c.perf[JL_PERF - 1] = 1;
 }
 
+/// The byte witmodSdk.dll puts on the wire for an app command (CWitmodHid_HidWriteBuff): n + 1
+/// up to 0x1b, then 0x1c-0x25 -> 0x40-0x49, 0x26-0x2c -> 0x1e-0x24, 0x90-0x95 -> 0x24-0x29, and
+/// 0x64 onwards the same as 0x00 onwards; anything else is not sent.
+const fn jl_wire(app: u8) -> Option<u8> {
+    let n = if app >= 0x64 && app <= 0x8f { app - 0x64 } else { app };
+    match n {
+        0..=0x1b => Some(n + 1),
+        0x1c..=0x25 => Some(n - 0x1c + 0x40),
+        0x26..=0x2c => Some(n - 0x26 + 0x1e),
+        0x90..=0x95 => Some(n - 0x90 + 0x24),
+        _ => None,
+    }
+}
+
+/// App command 0x2a, the advanced keys (FUN_004b2880).
+const JL_ADV_WIRE: u8 = match jl_wire(0x2a) {
+    Some(w) => w,
+    None => 0,
+};
+
 fn jl_adv_packet(slot: u8, b: &[u8; JL_ADV_LEN]) -> [u8; 64] {
     let mut p = [0u8; 64];
-    p[..6].copy_from_slice(&[1, 0x2a, slot, 0, 0, 0x32]);
+    p[..6].copy_from_slice(&[1, JL_ADV_WIRE, slot, 0, 0, 0x32]);
     p[6..6 + JL_ADV_LEN].copy_from_slice(b);
     p
 }
@@ -4239,8 +4295,9 @@ fn st_colour(mode: u8, c: u8) -> u8 {
 // code (HID usage, or the mouse button 1 left 2 right 4 middle), type (pressed << 4 | mouse), the
 // wait after it (FUN_004b26f0 waits for the answer to each packet, 100 ms, up to four sends).
 // Then, 400 ms on, every slot left up to the tenth is emptied the same way. The driver goes on to
-// empty the advanced keys and write SnapTap (magnetic keyboards); this app writes SnapTap
-// (`jl_snap_packets`) once its pairs were set here and does not touch the advanced keys.
+// empty the advanced keys and write SnapTap (magnetic keyboards), and so does this app: the
+// advanced keys go out after the macros, the unused slots emptied (`jl_adv_packet`), then SnapTap
+// (`jl_snap_packets`).
 
 const JL_ROWS: usize = 6;
 const JL_COLS: usize = 22;
@@ -4863,6 +4920,11 @@ mod tests {
         jl_snap_set(kb, &mut c, e, w, None);
         assert!(jl_snap_pairs(kb, &c).is_empty());
         assert_eq!(jl_calibrate_packet(true)[..8], [1, 0x21, 0, 0, 0, 0x18, 8, 0]);
+        // every command this app sends, app command -> the byte the SDK writes
+        for (app, wire) in [(6, 7), (7, 8), (8, 9), (0x17, 0x18), (0x18, 0x19), (0x29, 0x21), (0x2a, 0x22), (0x90, 0x24), (0x91, 0x25), (0x92, 0x26)] {
+            assert_eq!(jl_wire(app), Some(wire), "app command {app:#x}");
+        }
+        assert_eq!((jl_wire(0x1c), jl_wire(0x25), jl_wire(0x8e), jl_wire(0x2d), jl_wire(0x96)), (Some(0x40), Some(0x49), Some(0x22), None, None));
         assert_eq!(jl_calibrate_packet(false)[6..8], [8, 1]);
         // advanced keys: a slot each in the table's order, [17 slot] in the base layer, the
         // slots left emptied
@@ -4871,12 +4933,12 @@ mod tests {
         jl_set_adv(kb, &mut c, 1, Some(dks));
         assert_eq!(jl_adv(kb, &c, 1), Some(dks));
         let steps = jl_tables(kb, &c).unwrap();
-        let sent: Vec<[u8; 64]> = steps.iter().filter_map(|s| match s { JlStep::Send(p) if p[1] == 0x2a => Some(*p), _ => None }).collect();
+        let sent: Vec<[u8; 64]> = steps.iter().filter_map(|s| match s { JlStep::Send(p) if p[1] == 0x22 => Some(*p), _ => None }).collect();
         assert_eq!(sent.len(), JL_ADV_SLOTS);
         let (m1, m2) = (kb.keys[1].matrix, kb.keys[2].matrix);
         let first = if m1 < m2 { 1 } else { 2 };
         let dks_slot = if first == 1 { 0 } else { 1 };
-        assert_eq!(sent[dks_slot][..13], [1, 0x2a, dks_slot as u8, 0, 0, 0x32, 1, 10, 30, 28, 12, 0, kb.keys[3].default.to_le_bytes()[1]]);
+        assert_eq!(sent[dks_slot][..13], [1, 0x22, dks_slot as u8, 0, 0, 0x32, 1, 10, 30, 28, 12, 0, kb.keys[3].default.to_le_bytes()[1]]);
         assert_eq!(sent[dks_slot][15..19], [1, 0, 2, 0]);
         assert_eq!(sent[1 - dks_slot][6..16], [2, 0, kb.keys[4].default.to_le_bytes()[1], 0, 0, 0, kb.keys[5].default.to_le_bytes()[1], 0, 0, 20]);
         assert!(sent[2..].iter().all(|p| p[6..].iter().all(|&b| b == 0)));
