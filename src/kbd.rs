@@ -2532,7 +2532,11 @@ pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, pa
         if !kb.keys.is_empty() {
             jl_write_tables(d, kb, new)?;
         }
-        for p in jl_perf_packets(kb, new) {
+        let zones = jl_dz_packets(new, None);
+        let zones = if zones.is_empty() { zones } else { jl_dz_packets(new, jl_ask_table(d, 0x26, 0, 2 * JL_ROWS * JL_COLS).as_deref()) };
+        let axials = jl_axial_packets(new, None);
+        let axials = if axials.is_empty() { axials } else { jl_axial_packets(new, jl_ask_table(d, 0x25, 2, JL_ROWS * JL_COLS).as_deref()) };
+        for p in jl_perf_packets(kb, new).into_iter().chain(zones).chain(axials).chain(jl_snap_packets(new)).chain(jl_kbd_packets(new)) {
             d.write_report(&p)?;
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -3605,8 +3609,160 @@ pub fn jl_identify(d: &Device) -> Option<String> {
 // what it sent per key and sends it again key by key when a keyboard is opened (FUN_004a5b90).
 
 /// Per key of the 6 x 22 table (`Key::matrix`): [set][mode][travel][press][release], the
-/// distances little-endian in the keyboard's steps; `set` 0 = never given, not sent.
-pub const JL_PERF: usize = JL_ROWS * JL_COLS * 8;
+/// distances little-endian in the keyboard's steps; `set` 0 = never given, not sent. Then the
+/// report rate and the debounce (`JL_KBD`), the dead zones (`JL_DZ`).
+pub const JL_PERF: usize = JL_ADV + JL_ROWS * JL_COLS * JL_ADV_LEN + 1;
+/// The dead zones set here, top and bottom of each place of the table, each value + 1 (0 = not
+/// set; values 0-10, the driver's sliders, FUN_00512260). The driver reads the table when it
+/// opens a keyboard (`01 26 00 00 00 01`, app 0x92, answered in five packets, row by row 22 a
+/// row, FUN_004ab0a0 / FUN_00487cc0) and sends it whole for its keys (FUN_0049e780): `01 26 01
+/// 00 n len`, 4 x 0x3a bytes and 0x20.
+const JL_DZ: usize = JL_KBD + 2;
+/// The switch (axial) type set here for each place of the table, 0 = not set (`JL_AXIALS`).
+/// Read and sent as the dead zones: `01 25 02 00 00 01` answered in three packets (0x3a, 0x3a,
+/// 0x10 bytes, FUN_00487cc0), `01 25 01 00 n len` (app 0x91, FUN_0049e190).
+const JL_AX: usize = JL_DZ + 2 * JL_ROWS * JL_COLS;
+/// SnapTap: 1 once its pairs were set here, the function on / off (value + 1, 0x80 while to be
+/// sent), then 20 pairs of four bytes [1 mode key key], the keys by their Dec, mode 0-3 (the
+/// driver's "Model" list, DSnapTapEventListItem), unused pairs zero. The driver writes them all
+/// on every Apply (FUN_004a0120): `01 24 00 00 n 28`, two packets of ten pairs; on / off is
+/// `01 24 03 00 00 01 v` (app 0x90, FUN_0049e070).
+const JL_SNAP: usize = JL_AX + JL_ROWS * JL_COLS;
+pub const JL_SNAP_PAIRS: usize = 20;
+pub const JL_SNAP_MODES: u8 = 4;
+/// The advanced key of each place of the table (the driver's "senior keys", DSeniorKeysPage),
+/// what its slot packet carries from [6] (`JlAdv::bytes`, type 0 = none), then 1 once any was
+/// set here. On Apply each key given one takes the next of 40 slots, `01 2a SLOT 00 00 32` and
+/// its bytes (FUN_004b2880), and its table entry is [17 SLOT 00 00]; the slots left are emptied
+/// after the macros (FUN_004a0120).
+const JL_ADV: usize = JL_SNAP + 2 + 4 * JL_SNAP_PAIRS;
+const JL_ADV_LEN: usize = 37;
+pub const JL_ADV_SLOTS: usize = 40;
+
+/// An advanced key (FUN_004b2880). Keys are table entries ([00 usage], combinations [13 ..]),
+/// 0 = none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JlAdv {
+    /// DKS: four travel points in 0.1 mm (the press, the bottom, the lift from it, the release;
+    /// slider 1-30, the driver's start 15 30 30 15) and four actions, each a key and what it does
+    /// at each point: 0 nothing, 1 a tap, 2 held on to the next point (DDksShowWidget draws 2 and
+    /// 3 as a bar). [1, points, then each action's key and its four stages].
+    Dks { points: [u8; 4], keys: [u32; 4], stages: [[u8; 4]; 4] },
+    /// MT: one key held, another tapped; how long counts as held, in ms (the driver's 150,
+    /// sent / 10). [2, hold key, tap key, ms / 10].
+    Mt { hold: u32, tap: u32, ms: u16 },
+    /// TGL: the key toggled, held down by one press and let go by the next. [3, key].
+    Tgl { key: u32 },
+}
+
+impl JlAdv {
+    pub const DKS: JlAdv = JlAdv::Dks { points: [15, 30, 30, 15], keys: [0; 4], stages: [[0; 4]; 4] };
+    pub const MT: JlAdv = JlAdv::Mt { hold: 0, tap: 0, ms: 150 };
+    pub const TGL: JlAdv = JlAdv::Tgl { key: 0 };
+
+    pub fn kind(&self) -> u8 {
+        match self {
+            JlAdv::Dks { .. } => 1,
+            JlAdv::Mt { .. } => 2,
+            JlAdv::Tgl { .. } => 3,
+        }
+    }
+
+    /// The key of action `n` (DKS 0-3; MT 0 held, 1 tapped; TGL 0), 0 = none.
+    pub fn key(&self, n: usize) -> u32 {
+        match self {
+            JlAdv::Dks { keys, .. } => keys.get(n).copied().unwrap_or(0),
+            JlAdv::Mt { hold, tap, .. } => [*hold, *tap].get(n).copied().unwrap_or(0),
+            JlAdv::Tgl { key } => if n == 0 { *key } else { 0 },
+        }
+    }
+
+    pub fn set_key(&mut self, n: usize, code: u32) {
+        match self {
+            JlAdv::Dks { keys, .. } => {
+                if let Some(k) = keys.get_mut(n) {
+                    *k = code;
+                }
+            }
+            JlAdv::Mt { hold, tap, .. } => *(if n == 0 { hold } else { tap }) = code,
+            JlAdv::Tgl { key } => *key = code,
+        }
+    }
+
+    fn bytes(&self) -> [u8; JL_ADV_LEN] {
+        let mut b = [0u8; JL_ADV_LEN];
+        b[0] = self.kind();
+        match *self {
+            JlAdv::Dks { points, keys, stages } => {
+                b[1..5].copy_from_slice(&points);
+                for i in 0..4 {
+                    b[5 + 8 * i..9 + 8 * i].copy_from_slice(&keys[i].to_le_bytes());
+                    b[9 + 8 * i..13 + 8 * i].copy_from_slice(&stages[i]);
+                }
+            }
+            JlAdv::Mt { hold, tap, ms } => {
+                b[1..5].copy_from_slice(&hold.to_le_bytes());
+                b[5..9].copy_from_slice(&tap.to_le_bytes());
+                b[9] = (ms / 10).min(255) as u8;
+            }
+            JlAdv::Tgl { key } => b[1..5].copy_from_slice(&key.to_le_bytes()),
+        }
+        b
+    }
+
+    fn from_bytes(b: &[u8]) -> Option<JlAdv> {
+        let key = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        match b.first()? {
+            1 => Some(JlAdv::Dks {
+                points: [b[1], b[2], b[3], b[4]],
+                keys: std::array::from_fn(|i| key(5 + 8 * i)),
+                stages: std::array::from_fn(|i| [b[9 + 8 * i], b[10 + 8 * i], b[11 + 8 * i], b[12 + 8 * i]]),
+            }),
+            2 => Some(JlAdv::Mt { hold: key(1), tap: key(5), ms: b[9] as u16 * 10 }),
+            3 => Some(JlAdv::Tgl { key: key(1) }),
+            _ => None,
+        }
+    }
+}
+
+/// Key `k`'s advanced key.
+pub fn jl_adv(kb: &Kbd, c: &KbConfig, k: usize) -> Option<JlAdv> {
+    let m = kb.keys.get(k)?.matrix as usize;
+    jl_adv_at(c, m)
+}
+
+fn jl_adv_at(c: &KbConfig, m: usize) -> Option<JlAdv> {
+    if c.perf.len() != JL_PERF || m >= JL_ROWS * JL_COLS {
+        return None;
+    }
+    JlAdv::from_bytes(&c.perf[JL_ADV + m * JL_ADV_LEN..JL_ADV + (m + 1) * JL_ADV_LEN])
+}
+
+pub fn jl_set_adv(kb: &Kbd, c: &mut KbConfig, k: usize, a: Option<JlAdv>) {
+    let Some(m) = kb.keys.get(k).map(|k| k.matrix as usize).filter(|&m| m < JL_ROWS * JL_COLS && c.perf.len() == JL_PERF) else { return };
+    c.perf[JL_ADV + m * JL_ADV_LEN..JL_ADV + (m + 1) * JL_ADV_LEN].copy_from_slice(&a.map_or([0; JL_ADV_LEN], |a| a.bytes()));
+    c.perf[JL_PERF - 1] = 1;
+}
+
+fn jl_adv_packet(slot: u8, b: &[u8; JL_ADV_LEN]) -> [u8; 64] {
+    let mut p = [0u8; 64];
+    p[..6].copy_from_slice(&[1, 0x2a, slot, 0, 0, 0x32]);
+    p[6..6 + JL_ADV_LEN].copy_from_slice(b);
+    p
+}
+
+/// The switch types the driver knows (FUN_0040daf0): id, travel in 0.1 mm, its short name.
+pub const JL_AXIALS: [(u8, u8, &str); 17] = [
+    (1, 34, "HM1"), (2, 34, "HH1"), (3, 34, "CY1"), (4, 34, "TW1"), (5, 34, "TC1"), (6, 34, "SL1"),
+    (7, 39, "FZ1"), (8, 34, "GJP"), (9, 34, "HMZ"), (10, 39, "GW1"), (11, 34, "VA1"), (12, 34, "OTK"),
+    (13, 34, "CN1"), (14, 34, "RY1"), (15, 34, "WCG"), (16, 36, "JY1"), (17, 34, "CS1"),
+];
+/// Where the keyboard-wide settings start in `KbConfig::perf`: the report rate (0-3 = 1, 2, 4,
+/// 8 kHz, onBackCurrentPositionNum_RateOfReturn FUN_00514ae0) and the debounce (0-7, the
+/// driver's control has 8 positions and sends the position, FUN_00514a50), each value + 1 (0 =
+/// never set) with 0x80 while it is still to be sent.
+const JL_KBD: usize = JL_ROWS * JL_COLS * 8;
+const JL_SEND: u8 = 0x80;
 
 /// A Jieli magnetic keyboard's travel (`jl_ask_travel`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3709,6 +3865,241 @@ pub fn jl_perf_packets(kb: &Kbd, c: &KbConfig) -> Vec<[u8; 64]> {
             p
         })
         .collect()
+}
+
+/// The report rate (0-3) and debounce (0-7) last chosen, if ever.
+pub fn jl_rate_debounce(c: &KbConfig) -> (Option<u8>, Option<u8>) {
+    let v = |i: usize| c.perf.get(JL_KBD + i).map(|b| b & !JL_SEND).filter(|&b| b > 0).map(|b| b - 1);
+    (v(0), v(1))
+}
+
+pub fn jl_set_rate_debounce(c: &mut KbConfig, rate: Option<u8>, debounce: Option<u8>) {
+    if c.perf.len() != JL_PERF {
+        return;
+    }
+    let now = jl_rate_debounce(c);
+    for (i, v, old) in [(0, rate.map(|r| r.min(3)), now.0), (1, debounce.map(|d| d.min(7)), now.1)] {
+        // a value chosen again is not sent again
+        if let Some(v) = v.filter(|&v| Some(v) != old) {
+            c.perf[JL_KBD + i] = (v + 1) | JL_SEND;
+        }
+    }
+}
+
+/// The debounce and report-rate packets still to be sent (SUB 10 / SUB 9 `1 n`,
+/// FUN_0049bec0 / FUN_0049c0a0), the rate last: the keyboard restarts to take it.
+pub fn jl_kbd_packets(c: &KbConfig) -> Vec<[u8; 64]> {
+    if c.perf.len() != JL_PERF {
+        return Vec::new();
+    }
+    [(1, 10u8), (0, 9)]
+        .into_iter()
+        .filter(|&(i, _)| c.perf[JL_KBD + i] & JL_SEND != 0)
+        .map(|(i, sub)| {
+            let v = (c.perf[JL_KBD + i] & !JL_SEND) - 1;
+            let mut p = [0u8; 64];
+            p[..9].copy_from_slice(&[1, 0x21, 0, 0, 0, 0x18, sub, 1, if sub == 9 { 1 << v } else { v }]);
+            p
+        })
+        .collect()
+}
+
+/// Key `k`'s dead zones (top, bottom) as set here; 0 when never set (the keyboard's own stand).
+pub fn jl_dead_zone(kb: &Kbd, c: &KbConfig, k: usize) -> Option<(u8, u8)> {
+    let m = kb.keys.get(k)?.matrix as usize;
+    let e = c.perf.get(JL_DZ + 2 * m..JL_DZ + 2 * m + 2).filter(|_| c.perf.len() == JL_PERF && m < JL_ROWS * JL_COLS)?;
+    Some((e[0].saturating_sub(1), e[1].saturating_sub(1)))
+}
+
+pub fn jl_set_dead_zone(kb: &Kbd, c: &mut KbConfig, k: usize, top: u8, bottom: u8) {
+    let Some(m) = kb.keys.get(k).map(|k| k.matrix as usize).filter(|&m| m < JL_ROWS * JL_COLS && c.perf.len() == JL_PERF) else { return };
+    c.perf[JL_DZ + 2 * m] = top.min(10) + 1;
+    c.perf[JL_DZ + 2 * m + 1] = bottom.min(10) + 1;
+}
+
+/// A table the keyboard answers in packets of 0x3a bytes from [6], [4] = the packet (the dead
+/// zones: wire 0x26, 264 bytes; the switch types: 0x25, 132), None without a whole answer.
+fn jl_ask_table(d: &Device, wire: u8, ask: u8, len: usize) -> Option<Vec<u8>> {
+    let mut pkt = [0u8; 64];
+    pkt[..6].copy_from_slice(&[1, wire, ask, 0, 0, 1]);
+    while d.read_report(0).ok()?.is_some() {}
+    d.write_report(&pkt).ok()?;
+    let mut t = vec![0u8; len];
+    let n_all = len.div_ceil(0x3a);
+    let mut got = 0u32;
+    for _ in 0..3 * n_all {
+        let Some(r) = d.read_report(300).ok()? else { break };
+        if r.len() < 6 || r[1] != wire || r[2] != ask || r[4] as usize >= n_all {
+            continue;
+        }
+        let n = r[4] as usize;
+        let k = (len - n * 0x3a).min(0x3a);
+        t[n * 0x3a..n * 0x3a + k].copy_from_slice(r.get(6..6 + k)?);
+        got |= 1 << n;
+        if got == (1 << n_all) - 1 {
+            return Some(t);
+        }
+    }
+    None
+}
+
+/// Key `k`'s switch type as set here (0 = not set).
+pub fn jl_axial(kb: &Kbd, c: &KbConfig, k: usize) -> Option<u8> {
+    let m = kb.keys.get(k)?.matrix as usize;
+    c.perf.get(JL_AX + m).copied().filter(|_| c.perf.len() == JL_PERF && m < JL_ROWS * JL_COLS)
+}
+
+pub fn jl_set_axial(kb: &Kbd, c: &mut KbConfig, k: usize, ty: u8) {
+    if let Some(m) = kb.keys.get(k).map(|k| k.matrix as usize).filter(|&m| m < JL_ROWS * JL_COLS && c.perf.len() == JL_PERF) {
+        c.perf[JL_AX + m] = ty;
+    }
+}
+
+/// The switch-type table's three packets once a type was set here, over `current` as the
+/// keyboard answered it (type 1, the driver's start, without one).
+pub fn jl_axial_packets(c: &KbConfig, current: Option<&[u8]>) -> Vec<[u8; 64]> {
+    if c.perf.len() != JL_PERF || c.perf[JL_AX..JL_SNAP].iter().all(|&b| b == 0) {
+        return Vec::new();
+    }
+    let mut t = current.filter(|t| t.len() == JL_ROWS * JL_COLS).map_or_else(|| vec![1u8; JL_ROWS * JL_COLS], |t| t.to_vec());
+    for (i, &v) in c.perf[JL_AX..JL_SNAP].iter().enumerate() {
+        if v > 0 {
+            t[i] = v;
+        }
+    }
+    t.chunks(0x3a)
+        .enumerate()
+        .map(|(n, d)| {
+            let mut p = [0u8; 64];
+            p[..6].copy_from_slice(&[1, 0x25, 1, 0, n as u8, d.len() as u8]);
+            p[6..6 + d.len()].copy_from_slice(d);
+            p
+        })
+        .collect()
+}
+
+/// The dead-zone table's five packets once a dead zone was set here: the table `current` (as the
+/// keyboard answered it; zeros, the driver's start, without one) with the keys set here laid over.
+pub fn jl_dz_packets(c: &KbConfig, current: Option<&[u8]>) -> Vec<[u8; 64]> {
+    if c.perf.len() != JL_PERF || c.perf[JL_DZ..JL_AX].iter().all(|&b| b == 0) {
+        return Vec::new();
+    }
+    let mut t = current.filter(|t| t.len() == 2 * JL_ROWS * JL_COLS).map_or_else(|| vec![0u8; 2 * JL_ROWS * JL_COLS], |t| t.to_vec());
+    for (i, &v) in c.perf[JL_DZ..JL_AX].iter().enumerate() {
+        if v > 0 {
+            t[i] = v - 1;
+        }
+    }
+    t.chunks(0x3a)
+        .enumerate()
+        .map(|(n, d)| {
+            let mut p = [0u8; 64];
+            p[..6].copy_from_slice(&[1, 0x26, 1, 0, n as u8, d.len() as u8]);
+            p[6..6 + d.len()].copy_from_slice(d);
+            p
+        })
+        .collect()
+}
+
+/// The SnapTap pairs set here: (mode, key, key) by the keys' index in the layout.
+pub fn jl_snap_pairs(kb: &Kbd, c: &KbConfig) -> Vec<(u8, usize, usize)> {
+    if c.perf.len() != JL_PERF {
+        return Vec::new();
+    }
+    let at = |dec: u8| kb.keys.iter().position(|k| jl_dec(k.default) == dec);
+    c.perf[JL_SNAP + 2..JL_ADV]
+        .chunks(4)
+        .filter(|e| e[0] == 1)
+        .filter_map(|e| Some((e[1], at(e[2])?, at(e[3])?)))
+        .collect()
+}
+
+/// Pairs keys `a` and `b` with `mode`, or with `None` unpairs them; a key is in one pair at most.
+pub fn jl_snap_set(kb: &Kbd, c: &mut KbConfig, a: usize, b: usize, mode: Option<u8>) {
+    if c.perf.len() != JL_PERF || a == b {
+        return;
+    }
+    let (Some(da), Some(db)) = (kb.keys.get(a).map(|k| jl_dec(k.default)), kb.keys.get(b).map(|k| jl_dec(k.default))) else { return };
+    let mut pairs: Vec<[u8; 4]> = c.perf[JL_SNAP + 2..JL_ADV]
+        .chunks(4)
+        .filter(|e| e[0] == 1 && ![e[2], e[3]].iter().any(|d| *d == da || *d == db))
+        .map(|e| [e[0], e[1], e[2], e[3]])
+        .collect();
+    if let Some(m) = mode {
+        pairs.push([1, m.min(JL_SNAP_MODES - 1), da, db]);
+    }
+    pairs.truncate(JL_SNAP_PAIRS);
+    c.perf[JL_SNAP + 2..JL_ADV].fill(0);
+    for (i, e) in pairs.iter().enumerate() {
+        c.perf[JL_SNAP + 2 + 4 * i..JL_SNAP + 6 + 4 * i].copy_from_slice(e);
+    }
+    c.perf[JL_SNAP] = 1;
+}
+
+pub fn jl_snap_clear(c: &mut KbConfig) {
+    if c.perf.len() == JL_PERF {
+        c.perf[JL_SNAP + 2..JL_ADV].fill(0);
+        c.perf[JL_SNAP] = 1;
+    }
+}
+
+/// SnapTap on / off as set here, None when never set.
+pub fn jl_snap_on(c: &KbConfig) -> Option<bool> {
+    (c.perf.len() == JL_PERF && c.perf[JL_SNAP + 1] != 0).then(|| c.perf[JL_SNAP + 1] & !JL_SEND == 2)
+}
+
+pub fn jl_set_snap_on(c: &mut KbConfig, on: bool) {
+    if c.perf.len() == JL_PERF {
+        c.perf[JL_SNAP + 1] = (on as u8 + 1) | JL_SEND;
+    }
+}
+
+/// The SnapTap packets: its two pairs packets once pairs were set here, then on / off if to be sent.
+pub fn jl_snap_packets(c: &KbConfig) -> Vec<[u8; 64]> {
+    if c.perf.len() != JL_PERF {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if c.perf[JL_SNAP] != 0 {
+        for (n, d) in c.perf[JL_SNAP + 2..JL_ADV].chunks(0x28).enumerate() {
+            let mut p = [0u8; 64];
+            p[..6].copy_from_slice(&[1, 0x24, 0, 0, n as u8, 0x28]);
+            p[6..6 + d.len()].copy_from_slice(d);
+            out.push(p);
+        }
+    }
+    if c.perf[JL_SNAP + 1] & JL_SEND != 0 {
+        let mut p = [0u8; 64];
+        p[..7].copy_from_slice(&[1, 0x24, 3, 0, 0, 1, (c.perf[JL_SNAP + 1] & !JL_SEND) - 1]);
+        out.push(p);
+    }
+    out
+}
+
+/// The all-keys calibration (FUN_0049d160): `01 21 00 00 00 18 08 00` starts it, each key is
+/// then pressed to the bottom, `.. 08 01` ends it. Sent at once, not on Apply.
+pub fn jl_calibrate(d: &Device, start: bool) -> std::io::Result<()> {
+    d.write_report(&jl_calibrate_packet(start))
+}
+
+fn jl_calibrate_packet(start: bool) -> [u8; 64] {
+    let mut p = [0u8; 64];
+    p[..8].copy_from_slice(&[1, 0x21, 0, 0, 0, 0x18, 8, !start as u8]);
+    p
+}
+
+/// A report rate chosen and not sent yet.
+pub fn jl_rate_pending(c: &KbConfig) -> bool {
+    c.perf.len() == JL_PERF && c.perf[JL_KBD] & JL_SEND != 0
+}
+
+/// `c` once its packets went out: nothing left to send.
+pub fn jl_sent(c: &mut KbConfig) {
+    if c.perf.len() == JL_PERF {
+        c.perf[JL_KBD] &= !JL_SEND;
+        c.perf[JL_KBD + 1] &= !JL_SEND;
+        c.perf[JL_SNAP + 1] &= !JL_SEND;
+    }
 }
 
 /// Key `k`'s switch settings, on a keyboard that has them (K729RGB-M, Jieli).
@@ -3848,7 +4239,8 @@ fn st_colour(mode: u8, c: u8) -> u8 {
 // code (HID usage, or the mouse button 1 left 2 right 4 middle), type (pressed << 4 | mouse), the
 // wait after it (FUN_004b26f0 waits for the answer to each packet, 100 ms, up to four sends).
 // Then, 400 ms on, every slot left up to the tenth is emptied the same way. The driver goes on to
-// empty the advanced keys and write SnapTap (magnetic keyboards); this app does not touch them.
+// empty the advanced keys and write SnapTap (magnetic keyboards); this app writes SnapTap
+// (`jl_snap_packets`) once its pairs were set here and does not touch the advanced keys.
 
 const JL_ROWS: usize = 6;
 const JL_COLS: usize = 22;
@@ -3975,6 +4367,7 @@ fn jl_dec(unbound: u32) -> u8 {
 pub fn jl_tables(kb: &Kbd, c: &KbConfig) -> std::io::Result<Vec<JlStep>> {
     let mut steps = Vec::new();
     let mut slot = 0u8;
+    let mut adv_slot = 0u8;
     for (layer, base) in [(0u8, true), (2, false)] {
         let mut data = Vec::new();
         let mut n = 0u8;
@@ -3985,8 +4378,17 @@ pub fn jl_tables(kb: &Kbd, c: &KbConfig) -> std::io::Result<Vec<JlStep>> {
                 Some(v) if base && v != u32::MAX => v,
                 _ => unbound,
             };
-            let e = match macro_index(code).filter(|_| key.is_some()) {
-                Some(i) => {
+            let adv = jl_adv_at(c, pos).filter(|_| base && key.is_some());
+            let e = match (adv, macro_index(code).filter(|_| key.is_some())) {
+                (Some(a), _) => {
+                    if adv_slot as usize >= JL_ADV_SLOTS {
+                        return Err(std::io::Error::other(format!("more keys have an advanced function than the keyboard's {JL_ADV_SLOTS} slots")));
+                    }
+                    steps.push(JlStep::Send(jl_adv_packet(adv_slot, &a.bytes())));
+                    adv_slot += 1;
+                    [0x17, adv_slot - 1, 0, 0]
+                }
+                (None, Some(i)) => {
                     let m = c.macros.get(i as usize).ok_or_else(|| std::io::Error::other("a key plays a macro the profile does not hold"))?;
                     if slot as usize >= JL_MACRO_SLOTS {
                         return Err(std::io::Error::other(format!("more keys play a macro than the keyboard's {JL_MACRO_SLOTS} macro slots")));
@@ -3997,7 +4399,7 @@ pub fn jl_tables(kb: &Kbd, c: &KbConfig) -> std::io::Result<Vec<JlStep>> {
                     slot += 1;
                     [0x10, dec, slot - 1, 0]
                 }
-                None => code.to_le_bytes(),
+                (None, None) => code.to_le_bytes(),
             };
             data.extend_from_slice(&e);
             if data.len() == 0x38 || pos == JL_ROWS * JL_COLS - 1 {
@@ -4013,6 +4415,10 @@ pub fn jl_tables(kb: &Kbd, c: &KbConfig) -> std::io::Result<Vec<JlStep>> {
     steps.push(JlStep::Sleep(400));
     for s in slot..JL_MACRO_SLOTS as u8 {
         steps.extend(jl_macro_packets(s, None).into_iter().flatten().map(JlStep::Ack));
+    }
+    // the advanced-key slots left, once any was set here
+    if c.perf.len() == JL_PERF && c.perf[JL_PERF - 1] != 0 {
+        steps.extend((adv_slot..JL_ADV_SLOTS as u8).map(|s| JlStep::Send(jl_adv_packet(s, &[0; JL_ADV_LEN]))));
     }
     Ok(steps)
 }
@@ -4424,6 +4830,82 @@ mod tests {
         assert_eq!(p[1][7..29], mask(&[2]));
         assert_eq!(p[1][29..37], [20, 20, 3, 3, 0, 0, 0, 0]);
         assert!(p.iter().all(|p| p[37..].iter().all(|&b| b == 0)));
+        // the dead zones: all 132 places, once one is set
+        assert!(jl_dz_packets(&c, None).is_empty());
+        jl_set_dead_zone(kb, &mut c, 1, 3, 12);
+        assert_eq!(jl_dead_zone(kb, &c, 1), Some((3, 10)));
+        // keys not set here keep what the keyboard answered
+        let mut answered = vec![0u8; 264];
+        answered[2 * kb.keys[2].matrix as usize] = 7;
+        let kept = jl_dz_packets(&c, Some(&answered));
+        let at2 = 2 * kb.keys[2].matrix as usize;
+        assert_eq!(kept[at2 / 0x3a][6 + at2 % 0x3a], 7);
+        let z = jl_dz_packets(&c, None);
+        assert_eq!(z.iter().map(|p| p[..6].to_vec()).collect::<Vec<_>>(), (0..5u8).map(|n| vec![1, 0x26, 1, 0, n, if n == 4 { 0x20 } else { 0x3a }]).collect::<Vec<_>>());
+        let at = 2 * kb.keys[1].matrix as usize;
+        assert_eq!(z[at / 0x3a][6 + at % 0x3a..][..2], [3, 10]);
+        assert_eq!(z.iter().map(|p| p[6..].iter().map(|&b| b as u32).sum::<u32>()).sum::<u32>(), 13);
+        // SnapTap: nothing until set; two packets of ten pairs, keys by Dec; a key in one pair
+        assert!(jl_snap_packets(&c).is_empty());
+        let (q, w, e) = (1, 2, 3);
+        jl_snap_set(kb, &mut c, q, w, Some(2));
+        jl_snap_set(kb, &mut c, w, e, Some(9));
+        assert_eq!(jl_snap_pairs(kb, &c), vec![(3, w, e)]);
+        let sp = jl_snap_packets(&c);
+        assert_eq!(sp.iter().map(|p| p[..6].to_vec()).collect::<Vec<_>>(), vec![vec![1, 0x24, 0, 0, 0, 0x28], vec![1, 0x24, 0, 0, 1, 0x28]]);
+        assert_eq!(sp[0][6..10], [1, 3, jl_dec(kb.keys[w].default), jl_dec(kb.keys[e].default)]);
+        assert!(sp[0][10..].iter().chain(&sp[1][6..]).all(|&b| b == 0));
+        jl_set_snap_on(&mut c, true);
+        assert_eq!(jl_snap_packets(&c)[2][..7], [1, 0x24, 3, 0, 0, 1, 1]);
+        jl_sent(&mut c);
+        assert_eq!(jl_snap_on(&c), Some(true));
+        assert_eq!(jl_snap_packets(&c).len(), 2);
+        jl_snap_set(kb, &mut c, e, w, None);
+        assert!(jl_snap_pairs(kb, &c).is_empty());
+        assert_eq!(jl_calibrate_packet(true)[..8], [1, 0x21, 0, 0, 0, 0x18, 8, 0]);
+        assert_eq!(jl_calibrate_packet(false)[6..8], [8, 1]);
+        // advanced keys: a slot each in the table's order, [17 slot] in the base layer, the
+        // slots left emptied
+        let dks = JlAdv::Dks { points: [10, 30, 28, 12], keys: [kb.keys[3].default, 0, 0, 0], stages: [[1, 0, 2, 0], [0; 4], [0; 4], [0; 4]] };
+        jl_set_adv(kb, &mut c, 2, Some(JlAdv::Mt { hold: kb.keys[4].default, tap: kb.keys[5].default, ms: 200 }));
+        jl_set_adv(kb, &mut c, 1, Some(dks));
+        assert_eq!(jl_adv(kb, &c, 1), Some(dks));
+        let steps = jl_tables(kb, &c).unwrap();
+        let sent: Vec<[u8; 64]> = steps.iter().filter_map(|s| match s { JlStep::Send(p) if p[1] == 0x2a => Some(*p), _ => None }).collect();
+        assert_eq!(sent.len(), JL_ADV_SLOTS);
+        let (m1, m2) = (kb.keys[1].matrix, kb.keys[2].matrix);
+        let first = if m1 < m2 { 1 } else { 2 };
+        let dks_slot = if first == 1 { 0 } else { 1 };
+        assert_eq!(sent[dks_slot][..13], [1, 0x2a, dks_slot as u8, 0, 0, 0x32, 1, 10, 30, 28, 12, 0, kb.keys[3].default.to_le_bytes()[1]]);
+        assert_eq!(sent[dks_slot][15..19], [1, 0, 2, 0]);
+        assert_eq!(sent[1 - dks_slot][6..16], [2, 0, kb.keys[4].default.to_le_bytes()[1], 0, 0, 0, kb.keys[5].default.to_le_bytes()[1], 0, 0, 20]);
+        assert!(sent[2..].iter().all(|p| p[6..].iter().all(|&b| b == 0)));
+        let table: Vec<u8> = steps.iter().filter_map(|s| match s { JlStep::Send(p) if p[1] == 0x18 && p[2] == 0 => Some(p[6..6 + p[5] as usize].to_vec()), _ => None }).flatten().collect();
+        assert_eq!(table[4 * m1 as usize..4 * m1 as usize + 4], [0x17, dks_slot as u8, 0, 0]);
+        jl_set_adv(kb, &mut c, 1, None);
+        jl_set_adv(kb, &mut c, 2, None);
+        // the switch types: three packets over what the keyboard answered
+        assert!(jl_axial_packets(&c, None).is_empty());
+        jl_set_axial(kb, &mut c, 1, 7);
+        let mut types = vec![2u8; 132];
+        types[0] = 3;
+        let a = jl_axial_packets(&c, Some(&types));
+        assert_eq!(a.iter().map(|p| p[..6].to_vec()).collect::<Vec<_>>(), (0..3u8).map(|n| vec![1, 0x25, 1, 0, n, if n == 2 { 0x10 } else { 0x3a }]).collect::<Vec<_>>());
+        let m1 = kb.keys[1].matrix as usize;
+        assert_eq!(a[m1 / 0x3a][6 + m1 % 0x3a], 7);
+        assert_eq!(a[0][6], if m1 == 0 { 7 } else { 3 });
+        assert_eq!(jl_axial_packets(&c, None)[0][6 + 1], if m1 == 1 { 7 } else { 1 });
+        // debounce, then the report rate (8 kHz), each once
+        jl_set_rate_debounce(&mut c, Some(3), Some(2));
+        let k = jl_kbd_packets(&c);
+        assert_eq!(k.len(), 2);
+        assert_eq!(k[0][..9], [1, 0x21, 0, 0, 0, 0x18, 10, 1, 2]);
+        assert_eq!(k[1][..9], [1, 0x21, 0, 0, 0, 0x18, 9, 1, 8]);
+        jl_sent(&mut c);
+        assert!(jl_kbd_packets(&c).is_empty());
+        assert_eq!(jl_rate_debounce(&c), (Some(3), Some(2)));
+        jl_set_rate_debounce(&mut c, Some(3), Some(4));
+        assert_eq!(jl_kbd_packets(&c).iter().map(|p| p[6..9].to_vec()).collect::<Vec<_>>(), [vec![10, 1, 4]]);
         // the travel answer (FUN_00487cc0, SUB 4)
         let mut r = [0u8; 64];
         r[..12].copy_from_slice(&[1, 0x21, 0, 0, 0, 0x18, 4, 0x90, 0, 0, 1, 10]);

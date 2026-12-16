@@ -931,12 +931,35 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   SUB 6 = reset sensitivity (FUN_0049bc30), SUB 5 [row col] = ask a key's live values,
   SUB 10 [1 n] debounce (onKeyAntiShakeCurrentNum), SUB 9 [1 n] report rate 1/2/4/8 kHz (the
   board restarts), SUB 7 [row col] calibrate a key, SUB 2 mask / SUB 3 = live travel display
-  on / off (and calibration mode), SUB 8 / 0xf / 0x10 all-keys calibration (FUN_0049d160).
+  on / off (and calibration mode), SUB 8 / 0xf / 0x10 calibration (FUN_0049d160): all keys
+  SUB 8 [7] 0 start, 1 stop (`jl_calibrate`); the picked keys SUB 0xf start, 0x10 stop.
   0x92 dead zones: 5 packets `01 92 01 00 n len` (4 x 0x3a + 0x20 bytes, top/bottom per key in
   the order of the app's key map, FUN_0049e780); 0x91 axial type: 3 packets (0x3a, 0x3a, 0x10,
   FUN_0049e190); 0x90 SnapTap, 0x2a DKS (FUN_004b2880). Dragonize sends the trigger page's
   packet for each set of keys sharing settings (`jl_perf_packets`, travel asked with SUB 4 in
-  `jl_identify`); dead zones, axial type, SnapTap, DKS, rate and debounce not yet.
+  `jl_identify`), and the debounce then the report rate once chosen (`jl_kbd_packets`; the
+  driver's controls: debounce 8 positions sending the position, FUN_006238a0(7) /
+  FUN_00514a50; rate 4 positions -> 1 2 4 8, FUN_00514ae0), and the dead-zone table once one
+  is set (`jl_dz_packets`): read first (`01 26 00 00 00 01`, five answers [4] = 0..4 from [6];
+  FUN_004ab0a0 lays them over the keys row by row, 22 a row), the keys set here laid over,
+  sliders 0-10, 0 without an answer (FUN_004421b0's start). The switch (axial) types the same
+  way (`jl_axial_packets`): `01 25 00 00 00 01` answers the types the board takes ([7] count,
+  ids from [8]), then the app asks `01 25 02 00 00 01`, three packets 0x3a 0x3a 0x10, one id a
+  place; written `01 25 01 00 n len` (FUN_0049e190). The 17 types (id, travel 0.1 mm, colour,
+  name) are built in, FUN_0040daf0: 1 HM1 .. 17 CS1, 3.4 mm but FZ1 / GW1 3.9 and JY1 3.6. A
+  new type wants a key calibration (the app says so). SnapTap (`jl_snap_packets`): 20 pairs of
+  [1 mode Dec Dec], mode 0-3 (DSnapTapEventListItem's "Model" list), written whole on every
+  Apply as `01 24 00 00 n 28`, two packets of ten (FUN_004a0120, the entry bytes read from the
+  XML node at +0x88 mode, +0x8c and +0xd0 the keys' Dec); on / off `01 24 03 00 00 01 v`
+  (FUN_0049e070), its state asked `01 24 02 00 00 01` (FUN_0049df60, answered as status and
+  two key codes). Advanced keys ("senior keys", `JlAdv`): a key given one is [17 SLOT 00 00] in
+  the base layer and its slot goes out as it is met, `01 2a SLOT 00 00 32` + [type ..]
+  (FUN_004b2880, slots from 0, the counter at +0x7c4 starts at -1); the slots left up to 40 are
+  emptied after the macros. Type 1 DKS: [7..10] the four travel points in 0.1 mm (the stroke
+  slider 1-30, FUN_00604fb0 / 10; start 15 30 30 15, FUN_005ec140), then for each of four
+  actions its key (a table entry) and four stage bytes (0 nothing, 1 tap, 2 / 3 held to the next
+  point, DDksShowWidget). Type 2 MT: hold key, tap key, time / 10 (start 150 ms). Type 3 TGL:
+  the key.
 - Integrated: kbd.rs `jl_name`, `jl_light`, `jl_custom`, `jl_side_light`, `jl_code` / `jl_func`, `jl_tables` (key table and
   macros, both layers, slot clearing), Kbd.jl (firmware names), gen_jieli.py -> emu/jl_kbd.json
   (LedOpt.hw = ledType + 1; keys placed through the frame above, `Key::matrix` = position, default
