@@ -4259,8 +4259,9 @@ fn st_colour(mode: u8, c: u8) -> u8 {
 // code (HID usage, or the mouse button 1 left 2 right 4 middle), type (pressed << 4 | mouse), the
 // wait after it (FUN_004b26f0 waits for the answer to each packet, 100 ms, up to four sends).
 // Then, 400 ms on, every slot left up to the tenth is emptied the same way. The driver goes on to
-// empty the advanced keys and write SnapTap (magnetic keyboards); this app writes SnapTap
-// (`jl_snap_packets`) once its pairs were set here and does not touch the advanced keys.
+// empty the advanced keys and write SnapTap (magnetic keyboards), and so does this app: the
+// advanced keys go out after the macros, the unused slots emptied (`jl_adv_packet`), then SnapTap
+// (`jl_snap_packets`).
 
 const JL_ROWS: usize = 6;
 const JL_COLS: usize = 22;
