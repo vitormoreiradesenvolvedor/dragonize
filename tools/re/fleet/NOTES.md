@@ -844,8 +844,10 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   objdump on ghidra/bin/jieli-k617.exe, .text delta 0x400c00), ghidra/out/witmod-k617.c (SDK).
 - Ids (SDK "supportHidList"): 4a4c:e987 JL Keyboard, e988 JL Dongle, e989 JL USB Keyboard (+ other
   vendors' boards). Interface = USB interface 2 ("mi_02"), 64-byte output reports, id 1 (6 on
-  "col06" paths). The SDK rewrites byte 1 on every write: app command n -> wire n + 1 for 0..0x25,
-  table in CWitmodHid_HidWriteBuff (0x64.. aliases), length byte 5 must be < 0x3b.
+  "col06" paths). The SDK rewrites byte 1 on every write (CWitmodHid_HidWriteBuff, `kbd::jl_wire`):
+  app command n -> n + 1 for 0..0x1b, 0x1c-0x25 -> 0x40-0x49 (not n + 1), 0x26-0x2c -> 0x1e-0x24,
+  0x90-0x95 -> 0x24-0x29, 0x64-0x8f alias 0..0x2b; anything else is not sent. Length byte 5 must be
+  < 0x3b unless the command is 0x28 (wire 0x20).
 - Identification: `01 0d 00..` (written directly), answer byte 1 = 0d, text from byte 6, first
   comma-separated token = firmware name (CWitmodHid_GetHidAndFirmwareInfoStu). Each package ships
   app/images/hidImages/Keyboard_<name>.png for the keyboards it serves (photo); the qrc holds the
@@ -886,7 +888,7 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   up to four sends). After both layers: Sleep(400), slots used..9 emptied (same five packets,
   zeros). Then, on magnetic boards, the advanced keys (app 0x2a, wire 0x22) emptied up to 0x28
   and SnapTap (app 0x90, wire 0x24, 0x28 bytes, enabled by a status byte the keyboard reports):
-  not sent by this app.
+  both sent by this app since 1.1.45 (see the magnetic section below).
 - Lighting (FUN_004e3af0, app command 6 = wire 7): `01 07 00 00 00 0e TYPE BRIGHT-1 SPEED-1 R G B
   DIR MODETYPE ON UPDATE COLOURFUL X ..`, bytes 62-63 = msecs & 0xffff (big endian as stored).
   Struct (XML ledKeyboardOrSide, ledType, ledBrightness, ledSpeed, ledModeR/G/B, ledDirection,
@@ -953,7 +955,7 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   XML node at +0x88 mode, +0x8c and +0xd0 the keys' Dec); on / off `01 24 03 00 00 01 v`
   (FUN_0049e070), its state asked `01 24 02 00 00 01` (FUN_0049df60, answered as status and
   two key codes). Advanced keys ("senior keys", `JlAdv`): a key given one is [17 SLOT 00 00] in
-  the base layer and its slot goes out as it is met, `01 2a SLOT 00 00 32` + [type ..]
+  the base layer and its slot goes out as it is met, `01 22 SLOT 00 00 32` (app 0x2a) + [type ..]
   (FUN_004b2880, slots from 0, the counter at +0x7c4 starts at -1); the slots left up to 40 are
   emptied after the macros. Type 1 DKS: [7..10] the four travel points in 0.1 mm (the stroke
   slider 1-30, FUN_00604fb0 / 10; start 15 30 30 15, FUN_005ec140), then for each of four
