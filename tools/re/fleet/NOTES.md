@@ -1417,8 +1417,19 @@ asking which vtable slots it calls. The vtable is at `0x60eb7c`, with `SetGame` 
 
 ### What is read but not written
 
-`g5::game` prints the Game block and nothing writes it: its format comes out of the driver and
-has not been seen coming back off hardware, and the app has no editor for it. The macros were
+Correction (2026-12-15, K762-RGB-PRO OemDrv v2.0, `CDevG5KB::ApplySetting` FUN_0049c010): a plane
+is **0x7e** bytes, not 0x3f. The decompiler steps a 16-bit pointer there (`puVar10 + 0x3f`); the
+byte pointers beside it step `bVar * 0x7e`, a group is 0x17a (three planes), and SetGame (vtable
+0x74) sends 0x17a bytes with the group as argument, for a group whose dirty bit (+0x2444) is set,
+when flag 0x10 and the mode is the custom one, or flag 0x20. The LED index (key info +0xd) is the
+key's `[KEY]` slot, the last number of `Kn=`, so `Key::matrix`. That build's KB.ini: Fw=26,
+GaoshouGroupNum=1, GameRGBIndex=0,1,2, GaoshouIndex=18 (LedOpt19 = hw 21).
+
+Written since then: `g5_read` reads group 0 into the window's per-key colours (`g5::game_colours`,
+`KbConfig::game`), the Keys tab paints them, and `g5_write_colours` reads the group again, lays the
+painted keys over it (`g5::game_block`), sends it and reads it back, by cable (command 6, `g5::read_game` / `write_game`). Not over the dongle: CDev3632 has no SetGame
+and its ApplySetting sends no colour group (the `ColorGroup[%d]` string has two callers, the 916KB
+and G5 ApplySettings), so the driver never writes them that way. The macros were
 in the same place until 2026-12-11; they are written now (section "G5 macros written" below).
 
 ### ScreenParam -- what it is for
