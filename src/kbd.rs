@@ -3632,7 +3632,7 @@ pub const JL_SNAP_PAIRS: usize = 20;
 pub const JL_SNAP_MODES: u8 = 4;
 /// The advanced key of each place of the table (the driver's "senior keys", DSeniorKeysPage),
 /// what its slot packet carries from [6] (`JlAdv::bytes`, type 0 = none), then 1 once any was
-/// set here. On Apply each key given one takes the next of 40 slots, `01 2a SLOT 00 00 32` and
+/// set here. On Apply each key given one takes the next of 40 slots, `01 22 SLOT 00 00 32` (app 0x2a) and
 /// its bytes (FUN_004b2880), and its table entry is [17 SLOT 00 00]; the slots left are emptied
 /// after the macros (FUN_004a0120).
 const JL_ADV: usize = JL_SNAP + 2 + 4 * JL_SNAP_PAIRS;
@@ -3744,9 +3744,29 @@ pub fn jl_set_adv(kb: &Kbd, c: &mut KbConfig, k: usize, a: Option<JlAdv>) {
     c.perf[JL_PERF - 1] = 1;
 }
 
+/// The byte witmodSdk.dll puts on the wire for an app command (CWitmodHid_HidWriteBuff): n + 1
+/// up to 0x1b, then 0x1c-0x25 -> 0x40-0x49, 0x26-0x2c -> 0x1e-0x24, 0x90-0x95 -> 0x24-0x29, and
+/// 0x64 onwards the same as 0x00 onwards; anything else is not sent.
+const fn jl_wire(app: u8) -> Option<u8> {
+    let n = if app >= 0x64 && app <= 0x8f { app - 0x64 } else { app };
+    match n {
+        0..=0x1b => Some(n + 1),
+        0x1c..=0x25 => Some(n - 0x1c + 0x40),
+        0x26..=0x2c => Some(n - 0x26 + 0x1e),
+        0x90..=0x95 => Some(n - 0x90 + 0x24),
+        _ => None,
+    }
+}
+
+/// App command 0x2a, the advanced keys (FUN_004b2880).
+const JL_ADV_WIRE: u8 = match jl_wire(0x2a) {
+    Some(w) => w,
+    None => 0,
+};
+
 fn jl_adv_packet(slot: u8, b: &[u8; JL_ADV_LEN]) -> [u8; 64] {
     let mut p = [0u8; 64];
-    p[..6].copy_from_slice(&[1, 0x2a, slot, 0, 0, 0x32]);
+    p[..6].copy_from_slice(&[1, JL_ADV_WIRE, slot, 0, 0, 0x32]);
     p[6..6 + JL_ADV_LEN].copy_from_slice(b);
     p
 }
@@ -4863,6 +4883,11 @@ mod tests {
         jl_snap_set(kb, &mut c, e, w, None);
         assert!(jl_snap_pairs(kb, &c).is_empty());
         assert_eq!(jl_calibrate_packet(true)[..8], [1, 0x21, 0, 0, 0, 0x18, 8, 0]);
+        // every command this app sends, app command -> the byte the SDK writes
+        for (app, wire) in [(6, 7), (7, 8), (8, 9), (0x17, 0x18), (0x18, 0x19), (0x29, 0x21), (0x2a, 0x22), (0x90, 0x24), (0x91, 0x25), (0x92, 0x26)] {
+            assert_eq!(jl_wire(app), Some(wire), "app command {app:#x}");
+        }
+        assert_eq!((jl_wire(0x1c), jl_wire(0x25), jl_wire(0x8e), jl_wire(0x2d), jl_wire(0x96)), (Some(0x40), Some(0x49), Some(0x22), None, None));
         assert_eq!(jl_calibrate_packet(false)[6..8], [8, 1]);
         // advanced keys: a slot each in the table's order, [17 slot] in the base layer, the
         // slots left emptied
@@ -4871,12 +4896,12 @@ mod tests {
         jl_set_adv(kb, &mut c, 1, Some(dks));
         assert_eq!(jl_adv(kb, &c, 1), Some(dks));
         let steps = jl_tables(kb, &c).unwrap();
-        let sent: Vec<[u8; 64]> = steps.iter().filter_map(|s| match s { JlStep::Send(p) if p[1] == 0x2a => Some(*p), _ => None }).collect();
+        let sent: Vec<[u8; 64]> = steps.iter().filter_map(|s| match s { JlStep::Send(p) if p[1] == 0x22 => Some(*p), _ => None }).collect();
         assert_eq!(sent.len(), JL_ADV_SLOTS);
         let (m1, m2) = (kb.keys[1].matrix, kb.keys[2].matrix);
         let first = if m1 < m2 { 1 } else { 2 };
         let dks_slot = if first == 1 { 0 } else { 1 };
-        assert_eq!(sent[dks_slot][..13], [1, 0x2a, dks_slot as u8, 0, 0, 0x32, 1, 10, 30, 28, 12, 0, kb.keys[3].default.to_le_bytes()[1]]);
+        assert_eq!(sent[dks_slot][..13], [1, 0x22, dks_slot as u8, 0, 0, 0x32, 1, 10, 30, 28, 12, 0, kb.keys[3].default.to_le_bytes()[1]]);
         assert_eq!(sent[dks_slot][15..19], [1, 0, 2, 0]);
         assert_eq!(sent[1 - dks_slot][6..16], [2, 0, kb.keys[4].default.to_le_bytes()[1], 0, 0, 0, kb.keys[5].default.to_le_bytes()[1], 0, 0, 20]);
         assert!(sent[2..].iter().all(|p| p[6..].iter().all(|&b| b == 0)));
