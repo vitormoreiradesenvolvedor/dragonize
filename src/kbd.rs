@@ -2122,11 +2122,16 @@ fn g5_read(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
     }
     // the per-key colours: the first colour group of the Game block, the one every package's
     // KB.ini that was read has (GaoshouGroupNum=1, K762-RGB-PRO)
-    if let Ok(game) = crate::g5::read_block(d, id, crate::g5::Cmd::Game, 0, 0x200) {
+    g5_read_colours(d, kb, &mut c);
+    Ok(c)
+}
+
+/// The keys' colours, group 0 of the Game block, by cable or over the dongle.
+fn g5_read_colours(d: &Device, kb: &Kbd, c: &mut KbConfig) {
+    if let Ok(game) = crate::g5::read_game(d, 0) {
         c.colours = crate::g5::game_colours(kb, &game);
         c.game = true;
     }
-    Ok(c)
 }
 
 /// How much of the Macro block is asked for: the driver never reads it back (GetMacro has no
@@ -2188,6 +2193,7 @@ fn dg_read(d: &Device, kb: &Kbd, kind: crate::dg::Dongle) -> std::io::Result<KbC
     if let Ok(cfg) = crate::dg::read_block(d, kind, crate::dg::Cmd::Cfg, 0, crate::g5::LED_BLOCK) {
         crate::g5::into_config(kb, &cfg, &mut c);
     }
+    g5_read_colours(d, kb, &mut c);
     Ok(c)
 }
 
@@ -2479,20 +2485,19 @@ fn g5_write(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io
     }
 }
 
-/// The per-key colours of a CDevG5KB keyboard, by cable: SetGame (command 6) with colour group 0
-/// and the group's three planes, as `CDevG5KB::ApplySetting` sends a group whose dirty bit is
-/// set. The group is read first and only the keys the window holds a colour for are laid over
-/// it, then read back.
+/// The per-key colours of a CDevG5KB keyboard: SetGame with colour group 0 and the group's three
+/// planes, as `CDevG5KB::ApplySetting` sends a group whose dirty bit is set (by cable command 6,
+/// over the dongle 2). The group is read first and only the keys the window holds a colour for
+/// are laid over it, then read back.
 fn g5_write_colours(d: &Device, kb: &Kbd, new: &KbConfig) -> std::io::Result<()> {
-    let id = crate::g5::of(&d.found).ok_or_else(|| std::io::Error::other("the per-key colours are written by cable only"))?;
-    let was = crate::g5::read_block(d, id, crate::g5::Cmd::Game, 0, 0x200)?;
+    let was = crate::g5::read_game(d, 0)?;
     let now = crate::g5::game_block(kb, &new.colours, &was);
-    if now[..] == was[..now.len()] {
+    if was.len() >= now.len() && now[..] == was[..now.len()] {
         return Ok(());
     }
-    crate::g5::write_block(d, id, crate::g5::Cmd::Game, 0, &now)?;
-    let back = crate::g5::read_block(d, id, crate::g5::Cmd::Game, 0, 0x200)?;
-    if back[..now.len()] != now[..] {
+    crate::g5::write_game(d, 0, &now)?;
+    let back = crate::g5::read_game(d, 0)?;
+    if back.get(..now.len()) != Some(&now[..]) {
         return Err(std::io::Error::other("the keyboard holds other key colours than were written"));
     }
     Ok(())

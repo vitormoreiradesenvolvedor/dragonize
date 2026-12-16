@@ -497,6 +497,24 @@ pub fn write_cfg(d: &Device, b: &[u8]) -> std::io::Result<()> {
     }
 }
 
+/// A colour group of the Game block (the keys' colours, `game_colours`), by cable (command 6) or
+/// over the dongle (command 2, `CDev3632`'s number for the same block).
+pub fn read_game(d: &Device, group: u8) -> std::io::Result<Vec<u8>> {
+    match (d.found.dongle(), of(&d.found)) {
+        (Some(k), _) => crate::dg::read_block(d, k, crate::dg::Cmd::Game, group, 0x200),
+        (None, Some(id)) => read_block(d, id, Cmd::Game, group, 0x200),
+        _ => Err(std::io::Error::other("this device has no interface of this protocol")),
+    }
+}
+
+pub fn write_game(d: &Device, group: u8, b: &[u8]) -> std::io::Result<()> {
+    match (d.found.dongle(), of(&d.found)) {
+        (Some(k), _) => crate::dg::write_block(d, k, crate::dg::Cmd::Game, group, b),
+        (None, Some(id)) => write_block(d, id, Cmd::Game, group, b),
+        _ => Err(std::io::Error::other("this device has no interface of this protocol")),
+    }
+}
+
 /// Put a kept key table back exactly as it was, and say how many entries moved.
 pub fn restore_keys(d: &Device, block: &[u8]) -> std::io::Result<usize> {
     if block.len() != MATRIX_BLOCK {
