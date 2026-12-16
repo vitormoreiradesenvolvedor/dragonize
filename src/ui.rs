@@ -2121,6 +2121,12 @@ impl State {
         }
     }
 
+    /// Whether the keys' colours can be painted: the keyboards the registry says so of, and the
+    /// CDevG5KB ones whose Game block was read (`KbConfig::game`).
+    fn kpaints(&self, kb: &crate::kbd::Kbd) -> bool {
+        kb.paints_keys() || self.kprof.as_ref().is_some_and(|pr| pr.cfg.game)
+    }
+
     /// The colour this key is painted, when the keyboard has a per-key mode and one is set.
     fn kcolour(&self, kb: &crate::kbd::Kbd, k: usize) -> Option<u32> {
         let pr = self.kprof.as_ref()?;
@@ -2233,9 +2239,9 @@ impl State {
         let has_travel = self.kprof.as_ref().is_some_and(|pr| pr.cfg.perf.len() == if kb.jl_he() { crate::kbd::JL_PERF } else { crate::kbd::MG_PERF });
         let travel = has_travel && self.ktravel;
         let adv = has_travel && kb.jl_he() && self.kadv;
-        let paint = kb.paints_keys() && self.kpaint && !travel && !adv;
+        let paint = self.kpaints(kb) && self.kpaint && !travel && !adv;
         let mut tabs = vec![(0, s.s("KBD", 20))];
-        if kb.paints_keys() {
+        if self.kpaints(kb) {
             tabs.push((1, s.s("KBD", 21)));
         }
         if has_travel {
@@ -2912,7 +2918,7 @@ impl State {
             // colour table is decoded are told where to edit it; the rest are told what the
             // mode does, which is all that is true of them
             let mut y = y0 + 10;
-            for line in p.wrap_words(&s.s("KBD", if kb.paints_keys() { 15 } else { 27 }), &T_LLABEL, 350) {
+            for line in p.wrap_words(&s.s("KBD", if self.kpaints(kb) { 15 } else { 27 }), &T_LLABEL, 350) {
                 p.text(110, y, &line, &T_LLABEL);
                 y += 18;
             }
@@ -4214,6 +4220,10 @@ impl State {
                 "kcolor" => {
                     let kb = crate::models::current().kb.expect("keyboard");
                     self.kpaint = true;
+                    // a CDevG5KB keyboard: its Game block read, as `g5_read` does
+                    if let Some(pr) = self.kprof.as_mut().filter(|_| !kb.paints_keys()) {
+                        pr.cfg.game = true;
+                    }
                     for (i, c) in [(0usize, 0xff0000u32), (1, 0x00ff00), (2, 0x0000ff), (30, 0xffff00), (31, 0x00ffff)] {
                         self.kset_colour(kb, i, c);
                     }

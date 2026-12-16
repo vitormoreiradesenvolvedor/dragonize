@@ -844,8 +844,10 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   objdump on ghidra/bin/jieli-k617.exe, .text delta 0x400c00), ghidra/out/witmod-k617.c (SDK).
 - Ids (SDK "supportHidList"): 4a4c:e987 JL Keyboard, e988 JL Dongle, e989 JL USB Keyboard (+ other
   vendors' boards). Interface = USB interface 2 ("mi_02"), 64-byte output reports, id 1 (6 on
-  "col06" paths). The SDK rewrites byte 1 on every write: app command n -> wire n + 1 for 0..0x25,
-  table in CWitmodHid_HidWriteBuff (0x64.. aliases), length byte 5 must be < 0x3b.
+  "col06" paths). The SDK rewrites byte 1 on every write (CWitmodHid_HidWriteBuff, `kbd::jl_wire`):
+  app command n -> n + 1 for 0..0x1b, 0x1c-0x25 -> 0x40-0x49 (not n + 1), 0x26-0x2c -> 0x1e-0x24,
+  0x90-0x95 -> 0x24-0x29, 0x64-0x8f alias 0..0x2b; anything else is not sent. Length byte 5 must be
+  < 0x3b unless the command is 0x28 (wire 0x20).
 - Identification: `01 0d 00..` (written directly), answer byte 1 = 0d, text from byte 6, first
   comma-separated token = firmware name (CWitmodHid_GetHidAndFirmwareInfoStu). Each package ships
   app/images/hidImages/Keyboard_<name>.png for the keyboards it serves (photo); the qrc holds the
@@ -886,7 +888,7 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   up to four sends). After both layers: Sleep(400), slots used..9 emptied (same five packets,
   zeros). Then, on magnetic boards, the advanced keys (app 0x2a, wire 0x22) emptied up to 0x28
   and SnapTap (app 0x90, wire 0x24, 0x28 bytes, enabled by a status byte the keyboard reports):
-  not sent by this app.
+  both sent by this app since 1.1.45 (see the magnetic section below).
 - Lighting (FUN_004e3af0, app command 6 = wire 7): `01 07 00 00 00 0e TYPE BRIGHT-1 SPEED-1 R G B
   DIR MODETYPE ON UPDATE COLOURFUL X ..`, bytes 62-63 = msecs & 0xffff (big endian as stored).
   Struct (XML ledKeyboardOrSide, ledType, ledBrightness, ledSpeed, ledModeR/G/B, ledDirection,
@@ -954,7 +956,7 @@ dongle); `fleet/gen_wl_ids.py` reads it out of every keyboard package into `src/
   XML node at +0x88 mode, +0x8c and +0xd0 the keys' Dec); on / off `01 24 03 00 00 01 v`
   (FUN_0049e070), its state asked `01 24 02 00 00 01` (FUN_0049df60, answered as status and
   two key codes). Advanced keys ("senior keys", `JlAdv`): a key given one is [17 SLOT 00 00] in
-  the base layer and its slot goes out as it is met, `01 2a SLOT 00 00 32` + [type ..]
+  the base layer and its slot goes out as it is met, `01 22 SLOT 00 00 32` (app 0x2a) + [type ..]
   (FUN_004b2880, slots from 0, the counter at +0x7c4 starts at -1); the slots left up to 40 are
   emptied after the macros. Type 1 DKS: [7..10] the four travel points in 0.1 mm (the stroke
   slider 1-30, FUN_00604fb0 / 10; start 15 30 30 15, FUN_005ec140), then for each of four
@@ -1416,8 +1418,19 @@ asking which vtable slots it calls. The vtable is at `0x60eb7c`, with `SetGame` 
 
 ### What is read but not written
 
-`g5::game` prints the Game block and nothing writes it: its format comes out of the driver and
-has not been seen coming back off hardware, and the app has no editor for it. The macros were
+Correction (2026-12-15, K762-RGB-PRO OemDrv v2.0, `CDevG5KB::ApplySetting` FUN_0049c010): a plane
+is **0x7e** bytes, not 0x3f. The decompiler steps a 16-bit pointer there (`puVar10 + 0x3f`); the
+byte pointers beside it step `bVar * 0x7e`, a group is 0x17a (three planes), and SetGame (vtable
+0x74) sends 0x17a bytes with the group as argument, for a group whose dirty bit (+0x2444) is set,
+when flag 0x10 and the mode is the custom one, or flag 0x20. The LED index (key info +0xd) is the
+key's `[KEY]` slot, the last number of `Kn=`, so `Key::matrix`. That build's KB.ini: Fw=26,
+GaoshouGroupNum=1, GameRGBIndex=0,1,2, GaoshouIndex=18 (LedOpt19 = hw 21).
+
+Written since then: `g5_read` reads group 0 into the window's per-key colours (`g5::game_colours`,
+`KbConfig::game`), the Keys tab paints them, and `g5_write_colours` reads the group again, lays the
+painted keys over it (`g5::game_block`), sends it and reads it back, by cable (command 6, `g5::read_game` / `write_game`). Not over the dongle: CDev3632 has no SetGame
+and its ApplySetting sends no colour group (the `ColorGroup[%d]` string has two callers, the 916KB
+and G5 ApplySettings), so the driver never writes them that way. The macros were
 in the same place until 2026-12-11; they are written now (section "G5 macros written" below).
 
 ### ScreenParam -- what it is for
