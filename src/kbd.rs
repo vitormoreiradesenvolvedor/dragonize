@@ -760,6 +760,10 @@ pub struct KbConfig {
     /// it wrote that (issue #2, over Bluetooth). Nothing writes the lighting while this is
     /// false.
     pub light_read: bool,
+    /// Whether `colours` are the game-mode colours of a CDevG5KB keyboard, read off its Game
+    /// block (`g5::game_colours`): those keyboards' per-key colours, painted and written back
+    /// although the registry lists no Gaoshou groups for them.
+    pub game: bool,
     /// The macros `KFunc::Macro` points into, in the order the keyboard numbers them once
     /// `order_macros` has run: the order their keys are first met in, as the driver numbers them.
     pub macros: Vec<crate::model::Macro>,
@@ -770,7 +774,7 @@ pub struct KbConfig {
 
 impl KbConfig {
     pub fn new(general: Vec<u8>, matrix: Vec<u32>) -> KbConfig {
-        KbConfig { general, matrix, colours: Vec::new(), light_read: false, macros: Vec::new(), perf: Vec::new() }
+        KbConfig { general, matrix, colours: Vec::new(), light_read: false, game: false, macros: Vec::new(), perf: Vec::new() }
     }
 
     /// Bind `key` (a matrix slot) to the macro `m`, keeping one copy of each macro by name.
@@ -1198,7 +1202,7 @@ impl KbProfile {
             .map(|n| crate::model::Macro::new(n))
             .collect();
         let perf = sec.get("Perf").and_then(|v| unhex(v)).filter(|p| p.len() == MG_PERF || p.len() == JL_PERF).unwrap_or_default();
-        Some(KbProfile { cfg: KbConfig { general, matrix, colours, light_read: false, macros, perf }, palettes })
+        Some(KbProfile { cfg: KbConfig { general, matrix, colours, light_read: false, game: false, macros, perf }, palettes })
     }
 }
 
@@ -2116,6 +2120,12 @@ fn g5_read(d: &Device, kb: &Kbd) -> std::io::Result<KbConfig> {
     if let Ok(led) = crate::g5::read_block(d, id, crate::g5::Cmd::Led, 0, crate::g5::LED_BLOCK) {
         crate::g5::into_config(kb, &led, &mut c);
     }
+    // the per-key colours: the first colour group of the Game block, the one every package's
+    // KB.ini that was read has (GaoshouGroupNum=1, K762-RGB-PRO)
+    if let Ok(game) = crate::g5::read_block(d, id, crate::g5::Cmd::Game, 0, 0x200) {
+        c.colours = crate::g5::game_colours(kb, &game);
+        c.game = true;
+    }
     Ok(c)
 }
 
@@ -2424,6 +2434,9 @@ fn g5_write(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io
     if new.matrix != current.matrix || new.matrix.iter().any(|&c| macro_index(c).is_some()) {
         g5_write_keys(d, kb, new, current)?;
     }
+    if new.game && new.colours != current.colours {
+        g5_write_colours(d, kb, new)?;
+    }
     if !new.light_read {
         return Err(std::io::Error::other(
             "the lighting of this keyboard was never read, so it will not be written. The \
@@ -2464,6 +2477,25 @@ fn g5_write(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig) -> std::io
             keep.display()
         ))),
     }
+}
+
+/// The per-key colours of a CDevG5KB keyboard, by cable: SetGame (command 6) with colour group 0
+/// and the group's three planes, as `CDevG5KB::ApplySetting` sends a group whose dirty bit is
+/// set. The group is read first and only the keys the window holds a colour for are laid over
+/// it, then read back.
+fn g5_write_colours(d: &Device, kb: &Kbd, new: &KbConfig) -> std::io::Result<()> {
+    let id = crate::g5::of(&d.found).ok_or_else(|| std::io::Error::other("the per-key colours are written by cable only"))?;
+    let was = crate::g5::read_block(d, id, crate::g5::Cmd::Game, 0, 0x200)?;
+    let now = crate::g5::game_block(kb, &new.colours, &was);
+    if now[..] == was[..now.len()] {
+        return Ok(());
+    }
+    crate::g5::write_block(d, id, crate::g5::Cmd::Game, 0, &now)?;
+    let back = crate::g5::read_block(d, id, crate::g5::Cmd::Game, 0, 0x200)?;
+    if back[..now.len()] != now[..] {
+        return Err(std::io::Error::other("the keyboard holds other key colours than were written"));
+    }
+    Ok(())
 }
 
 pub fn write_config(d: &Device, kb: &Kbd, new: &KbConfig, current: &KbConfig, palettes: &[[u32; COLORS]]) -> std::io::Result<()> {

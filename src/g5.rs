@@ -1017,19 +1017,51 @@ pub fn macro_steps(acts: &[MacAct]) -> Vec<crate::model::MacroStep> {
 /// index rather than its matrix slot:
 ///
 /// ```text
-/// plane[GameRGBIndex[channel] * 0x3f + led_index] = that channel of the key's colour
+/// plane[GameRGBIndex[channel] * 0x7e + led_index] = that channel of the key's colour
 /// ```
 ///
 /// So `GameRGBIndex=0,1,2` in a product's KB.ini says which plane carries which channel, the
 /// way `RGBIndex` does for ordinary lighting, and a product is free to declare another order.
-/// The driver sends `nLedNum * 3` bytes and only for the colour groups whose dirty bit is set;
-/// the command's `arg` is the group, 0 to 2.
+/// The driver sends a group's three planes, 0x17a bytes, only for the colour groups whose dirty
+/// bit is set (or every one when told to), through vtable slot 0x74 = SetGame; the command's
+/// `arg` is the group, up to KB.ini GaoshouGroupNum.
 ///
-/// The plane stride is 0x3f in the driver, a literal rather than the LED count, so this reads
-/// it the same way instead of deriving it.
+/// A plane is 0x7e bytes. An earlier reading took the stride for 0x3f: the decompiler steps a
+/// pointer to 16-bit units there (`puVar10 + 0x3f`), and the byte pointers beside it step 0x7e
+/// (`auStack_3901 + bVar1 * 0x7e`), as the group does 0x17a, three planes (K762-RGB-PRO OemDrv,
+/// FUN_0049c010). The keys' LED index is their `[KEY]` slot, `Key::matrix`.
+pub const GAME_PLANE: usize = 0x7e;
+
+/// The colours of the layout's keys in a group of the Game block, by `Key::matrix`.
+pub fn game_colours(kb: &crate::kbd::Kbd, b: &[u8]) -> Vec<u32> {
+    let mut v = vec![u32::MAX; crate::kbd::MATRIX];
+    for k in kb.keys {
+        let m = k.matrix as usize;
+        let at = |ch: usize| b.get(ch * GAME_PLANE + m).copied().filter(|_| m < GAME_PLANE);
+        if let (Some(r), Some(g), Some(bl)) = (at(0), at(1), at(2)) {
+            v[m] = (r as u32) << 16 | (g as u32) << 8 | bl as u32;
+        }
+    }
+    v
+}
+
+/// A group of the Game block as SetGame sends it (0x17a bytes): `was` with the colour of each
+/// key the window holds one for laid over, GameRGBIndex 0,1,2 as in every package declaring it.
+pub fn game_block(kb: &crate::kbd::Kbd, colours: &[u32], was: &[u8]) -> Vec<u8> {
+    let mut b = was.get(..3 * GAME_PLANE).map_or_else(|| vec![0; 3 * GAME_PLANE], |w| w.to_vec());
+    for k in kb.keys {
+        let m = k.matrix as usize;
+        let Some(&c) = colours.get(m).filter(|&&c| c != u32::MAX && m < GAME_PLANE) else { continue };
+        for (ch, x) in [(c >> 16) as u8, (c >> 8) as u8, c as u8].into_iter().enumerate() {
+            b[ch * GAME_PLANE + m] = x;
+        }
+    }
+    b
+}
+
 pub fn game(b: &[u8], rgb: [u8; 3]) -> String {
     use std::fmt::Write;
-    const PLANE: usize = 0x3f;
+    const PLANE: usize = GAME_PLANE;
     let at = |ch: usize, led: usize| {
         let i = rgb[ch] as usize * PLANE + led;
         (i < b.len()).then(|| b[i])
@@ -1187,15 +1219,36 @@ mod tests {
     #[test]
     fn a_game_block_reads_as_a_colour_per_key_not_as_a_key_table() {
         // one key lit red at LED 0 and one blue at LED 2, laid out the way the driver lays
-        // them: a plane per channel, 0x3f apart, indexed by the key's LED index
+        // them: a plane per channel, 0x7e apart, indexed by the key's LED index
         let mut b = [0u8; 0x200];
         b[0] = 0xff;
-        b[0x3f * 2 + 2] = 0xff;
+        b[0x7e * 2 + 2] = 0xff;
         let got = game(&b, [0, 1, 2]);
         assert!(got.contains("   0 ff0000"), "{got}");
         assert!(got.contains("   2 0000ff"), "{got}");
         // and nothing else is claimed to be lit
         assert_eq!(got.matches("ff").count(), 2, "{got}");
+    }
+
+    #[test]
+    fn the_key_colours_go_back_into_the_game_block_they_came_from() {
+        let kb = crate::models::by_key("k686-rgb-pro").unwrap().kb.unwrap();
+        let mut was = vec![0u8; 0x200];
+        was[0x7e + 1] = 0x40;
+        // bytes past the planes are not the window's to send
+        was[0x17a] = 0x99;
+        let mut c = game_colours(kb, &was);
+        let (a, b) = (kb.keys[0].matrix as usize, kb.keys[1].matrix as usize);
+        if b == 1 {
+            assert_eq!(c[1], 0x004000);
+        }
+        // nothing changed: the same planes go back
+        assert_eq!(game_block(kb, &c, &was)[..], was[..0x17a]);
+        c[a] = 0x123456;
+        let now = game_block(kb, &c, &was);
+        assert_eq!(now.len(), 0x17a);
+        assert_eq!((now[a], now[0x7e + a], now[2 * 0x7e + a]), (0x12, 0x34, 0x56));
+        assert_eq!(game_colours(kb, &now)[a], 0x123456);
     }
 
     #[test]
