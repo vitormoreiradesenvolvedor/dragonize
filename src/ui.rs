@@ -538,8 +538,8 @@ pub struct State {
     /// click on the keyboard sets
     kadv: bool,
     karm: Option<usize>,
-    /// a Jieli magnetic keyboard's all-keys calibration running
-    kcal: bool,
+    /// a Jieli magnetic keyboard's calibration running: of every key (true) or of some
+    kcal: Option<bool>,
     kbrush: usize,
     /// Lighting tab of a mouse with two lights (`Model::mouse_lights`): 1 = the DPI light
     light_zone: usize,
@@ -629,7 +629,7 @@ impl State {
             ksnap: 0,
             kadv: false,
             karm: None,
-            kcal: false,
+            kcal: None,
             kbrush: 0,
             saved: profiles.clone(),
             profiles,
@@ -2556,23 +2556,33 @@ impl State {
         }
     }
 
-    /// A Jieli magnetic keyboard's all-keys calibration, with no key picked: started and stopped
-    /// at once on the keyboard, every key pressed to the bottom in between.
+    /// A Jieli magnetic keyboard's calibration, with no key picked: of every key or of the keys
+    /// pressed, started and stopped at once on the keyboard, the keys pressed to the bottom in
+    /// between.
     fn draw_jl_calibrate(&mut self, p: &mut P, st: &TextStyle) {
         let s = &p.r.strs;
-        let r = Rect::new(62, 470, 150, 20);
-        p.fill(r, rgb(if self.kcal { 0x8c0000 } else if self.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
-        p.cv.frame(r, 1, rgb(if self.kcal { 0xff4d5a } else { 0x6e6e6e }));
-        p.text_in(r, &s.s("KBD", if self.kcal { 70 } else { 69 }), st);
-        if self.kcal {
-            p.text_in(Rect::new(220, 470, 517, 20), &s.s("KBD", 71), &T_INFO);
+        let mut hit = None;
+        for (j, all) in [true, false].into_iter().enumerate() {
+            let r = Rect::new(62 + 164 * j as i32, 470, 160, 20);
+            let on = self.kcal == Some(all);
+            // while one runs the other waits
+            if self.kcal.is_some() && !on {
+                continue;
+            }
+            p.fill(r, rgb(if on { 0x8c0000 } else if self.hover(0, r) { 0x3a3a3a } else { 0x242424 }));
+            p.cv.frame(r, 1, rgb(if on { 0xff4d5a } else { 0x6e6e6e }));
+            p.text_in(r, &s.s("KBD", if on { 70 } else if all { 69 } else { 72 }), st);
+            if self.pressed(0, r) {
+                hit = Some(all);
+            }
         }
-        if !self.pressed(0, r) {
-            return;
+        if let Some(all) = self.kcal {
+            p.text_in(Rect::new(390, 470, 347, 20), &s.s("KBD", if all { 71 } else { 73 }), &T_INFO);
         }
-        let start = !self.kcal;
-        match self.kdev.as_ref().map(|(d, _)| crate::kbd::jl_calibrate(d, start)) {
-            Some(Ok(())) => self.kcal = start,
+        let Some(all) = hit else { return };
+        let start = self.kcal.is_none();
+        match self.kdev.as_ref().map(|(d, _)| crate::kbd::jl_calibrate(d, all, start)) {
+            Some(Ok(())) => self.kcal = start.then_some(all),
             Some(Err(e)) => self.flash(format!("{}: {e}", crate::models::current().name)),
             None => self.flash(format!("{}: not connected", crate::models::current().name)),
         }
@@ -4184,7 +4194,7 @@ impl State {
                     // the all-keys calibration running, no key picked
                     if name == "kcal" {
                         self.ksel.clear();
-                        self.kcal = true;
+                        self.kcal = Some(false);
                     }
                     // an advanced key, DKS: the picked key plays four others by how far it goes down
                     if name == "kadv" {

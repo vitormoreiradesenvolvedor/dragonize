@@ -4132,15 +4132,22 @@ pub fn jl_snap_packets(c: &KbConfig) -> Vec<[u8; 64]> {
     out
 }
 
-/// The all-keys calibration (FUN_0049d160): `01 21 00 00 00 18 08 00` starts it, each key is
-/// then pressed to the bottom, `.. 08 01` ends it. Sent at once, not on Apply.
-pub fn jl_calibrate(d: &Device, start: bool) -> std::io::Result<()> {
-    d.write_report(&jl_calibrate_packet(start))
+/// The calibration (FUN_0049d160), sent at once, not on Apply. Every key: `01 21 00 00 00 18 08
+/// 00` starts it, each key is then pressed to the bottom, `.. 08 01` ends it. Some keys (`all`
+/// false, the driver's "Keys calibration"): `.. 0f` starts it, the keys to calibrate are pressed
+/// to the bottom, `.. 10` ends it.
+pub fn jl_calibrate(d: &Device, all: bool, start: bool) -> std::io::Result<()> {
+    d.write_report(&jl_calibrate_packet(all, start))
 }
 
-fn jl_calibrate_packet(start: bool) -> [u8; 64] {
+fn jl_calibrate_packet(all: bool, start: bool) -> [u8; 64] {
     let mut p = [0u8; 64];
-    p[..8].copy_from_slice(&[1, 0x21, 0, 0, 0, 0x18, 8, !start as u8]);
+    p[..6].copy_from_slice(&[1, 0x21, 0, 0, 0, 0x18]);
+    (p[6], p[7]) = match (all, start) {
+        (true, _) => (8, !start as u8),
+        (false, true) => (0x0f, 0),
+        (false, false) => (0x10, 0),
+    };
     p
 }
 
@@ -4919,13 +4926,15 @@ mod tests {
         assert_eq!(jl_snap_packets(&c).len(), 2);
         jl_snap_set(kb, &mut c, e, w, None);
         assert!(jl_snap_pairs(kb, &c).is_empty());
-        assert_eq!(jl_calibrate_packet(true)[..8], [1, 0x21, 0, 0, 0, 0x18, 8, 0]);
+        assert_eq!(jl_calibrate_packet(true, true)[..8], [1, 0x21, 0, 0, 0, 0x18, 8, 0]);
+        assert_eq!(jl_calibrate_packet(false, true)[5..8], [0x18, 0x0f, 0]);
+        assert_eq!(jl_calibrate_packet(false, false)[5..8], [0x18, 0x10, 0]);
         // every command this app sends, app command -> the byte the SDK writes
         for (app, wire) in [(6, 7), (7, 8), (8, 9), (0x17, 0x18), (0x18, 0x19), (0x29, 0x21), (0x2a, 0x22), (0x90, 0x24), (0x91, 0x25), (0x92, 0x26)] {
             assert_eq!(jl_wire(app), Some(wire), "app command {app:#x}");
         }
         assert_eq!((jl_wire(0x1c), jl_wire(0x25), jl_wire(0x8e), jl_wire(0x2d), jl_wire(0x96)), (Some(0x40), Some(0x49), Some(0x22), None, None));
-        assert_eq!(jl_calibrate_packet(false)[6..8], [8, 1]);
+        assert_eq!(jl_calibrate_packet(true, false)[6..8], [8, 1]);
         // advanced keys: a slot each in the table's order, [17 slot] in the base layer, the
         // slots left emptied
         let dks = JlAdv::Dks { points: [10, 30, 28, 12], keys: [kb.keys[3].default, 0, 0, 0], stages: [[1, 0, 2, 0], [0; 4], [0; 4], [0; 4]] };
